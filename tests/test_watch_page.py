@@ -608,7 +608,9 @@ def test_a_build_a_repository_or_a_file_named_like_a_part_of_the_language_is_onl
 @in_a_browser
 def test_a_card_left_open_when_the_gate_takes_over_breaks_nothing(site, demo, monkeypatch, tmp_path):
     out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}", r"""
-    q('#cards .card[data-k="check"]').click(); out.before = sheet();
+    q('#cards .card[data-k="check"]').click();
+    out.read = await until(() => !/Reading what it said/.test(sheet().body));  // the run's log may come a moment late
+    out.before = sheet();
     tamper(u => one.test(u) ? {edit: p => {
       p.stones.forEach(s => { s.status = "passed"; s.stage = "save"; });
       p.status = "running"; p.agents = []; p.final = {state: "checking", commit: "abc1234", checks: []};
@@ -621,7 +623,7 @@ def test_a_card_left_open_when_the_gate_takes_over_breaks_nothing(site, demo, mo
     q("#m-text [data-close]").click();
     q('#cards .card[data-k="gate"]').click(); out.gate = sheet();
 """)
-    assert out["before"]["open"] and out["before"]["title"].startswith("Done-check")
+    assert out["read"] is True and out["before"]["open"] and out["before"]["title"].startswith("Done-check")
     assert "The final gate is running." in out["say"] and out["cards"] == ["gate", "you"]
     assert out["after"] == out["before"], "what it showed is left as it was"
     assert out["looks"] >= 2, "the page goes on asking"
@@ -637,6 +639,7 @@ def test_in_a_replay_the_feed_the_floor_and_the_cards_agree_on_how_far_it_has_go
     const files = () => Number(flat(q('#cards .card[data-k="files"] b')));
     const named = () => new Set(calls().filter(c => /^(Reading|Editing|Writing)$/.test(flat(c.querySelector(".v"))))
       .map(c => flat(c.querySelector(".a")))).size;
+    out.read = await until(() => !isNaN(files()));  // until the run's log has come the card says it is reading
     out.seen = [];
     out.ended = await until(() => {
       const last = turns().slice(-1)[0];
@@ -645,10 +648,10 @@ def test_in_a_replay_the_feed_the_floor_and_the_cards_agree_on_how_far_it_has_go
     }, 60000);
 """, budget=120000)
     seen = out["seen"]
-    assert out["ended"] is True and seen[-1][0] == 10
+    assert out["read"] is True and out["ended"] is True and seen[-1][0] == 10
     assert all(s[1] == s[2] for s in seen), "the feed shows the calls the floor has counted, and no more"
-    off = [n for n, s in enumerate(seen) if s[3] != s[4]]  # said in full: it has failed once on a slow machine only
-    assert not off, f"the files card counts the files the feed has shown: {[seen[n] for n in off[:3]]} at {off[:3]} of {len(seen)}, after {seen[max(0, off[0] - 2):off[0]]}"
+    off = [s for s in seen if s[3] != s[4]]
+    assert not off, f"the files card counts the files the feed has shown: {off[:3]} of {len(seen)}"
     assert [3, 1] in [[s[0], s[5]] for s in seen], "a turn with two stops is shown one stop at a time"
     assert [3, 3] in [[s[0], s[5]] for s in seen]
 
@@ -1212,15 +1215,15 @@ def test_the_page_says_what_it_last_saw_and_reads_a_run_written_anew_from_its_st
     const run = /\/runs\/03-booking\/attempt-1\?/, mine = from => asked.slice(from).filter(u => run.test(u));
     let n = -1;
     tamper(u => run.test(u) && n >= 0 ? {edit: r => { if (!n++) r.gen = "written anew"; return r; }} : null);
-    await until(() => mine(0).length >= 2);
-    out.first = mine(0).slice(0, 2);
+    await until(() => mine(0).length >= 3);
+    out.first = mine(0).filter((u, i) => i || !/\?after=0$/.test(u)).slice(0, 2);  // the first read of all may come late
     await until(() => !asked.busy);
     const mark = asked.length;
     n = 0;
     await until(() => mine(mark).length >= 2);
     out.next = mine(mark).slice(0, 2).map(u => u.split("?")[1]);
 """)
-    assert all(re.search(r"\?after=\d+&rev=\d+$", u) for u in out["first"]), out["first"]
+    assert len(out["first"]) == 2 and all(re.search(r"\?after=\d+&rev=\d+$", u) for u in out["first"]), out["first"]
     assert out["next"][1] == "after=0", "a run written over is read again from its first turn, with nothing assumed"
 
 

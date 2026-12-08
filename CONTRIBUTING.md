@@ -18,6 +18,9 @@ container run only when Docker is running.
   both themes; a browser without a screen does not run CSS animations. Every class name is checked against
   `room.css` and `buddy.css` before it is used, since a name the page already uses will take its layout.
 - Nothing a build wrote reaches the page as markup, a style or a link: build nodes with `h()`, text with `rich()`.
+- Test on a machine like CI's, not only like yours: most CI jobs have no ripgrep, and the macOS ones ask for
+  reduced motion. Run the suite once without `rg` on `PATH` before a release. A page test that needs motion, or
+  its absence, forces it with a browser flag (`--force-prefers-no-reduced-motion`, `--force-prefers-reduced-motion`).
 - Comments are one line. What needs a paragraph goes in the commit message.
 - Conventional commit subjects (`feat(watch): ...`, `fix(project): ...`), on a branch, never on `main`.
 
