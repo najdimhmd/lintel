@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import json
 import math
 import os
 import re
+import secrets
+import select
 import shutil
 import stat
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -32,7 +37,20 @@ GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
 # said on the command too: a submodule's own `ignore` setting outranks the config, not the option
 NO_SUBMODULES = {"status", "diff", "show"}
 PLAN_KEYS = {"name", "goal", "specs", "protect", "milestone", "milestones", "rules", "review",
-             "kit", "rules_files", "commit", "notes_file", "final", "final_timeout", "recheck"}
+             "kit", "rules_files", "commit", "notes_file", "final", "final_timeout", "recheck",
+             "kind", "design"}
+# what a plan builds: its rule packs, whether it has screens, whether the kit is its default
+KINDS: dict[str, tuple[tuple[str, ...], bool, bool]] = {
+    "site": (("screens", "site"), True, False),
+    "store": (("screens", "store", "going-live"), True, False),
+    "portfolio": (("screens", "portfolio"), True, False),
+    "app": (("screens", "app", "going-live"), True, False),
+    "game": (("screens", "game"), True, False),
+    "dashboard": (("ui",), True, True),
+    "books": (("ui", "system-of-record", "going-live"), True, True),
+    "api": (("api", "going-live"), False, False),
+    "cli": (("cli",), False, False),
+}
 MILESTONE_KEYS = {"id", "title", "task", "task_file", "done", "checkpoint", "retries", "timeout",
                   "protect", "max_steps", "review", "commit", "preview", "criteria"}
 COMMIT_TEMPLATE = "{id}: {title}"
@@ -47,7 +65,57 @@ NOTE_CHARS = 1200  # of each finished milestone's own summary, carried into late
 NOTES_FULL = 6  # newest finished milestones carried at that length; older ones get one line
 NOTE_LINE = 160
 ALIVE, BEAT_S = "alive.json", 2.0  # the file a run in progress keeps fresh, and how often
+ANSWER = "answer-{}.json"  # one file per question: an answer is only ever for its own
+ASK_TEXT = 16000  # most bytes of a question in the beat; a longer one is approved in the terminal
+ASKS = {"approve": "\nApprove? [y/N] ", "checkpoint": "\nContinue to the next milestone? [y/N] "}
 INFRA_RETRIES = 2  # attempts cut short by the model backend, on top of a milestone's retries
+NO_SPACE = re.compile(r"no space left on device|database or disk is full|"
+                      r"not enough space on the disk", re.I)  # the systems' own words only
+LOW_SPACE = 2**30  # a check that says the disk filled is believed only if free space fell this low
+DISK_FULL = "the disk filled up during the check"
+
+
+class _LowWater:
+    """The least free space on the workspace's and the temp folder's disks while a check runs."""
+
+    def __init__(self, *paths: Path | str) -> None:
+        self.paths, self.least, self._done = paths, None, threading.Event()
+        self._watch = threading.Thread(target=self._run, daemon=True)
+
+    def _look(self) -> None:
+        for path in self.paths:
+            with contextlib.suppress(OSError):
+                free = shutil.disk_usage(path).free
+                self.least = free if self.least is None else min(self.least, free)
+
+    def _run(self) -> None:
+        while not self._done.wait(1.0):
+            self._look()
+
+    def __enter__(self) -> _LowWater:
+        self._look()
+        self._watch.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._done.set()
+        self._watch.join(5)
+        self._look()
+
+    def filled(self, output: str) -> bool:
+        """Whether a failure was the disk filling up: said so, and seen."""
+        return bool(NO_SPACE.search(output)) and self.least is not None and self.least < LOW_SPACE
+
+
+def _no_space(ws: Path, during: str) -> str:
+    """Why a check that ran out of disk judged nothing, and what to do."""
+    try:
+        free = f"{shutil.disk_usage(ws).free / 2**30:.1f} GB is free now"
+    except OSError:
+        free = "the free space could not be read"
+    return (f"the disk filled up during {during}, so it judged nothing about the work ({free}, "
+            "and a check can need more while it runs). Free some space and run the same command "
+            "again")
 INFRA_KINDS = ("flagged", "transient", "fatal")
 # what passing checks did not catch in real builds; a plan's own `rules` are added after these
 WORKING_RULES = [
@@ -62,8 +130,11 @@ WORKING_RULES = [
     "A test you may not change that contradicts the task is not worked around: build what the "
     "task says, and name the test and the contradiction in your summary for a person to settle.",
     "Every outbound network call has a timeout.",
-    "A screen follows the design reference the owner's rules or the plan name. With none to "
-    "follow, say so in your summary instead of inventing a look.",
+    "A screen follows the design direction the plan, its specs or the owner's rules give, and "
+    "the brand's own logo, colours and type where there is a brand. With none given, the first "
+    "milestone that draws a screen chooses one direction that fits the subject and the people it "
+    "is for, keeps its colours, type and spacing in one place, and writes the choice in the "
+    "notes; every later screen keeps to it.",
     "A screen is built for a phone first (344px to 430px wide) and then a desktop: no sideways "
     "scroll, nothing clipped, tap targets a thumb can hit, a few large blocks rather than many "
     "small widgets. You cannot see it, so run whatever layout check the project or its UI kit "
@@ -98,10 +169,10 @@ input, options in a different order, a larger or dirtier dataset.
 call to another service reported as success, a network call with no timeout.
 5. Logic written a second time instead of reused, where the two copies can disagree.
 6. Security and privacy problems.
-7. For a screen: whether its markup and styles follow the owner's design rules and UI kit below \
-(typeface, colours, a few large titled blocks, phone layout, components taken from the kit and not \
-restyled). Run the kit's layout audit if the project has one and report what it says. You cannot \
-see the page; say which of those you could not check.
+7. For a screen: whether it follows the design direction and rules below (type, colours, \
+spacing, phone layout) and, where the project has a UI kit, uses the kit's components without \
+restyling them. Run the project's layout audit (in `ui-kit/` or `ui-audit/`) if it has one and \
+report what it says. You cannot see the page; say which of those you could not check.
 
 Confirm a defect by running something where that is cheap. Report only what you ran or can point \
 to exactly. Leave out style, naming and anything you merely would have done differently.
@@ -171,7 +242,9 @@ class Plan:
     review: bool = True  # only when the run has reviewing switched on
     rules_files: list[str] = field(default_factory=list)
     commit: str | None = None  # commit subject template with {id} and {title}
-    kit: bool = True  # false for a project with no screens: no UI kit is copied in or named
+    kit: bool | str | None = None  # true: the shipped UI kit; a folder: that kit; false: none
+    kind: str | None = None  # one of KINDS: brings its rule packs and its defaults
+    design: str | None = None  # the look the screens are built to, in words or as links
     notes_file: str | None = None  # a file in the repository the builders keep for each other
     final: list[str] = field(default_factory=list)  # checks run on the finished work, at the end
     final_timeout: int = 1800
@@ -237,13 +310,47 @@ def load_plan(path: Path) -> Plan:
         raise ProjectError(f"{path.name}: final_timeout must be a whole number of seconds > 0")
     if not isinstance(raw.get("recheck", True), bool):
         raise ProjectError(f"{path.name}: recheck must be true or false")
+    kind = raw.get("kind")
+    if kind is not None and kind not in KINDS:
+        raise ProjectError(f"{path.name}: kind must be one of {', '.join(KINDS)}; got {kind!r}")
+    design = raw.get("design")
+    if design is not None and (not isinstance(design, str) or not design.strip()):
+        raise ProjectError(f"{path.name}: design must be text saying how the screens should look")
     return Plan(name=raw.get("name", path.stem), goal=raw.get("goal", "").strip(),
                 specs=list(raw.get("specs", [])), protect=list(raw.get("protect", [])),
                 milestones=milestones, path=path, rules=rules,
                 review=bool(raw.get("review", True)), rules_files=files,
-                commit=raw.get("commit"), kit=bool(raw.get("kit", True)),
+                commit=raw.get("commit"), kit=_kit(raw.get("kit"), path), kind=kind,
+                design=design,
                 notes_file=notes, final=final, final_timeout=final_timeout,
                 recheck=raw.get("recheck", True))
+
+
+def _kit(value: Any, plan: Path) -> bool | str | None:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip():
+        return str((plan.parent / Path(value.strip()).expanduser()).resolve())
+    raise ProjectError(f"{plan.name}: kit must be true, false or the folder of a UI kit")
+
+
+def kind_packs(plan: Plan, kit: bool | None = None) -> list[str]:
+    """The shipped rule packs the plan's kind brings, named as a rules file would name them."""
+    names = KINDS[plan.kind][0] if plan.kind else ()
+    if not (wants_kit(plan) if kit is None else kit):  # the ui pack builds from a kit not there
+        names = tuple("screens" if n == "ui" else n for n in names)
+    return [f"pack:{name}" for name in names]
+
+
+def wants_kit(plan: Plan) -> bool:
+    """Whether the plan asks for a UI kit, by name or through its kind's default."""
+    if plan.kit is None:
+        return bool(plan.kind and KINDS[plan.kind][2])
+    return plan.kit is not False
+
+
+def has_screens(plan: Plan) -> bool:
+    return bool(plan.kind and KINDS[plan.kind][1])
 
 
 def _strings(value: Any, what: str) -> list[str]:
@@ -366,6 +473,37 @@ KIT_RULE = (
     "page in every language the app speaks. It must exit 0 before a screen counts as done, and "
     "a milestone that changes a screen runs it in its done-check."
 )
+
+
+AUDIT_DIR = "ui-audit"
+AUDIT_FILES = ("audit.html", "audit.py")
+AUDIT_RULE = (
+    "A layout check is in `{dir}/` at the top of this repository. You cannot see a screen, so "
+    "prove it: in development serve `{dir}/audit.html` from the app at `/_audit.html` and let the "
+    "app be framed there, then run `python3 {dir}/audit.py <base url> <page paths>` for every "
+    "page in every language the app speaks. It fails on sideways scroll, clipped text, things "
+    "off screen, small tap targets and a web font that did not load. It must exit 0 before a "
+    "screen counts as done, and a milestone that changes a screen runs it in its done-check."
+)
+
+
+def audit_home(ws: Path) -> str:
+    """Where the workspace's layout check is: a kit's own copy, else its own folder."""
+    ws = Path(ws)
+    if not (ws / AUDIT_DIR).exists() and all((ws / KIT_DIR / n).is_file() for n in AUDIT_FILES):
+        return KIT_DIR
+    return AUDIT_DIR
+
+
+def seed_audit(ws: Path, kit: Path) -> bool:
+    """Copy the layout check alone into a workspace that has none."""
+    dest = Path(ws) / AUDIT_DIR
+    if dest.exists() or audit_home(ws) != AUDIT_DIR:
+        return False
+    dest.mkdir()
+    for name in AUDIT_FILES:
+        shutil.copy2(kit / name, dest / name)
+    return True
 
 
 def kit_rule(kit: Path) -> tuple[str, str]:
@@ -762,12 +900,16 @@ def compose_prompt(plan: Plan, m: Milestone, index: int, state: dict[str, Any],
     return "\n\n".join(parts)
 
 
-def _tty_review(text: str) -> bool | None:
+def _flush_input(tty: Any) -> None:
+    """Drop what was typed and not yet read, so it never answers a question it was not for."""
+    with contextlib.suppress(Exception):
+        import termios
+        termios.tcflush(tty.fileno(), termios.TCIFLUSH)
+
+
+def _open_tty() -> Any:
     try:
-        with open("/dev/tty", "r+") as tty:
-            tty.write(text + "\nContinue to the next milestone? [y/N] ")
-            tty.flush()
-            return tty.readline().strip().lower() in ("y", "yes")
+        return open("/dev/tty", "r+")
     except OSError:
         return None
 
@@ -782,6 +924,7 @@ class Project:
                  reviewer_mc: ModelConfig | None = None,
                  rules: list[tuple[str, str]] | None = None,
                  commit_template: str = COMMIT_TEMPLATE, kit: Path | None = None,
+                 audit: Path | None = None,
                  review_rounds: int = 1, keep_commits: bool = False,
                  trust_git_config: bool = False):
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
@@ -808,12 +951,20 @@ class Project:
         if max_cost is not None and not (math.isfinite(max_cost) and max_cost > 0):
             raise ProjectError(f"--max-cost must be a finite amount above 0, got {max_cost!r}")
         self.yes, self.max_cost, self.allow_main = yes, max_cost, allow_main
-        self.review = review or _tty_review
+        self.review = review or (lambda text: self.ask_person("checkpoint", text))
         self.reviewer, self.reviewer_mc = reviewer, reviewer_mc or mc
         # before any check runs: a key named for a model is no part of a command's environment
         withhold_env([mc.api_key_env or "", self.reviewer_mc.api_key_env or ""])
         self.rules = list(rules or [])
         self.kit = Path(kit).expanduser() if kit else None
+        self.audit = None if self.kit or not audit else Path(audit).expanduser()
+        if plan.design:
+            look = "How the screens look: " + plan.design.strip()
+            self.rules.insert(0, ("the plan's design", look))
+        if self.audit:
+            if not all((self.audit / name).is_file() for name in AUDIT_FILES):
+                raise ProjectError(f"the layout check is not in {self.audit}")
+            self.rules.insert(0, ("layout check", AUDIT_RULE.format(dir=audit_home(self.ws))))
         if self.kit:
             self.rules.insert(0, kit_rule(self.kit))  # first, so long rules can never push it out
         self.owner_rules = rules_text(self.rules)
@@ -864,6 +1015,80 @@ class Project:
     _holding = False  # this process holds the repository's project lock
     _no_flock = False  # the state folder's filesystem cannot lock: beats go unserialised
     waiting: dict[str, Any] | None = None  # asleep until the model can be used again
+    asking: dict[str, Any] | None = None  # a question for the person, in the terminal and the beat
+
+    def ask_person(self, kind: str, text: str) -> bool:
+        """Ask in the terminal and on the watch page at once; the first answer counts."""
+        qid = secrets.token_hex(8)
+        for old in self.out.glob(ANSWER.format("*")):  # one left over is never taken for this one
+            with contextlib.suppress(OSError):
+                old.unlink()
+        shown = redact(text)
+        whole = len(json.dumps(shown)) <= ASK_TEXT  # as the beat holds it, every escape counted
+        masked = kind == "approve" and shown != text  # a yes to a command is a yes to all of it
+        keep = ASK_TEXT // 2
+        while not whole:  # never a part that reads as the whole: both ends, and what is left out
+            gap = f"\n\n[... {len(shown) - 2 * keep:,} characters not shown ...]\n\n"
+            part = shown[:keep] + gap + shown[len(shown) - keep:]  # [-0:] would be all of it
+            if len(json.dumps(part)) <= ASK_TEXT:
+                shown = part
+                break
+            keep = keep * 3 // 4
+        self.asking = {"id": qid, "kind": kind, "text": shown, "whole": whole and not masked,
+                       "t": time.time()}
+        self._pulse()
+        tty = _open_tty()
+        if tty is None:
+            self.log("waiting for your answer on the watch page" + (
+                "" if whole and not masked else " (not shown there in full: only a no is taken)"))
+        try:
+            if tty:
+                _flush_input(tty)  # nothing typed before the question answers it
+                tty.write(text + ASKS[kind])
+                tty.flush()
+            while True:
+                said = self._answer(qid)
+                if said is not None:
+                    if tty:
+                        if said and select.select([tty], [], [], 0)[0]:  # both at once: a no wins
+                            said = tty.readline().strip().lower() in ("y", "yes")
+                        _flush_input(tty)  # a reply half typed is not kept for the next question
+                        tty.write(("yes" if said else "no") + " (answered on the watch page)\n")
+                        tty.flush()
+                    return said
+                if tty is None:
+                    time.sleep(0.5)
+                elif select.select([tty], [], [], 0.5)[0]:
+                    typed = tty.readline().strip().lower() in ("y", "yes")
+                    page = self._answer(qid)  # both at once: a no from either is the answer
+                    return typed if page is None else typed and page
+        finally:
+            self.asking = None
+            self._pulse()
+            if tty:
+                tty.close()
+
+    def _answer(self, qid: str) -> bool | None:
+        """The watch page's answer to this question, taken once."""
+        path = self.out / ANSWER.format(qid)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            body = fh.read(4096) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        with contextlib.suppress(OSError):
+            path.unlink()
+        try:
+            said = json.loads(body)
+        except ValueError:
+            return None
+        if isinstance(said, dict) and said.get("id") == qid and isinstance(said.get("yes"), bool):
+            return said["yes"]
+        return None
+
+    def _approve(self, kind: str, detail: str) -> bool:
+        return self.ask_person("approve", f"The agent asks to run {kind}:\n{detail}")
 
     @contextlib.contextmanager
     def _beating(self):
@@ -951,7 +1176,8 @@ class Project:
             if not mine:  # between runs it speaks only to say it sleeps, and never over a run
                 return
             tmp = self.out / f"{ALIVE}.{os.getpid()}.tmp"  # two processes never share one
-            said = json.dumps({"pid": os.getpid(), "t": time.time(), "waiting": self.waiting})
+            said = json.dumps({"pid": os.getpid(), "t": time.time(), "waiting": self.waiting,
+                               "asking": self.asking})
             try:
                 _write_new(tmp, said.encode())
                 os.replace(tmp, self.out / ALIVE)
@@ -1040,7 +1266,11 @@ class Project:
                 trusted = str(self.ws) in _TRUSTED  # a run that was refused clears nothing
                 if state and "git_held" in state and trusted and not self._config_moved():
                     del state["git_held"]  # it ended with the config it began with
-                    self._save()
+                    try:
+                        self._save()
+                    except OSError as e:  # a full disk: the hold stays, and is the same config
+                        if e.errno != errno.ENOSPC:
+                            raise
                 _TRUSTED.pop(str(self.ws), None)  # the next run takes its own look at the config
                 _OWN_SPARSE.pop(str(self.ws), None)
                 with self._beat_lock:  # a beat on its way is written before the lock is let go
@@ -1220,12 +1450,14 @@ class Project:
         self._save()  # a run killed in the middle leaves a gate that has not passed
         tree, kept = git(self.ws, "write-tree").stdout.strip(), _ignored(self.ws)
         at = (head, _branch(self.ws), _git_fingerprint(self.ws))
-        env, results, text = self.env_factory(self.ws), [], []
+        env, results, text, unrestored = self.env_factory(self.ws), [], [], False
         try:
             for what, command, timeout in checks:
-                output, moved, safe, stopped = "", None, True, None
+                output, moved, safe, stopped, lost = "", None, True, None, False
+                low = _LowWater(self.ws, tempfile.gettempdir())
                 try:
-                    r = env.exec_agent(command, timeout=timeout)
+                    with low:
+                        r = env.exec_agent(command, timeout=timeout)
                     passed = r.exit_code == 0 and not r.timed_out
                     verdict = (f"timed out after {timeout}s" if r.timed_out
                                else f"exit {r.exit_code}")
@@ -1235,34 +1467,75 @@ class Project:
                 except Exception as e:  # a check that cannot run has not passed
                     passed, verdict = False, f"{type(e).__name__}: {e}"
                 finally:
-                    moved, safe = self._check_moved(*at)
-                    if safe:  # what a check leaves must not decide the next, nor stay behind
-                        self._put_back(tree, kept)
+                    try:
+                        moved, safe = self._check_moved(*at)
+                        if safe:  # what a check leaves must not decide the next, nor stay behind
+                            self._put_back(tree, kept)
+                    except Exception:
+                        if not low.filled(output):
+                            raise
+                        moved, safe, lost = None, False, True  # still full: stop here
                 if stopped and not moved:
                     raise stopped  # nothing was judged: the gate has neither passed nor failed
                 if moved:  # a check judges the work; it does not move the repository
                     passed = False
                     verdict = f"the check {moved}" + (", and was interrupted" if stopped else "")
+                if lost or (not passed and low.filled(output)):  # a pass it could not tidy is none
+                    passed, verdict = False, DISK_FULL
+                unrestored = unrestored or lost
                 results.append({"what": what, "command": command, "passed": passed,
                                 "verdict": verdict})
                 text.append(f"$ {command}\n{what}: {verdict}\n\n{redact(output)[-20000:]}")
-                self.log(f"  {what:24s} " + ("passes" if passed else f"FAILS ({verdict})"))
-                if stopped or not safe:
-                    break  # interrupted, or the tree is no longer the one being judged
+                try:
+                    self.log(f"  {what:24s} " + ("passes" if passed else f"FAILS ({verdict})"))
+                except OSError:
+                    if verdict != DISK_FULL:
+                        raise
+                if stopped or not safe or verdict == DISK_FULL:
+                    break  # interrupted, the tree is not the one judged, or no room to judge
         finally:
             env.close()
         failed = [r["what"] for r in results if not r["passed"]]
+        full = [r["what"] for r in results if r["verdict"] == DISK_FULL]
         folder = self.out / "final"
-        folder.mkdir(parents=True, exist_ok=True)
-        _put(folder / "check.txt", "\n\n".join(text))
-        self.state["final"] = {"commit": head, "passed": not failed, "commands": commands,
-                               "checks": results, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        self._save()
+        only_space = bool(failed) and len(full) == len(failed)  # only the machine failed
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            _put(folder / "check.txt", "\n\n".join(text))
+            self.state["final"] = {"commit": head, "passed": not failed, "commands": commands,
+                                   "checks": results, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            if only_space:
+                self.state["final"]["no_space"] = True
+            self._save()
+        except OSError:
+            if not full:  # the disk filled during the gate: its report may not fit either
+                raise
+        if only_space:
+            why = f"final gate stopped: {_no_space(self.ws, ', '.join(full))}"
+            if unrestored:
+                why += ("; the working tree could not be put back as the commit left it, so "
+                        "look at `git status` first")
+            try:
+                self.log(why)
+            except OSError:  # still full: the stop is said, if it cannot be written
+                with contextlib.suppress(OSError):
+                    print(why, file=sys.stderr, flush=True)
+            return STOPPED
         if failed:
-            self.log(f"final gate FAILED: {', '.join(failed)}. Each milestone passed on its own, "
+            said = (f"final gate FAILED: {', '.join(failed)}. Each milestone passed on its own, "
                      "so a later one broke an earlier one, or the whole does not meet the final "
                      f"checks. Output: {folder / 'check.txt'}. Fix it (--redo MILESTONE, or by "
-                     "hand and commit) and run the same command again.")
+                     "hand and commit) and run the same command again."
+                     + (" The disk filled up during the last check and the working tree could not "
+                        "be put back as the commit left it: look at `git status` first."
+                        if unrestored else ""))
+            try:
+                self.log(said)
+            except OSError:
+                if not full:
+                    raise
+                with contextlib.suppress(OSError):
+                    print(said, file=sys.stderr, flush=True)
             return FAILED
         self.log("final gate passed: the finished work meets every check")
         return DONE
@@ -1306,6 +1579,8 @@ class Project:
         self.state["branch"] = branch
         if self.kit and seed_kit(self.ws, self.kit):
             self.log(f"UI kit copied into {KIT_DIR}/")
+        if self.audit and seed_audit(self.ws, self.audit):
+            self.log(f"layout check copied into {AUDIT_DIR}/")
         self.log(f"project {self.plan.name}: {len(self.plan.milestones)} milestones, "
                  f"branch {branch}, state {self.state_path}")
         for i in range(start, len(self.plan.milestones)):
@@ -1414,7 +1689,7 @@ class Project:
             self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
             self._save()
             env = self.env_factory(self.ws)
-            res = check = None
+            res = check = low = None
             touched: list[str] = []
             made: list[str] = []
             try:
@@ -1429,7 +1704,8 @@ class Project:
                                         findings, self.owner_rules)
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
-                                echo=self.echo, end_status=False).run(prompt)
+                                echo=self.echo, end_status=False,
+                                approval_callback=self._approve).run(prompt)
                 except KeyboardInterrupt:
                     return self._stop(m, rec, STOPPED, "interrupted")
                 except Exception as e:  # keep the state resumable whatever broke
@@ -1453,7 +1729,8 @@ class Project:
                 if touched:
                     restore_paths(self.ws, base, touched)
                 elif not made:
-                    check = env.exec_agent(m.done, timeout=m.timeout)
+                    with _LowWater(self.ws, tempfile.gettempdir()) as low:
+                        check = env.exec_agent(m.done, timeout=m.timeout)
                     problem = self._guards(base, branch, fingerprint, "the done-check")
                     if problem:
                         return self._stop(m, rec, STOPPED, problem)
@@ -1482,9 +1759,24 @@ class Project:
             else:
                 verdict = f"check exit {check.exit_code}"
             output = "" if check is None else f"{check.stdout}\n{check.stderr}".strip()
-            (run_dir / "check.txt").parent.mkdir(parents=True, exist_ok=True)
-            _put(run_dir / "check.txt", f"$ {m.done}\n{verdict}\n\n{output[-20000:]}")
+            full = not passed and check is not None and low is not None and low.filled(output)
+            if full:
+                verdict = DISK_FULL
+            try:
+                (run_dir / "check.txt").parent.mkdir(parents=True, exist_ok=True)
+                _put(run_dir / "check.txt", f"$ {m.done}\n{verdict}\n\n{output[-20000:]}")
+            except OSError:
+                if not full:
+                    raise
             rec["attempts"][-1].update(passed=passed, verdict=verdict)
+            if full:  # the machine, not the work: the builder is not sent to fix it
+                why = _no_space(self.ws, "the done-check")
+                try:
+                    return self._stop(m, rec, STOPPED, why)
+                except OSError:  # still full: the stop is said, if it cannot be written
+                    with contextlib.suppress(OSError):
+                        print(f"  stopped: {why}", file=sys.stderr, flush=True)
+                    return STOPPED
             spent = "n/a" if cost is None else f"${cost:.3f}"
             self.log(f"  attempt {attempt}: agent {res.stop_reason} in {res.turns} turns "
                      f"({spent}); {'PASS' if passed else 'FAIL'}: {verdict}")
@@ -1606,7 +1898,7 @@ class Project:
         try:
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
             res = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
-                        echo=self.echo, end_status=False).run(ask)
+                        echo=self.echo, end_status=False, approval_callback=self._approve).run(ask)
         except KeyboardInterrupt:
             return self._stop(m, rec, STOPPED, "interrupted"), None
         except Exception as e:
@@ -1790,5 +2082,7 @@ def summary_line(state: dict[str, Any]) -> str:
     done = sum(1 for r in state["milestones"].values() if r.get("status") == "passed")
     spent = f"${state.get('spent_usd', 0):.2f}" + ("+" if state.get("cost_unknown") else "")
     gate = (state.get("final") or {}).get("passed")
-    final = "" if gate is None else f", final gate {'passed' if gate else 'FAILED'}"
+    final = ("" if gate is None else ", final gate stopped: the disk filled up"
+             if (state.get("final") or {}).get("no_space")
+             else f", final gate {'passed' if gate else 'FAILED'}")
     return f"{done} milestones passed{final}, {spent} spent (API-equivalent)"

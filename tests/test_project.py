@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -1081,7 +1082,8 @@ def test_user_level_rules_protection_and_commit_style_come_from_the_environment(
     monkeypatch.setenv("LINTEL_RULES", f"{rules}#Code Style")
     monkeypatch.setenv("LINTEL_PROTECT", "**/*.md")
     monkeypatch.setenv("LINTEL_COMMIT_TEMPLATE", "feat({id}): {title}")
-    args = ["project", str(plan(tmp_path, TWO)), "-w", str(repo), "--out", str(tmp_path / "st")]
+    args = ["project", str(plan(tmp_path, "kit = true\n" + TWO)), "-w", str(repo), "--out",
+            str(tmp_path / "st")]
     assert main([*args, "--dry-run"]) == DONE
     shown = capsys.readouterr().out
     assert "Comments are terse: one line, always." in shown and "Use tabs in Makefiles." in shown
@@ -1141,7 +1143,8 @@ def test_builders_and_reviewers_are_told_how_screens_are_judged(tmp_path, repo):
     s = Scripts(write("a.txt", "a\n"), [say(verdict())])
     assert project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True).run() == DONE
     builder, reviewer = s.tasks
-    assert "A screen follows the design reference" in builder and "built for a phone first" in builder
+    assert "A screen follows the design direction" in builder and "built for a phone first" in builder
+    assert "chooses one direction that fits the subject" in builder, "with no look given, one is chosen and kept"
     assert "never call a screen done because its tests pass" in builder and "ready to run there" in builder
     assert "7. For a screen" in reviewer and "layout audit" in reviewer
 
@@ -1163,20 +1166,264 @@ def test_the_ui_kit_is_copied_once_and_every_builder_is_pointed_at_it(tmp_path, 
         project(tmp_path, plan(tmp_path, TWO), repo, Scripts(), kit=tmp_path / "missing")
 
 
-def test_the_shipped_kit_is_the_default_and_a_plan_without_screens_opts_out(tmp_path, repo, capsys):
+def test_the_shipped_kit_is_used_when_asked_for_and_never_pressed_on_a_plan(tmp_path, repo, capsys):
     from lintel_harness import cli
 
     assert {"kit.css", "kit.js", "kit.html", "audit.html", "audit.py"} <= {p.name for p in cli.SHIPPED_KIT.iterdir()}
-    with_kit = plan(tmp_path, SOLO)
-    assert main(["project", str(with_kit), "-w", str(repo), "--dry-run", "--provider", "scripted"]) == DONE
-    said = capsys.readouterr().out
-    assert "`kit.html`" in said and "audit.py" in said and not (repo / "ui-kit").exists(), "a dry run copies nothing"
-    without = tmp_path / "noscreens.toml"
-    without.write_text("kit = false\n" + with_kit.read_text())
-    assert main(["project", str(without), "-w", str(repo), "--dry-run", "--provider", "scripted"]) == DONE
-    assert "`kit.html`" not in capsys.readouterr().out
-    assert main(["project", str(with_kit), "-w", str(repo), "--dry-run", "--provider", "scripted", "--no-kit"]) == DONE
-    assert "`kit.html`" not in capsys.readouterr().out
+    bare = plan(tmp_path, SOLO)
+
+    def said(head: str, *more: str) -> str:
+        path = tmp_path / "p.toml"
+        path.write_text(head + bare.read_text())
+        assert main(["project", str(path), "-w", str(repo), "--dry-run", "--provider", "scripted", *more]) == DONE
+        return capsys.readouterr().out
+
+    out = said("")
+    assert "`kit.html`" not in out and "ui-audit" not in out, "a plan that says nothing gets no look of ours"
+    out = said("kit = true\n")
+    assert "`kit.html`" in out and "audit.py" in out and not (repo / "ui-kit").exists(), "a dry run copies nothing"
+    assert "`kit.html`" in said("", "--kit", str(cli.SHIPPED_KIT))
+    assert "`kit.html`" not in said("kit = true\n", "--no-kit")
+    assert "`kit.html`" not in said("kit = false\n")
+
+
+def test_a_plan_says_what_it_builds_and_its_kind_brings_rules_a_look_and_checks(tmp_path, repo, capsys):
+    bare = plan(tmp_path, SOLO)
+
+    def said(head: str, *more: str) -> str:
+        path = tmp_path / "p.toml"
+        path.write_text(head + bare.read_text())
+        assert main(["project", str(path), "-w", str(repo), "--dry-run", "--provider", "scripted", *more]) == DONE
+        return capsys.readouterr().out
+
+    out = said('kind = "site"\ndesign = "dark and cinematic, like a film poster"\n')
+    assert "[from pack:screens]" in out and "[from pack:site]" in out
+    assert "How the screens look: dark and cinematic" in out and "ui-audit/audit.py" in out
+    assert "`kit.html`" not in out, "a site designs its own look"
+    out = said('kind = "store"\n')
+    assert "[from pack:store]" in out and "[from pack:going-live]" in out and "ui-audit/audit.py" in out
+    out = said('kind = "dashboard"\n')
+    assert "[from pack:ui]" in out and "A UI kit is in `ui-kit/`" in out and "ui-audit/audit.py" not in out
+    out = said('kind = "dashboard"\nkit = false\n')
+    assert "A UI kit is in" not in out and "ui-audit/audit.py" in out, "no kit, yet screens: the check alone"
+    assert "[from pack:ui]" not in out and "[from pack:screens]" in out, "the kit's own rules need the kit"
+    out = said('kind = "books"\n', "--no-kit")
+    assert "[from pack:ui]" not in out and "[from pack:screens]" in out
+    assert "[from pack:system-of-record]" in out
+    out = said('kind = "site"\nkit = true\n')
+    assert "A UI kit is in `ui-kit/`" in out and "[from pack:screens]" in out
+    assert "in a project with the UI kit they are in\n  `ui-kit/`" in out, "the pack says where the check is"
+    out = said('kind = "cli"\n')
+    assert "[from pack:cli]" in out and "ui-audit" not in out and "`kit.html`" not in out
+    assert "[from pack:site]" not in said('kind = "site"\n', "--no-rules")
+    for head, words in (('kind = "shop"\n', "kind must be one of site, store"), ('design = " "\n', "design must be text"),
+                        ("kit = 3\n", "kit must be true, false or the folder")):
+        (tmp_path / "bad.toml").write_text(head + bare.read_text())
+        with pytest.raises(ProjectError, match=words):
+            load_plan(tmp_path / "bad.toml")
+
+
+def test_a_kind_with_screens_gets_the_layout_check_in_its_first_commit(tmp_path, repo):
+    from lintel_harness import cli
+
+    path = plan(tmp_path, TWO)
+    path.write_text('kind = "portfolio"\n' + path.read_text())
+    s = Scripts(write("a.txt", "A\n"), write("b.txt", "B\n"))
+    assert project(tmp_path, path, repo, s, audit=cli.SHIPPED_KIT).run() == DONE
+    assert sorted(p.name for p in (repo / "ui-audit").iterdir()) == ["audit.html", "audit.py"]
+    assert "ui-audit/audit.py" in git(repo, "show", "--name-only", "--format=", "HEAD~1")
+    assert all("python3 ui-audit/audit.py" in task for task in s.tasks)
+    assert not (repo / "ui-kit").exists()
+    with pytest.raises(ProjectError, match="layout check is not in"):
+        project(tmp_path, path, repo, Scripts(), audit=tmp_path)
+
+
+def test_the_layout_rule_names_the_check_a_workspace_already_has(tmp_path, repo):
+    from lintel_harness import cli
+
+    kit = repo / "ui-kit"
+    kit.mkdir()
+    for name in ("audit.html", "audit.py", "kit.css"):
+        (kit / name).write_text("x\n")
+    git(repo, "add", "ui-kit")
+    git(repo, "commit", "-qm", "an older kit")
+    path = plan(tmp_path, SOLO)
+    path.write_text('kind = "site"\n' + path.read_text())
+    s = Scripts(write("a.txt", "A\n"))
+    assert project(tmp_path, path, repo, s, audit=cli.SHIPPED_KIT).run() == DONE
+    assert not (repo / "ui-audit").exists(), "its own check is used"
+    assert "python3 ui-kit/audit.py" in s.tasks[0] and "ui-audit/" not in s.tasks[0]
+
+
+def test_a_checkpoint_waits_for_the_answer_the_watch_page_gives(tmp_path, repo, monkeypatch):
+    import threading
+    import time
+
+    from lintel_harness import project as runner
+    from lintel_harness.watch import data
+
+    monkeypatch.setattr(runner, "_open_tty", lambda: None)  # nobody at a terminal: the page answers
+    body = TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\ncheckpoint = true')
+    p = project(tmp_path, plan(tmp_path, body), repo, Scripts(write("a.txt", "a\n"), write("b.txt", "b\n")),
+                review=None)
+    got: dict = {}
+    run = threading.Thread(target=lambda: got.setdefault("code", p.run()), daemon=True)
+    run.start()
+    q = None
+    for _ in range(400):
+        q = (data.project(tmp_path, "state") or {}).get("asking")
+        if q:
+            break
+        time.sleep(0.05)
+    assert q and q["kind"] == "checkpoint" and "checkpoint after [1] first" in q["text"]
+    assert not data.answer(tmp_path, "state", "0" * 16, True), "only the question asked is answered"
+    assert data.answer(tmp_path, "state", q["id"], True)
+    run.join(60)
+    assert not run.is_alive(), "the page's answer was never taken"
+    assert got["code"] == DONE and subjects(repo)[:2] == ["second: Second file", "first: First file"]
+    assert "waiting for your answer on the watch page" in "\n".join(p.logs)
+    assert not list((tmp_path / "state").glob("answer*")), "an answer is taken once"
+
+
+def _checkpointed(tmp_path, repo, monkeypatch, tty_select=None):
+    """A run that stops at the first milestone's checkpoint, asked on a terminal (a pty) and the page."""
+    from lintel_harness import project as runner
+
+    main_fd, side_fd = os.openpty()
+    name = os.ttyname(side_fd)
+    monkeypatch.setattr(runner, "_open_tty", lambda: open(name, "r+"))  # noqa: SIM115
+    if tty_select:
+        monkeypatch.setattr(runner, "select", tty_select(main_fd))
+    body = TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\ncheckpoint = true')
+    p = project(tmp_path, plan(tmp_path, body), repo, Scripts(write("a.txt", "a\n"), write("b.txt", "b\n")),
+                review=None)
+    return p, main_fd, side_fd
+
+
+def test_what_was_typed_before_a_question_never_answers_it(tmp_path, repo, monkeypatch):
+    import threading
+    import time
+
+    from lintel_harness.watch import data
+
+    p, main_fd, side_fd = _checkpointed(tmp_path, repo, monkeypatch)
+    os.write(main_fd, b"y\n")  # typed while the agent worked
+
+    def page_says_no() -> None:
+        for _ in range(400):
+            q = (data.project(tmp_path, "state") or {}).get("asking")
+            if q:
+                time.sleep(1.5)  # the terminal has had its chance to misread the y
+                data.answer(tmp_path, "state", q["id"], False)
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=page_says_no, daemon=True).start()
+    try:
+        assert p.run() == AWAITING_REVIEW and subjects(repo)[0] == "first: First file"
+    finally:
+        os.close(main_fd)
+        os.close(side_fd)
+
+
+def test_when_the_terminal_and_the_page_answer_at_once_a_no_wins(tmp_path, repo, monkeypatch):
+    import select as real
+    import types
+
+    from lintel_harness.watch import data
+
+    def both(main_fd):
+        def pick(r, w, x, timeout):
+            q = data.project(tmp_path, "state")["asking"]
+            if q and not list((tmp_path / "state").glob("answer*")):
+                data.answer(tmp_path, "state", q["id"], False)  # the page says no
+                os.write(main_fd, b"yes\n")  # as the terminal says yes
+            return real.select(r, w, x, timeout)
+        return types.SimpleNamespace(select=pick)
+
+    p, main_fd, side_fd = _checkpointed(tmp_path, repo, monkeypatch, both)
+    try:
+        assert p.run() == AWAITING_REVIEW and subjects(repo)[0] == "first: First file"
+    finally:
+        os.close(main_fd)
+        os.close(side_fd)
+
+
+def test_a_no_typed_in_the_terminal_holds_against_a_yes_the_page_gave_at_once(tmp_path, repo,
+                                                                               monkeypatch):
+    import select as real
+    import types
+
+    from lintel_harness.watch import data
+
+    def both(main_fd):
+        def pick(r, w, x, timeout):
+            q = data.project(tmp_path, "state")["asking"]
+            if timeout and q and not list((tmp_path / "state").glob("answer*")):
+                data.answer(tmp_path, "state", q["id"], True)  # the page says yes
+                os.write(main_fd, b"no\n")  # as the terminal says no
+                return [], [], []  # and the page's answer is the one looked at first
+            return real.select(r, w, x, timeout)
+        return types.SimpleNamespace(select=pick)
+
+    p, main_fd, side_fd = _checkpointed(tmp_path, repo, monkeypatch, both)
+    try:
+        assert p.run() == AWAITING_REVIEW and subjects(repo)[0] == "first: First file"
+    finally:
+        os.close(main_fd)
+        os.close(side_fd)
+
+
+def test_a_question_too_long_to_show_whole_is_shown_by_both_ends(tmp_path, repo, monkeypatch):
+    import json as js
+    import threading
+    import time
+
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "_open_tty", lambda: None)
+    p = project(tmp_path, plan(tmp_path, SOLO), repo, Scripts())
+    p.out.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def page() -> None:
+        while not p.asking:
+            time.sleep(0.02)
+        seen.update(p.asking)
+        (p.out / f"answer-{p.asking['id']}.json").write_text(js.dumps({"id": p.asking["id"], "yes": False}))
+
+    threading.Thread(target=page, daemon=True).start()
+    command = "python3 scripts/drop_everything.py; printf '%s' '" + "x" * 30000 + "'; echo the-end"
+    assert p._approve("bash", command) is False
+    assert seen["whole"] is False and "drop_everything" in seen["text"] and "the-end" in seen["text"]
+    assert "characters not shown" in seen["text"] and len(seen["text"]) < runner.ASK_TEXT + 200
+    seen.clear()
+    threading.Thread(target=page, daemon=True).start()
+    assert p._approve("bash", "ls") is False and seen["whole"] is True and seen["text"].endswith("ls")
+    seen.clear()
+    threading.Thread(target=page, daemon=True).start()
+    assert p._approve("bash", "password=$(python3${IFS}scripts/delete_data.py)") is False
+    assert seen["text"].endswith("password=***") and seen["whole"] is False, "what is hidden is not approved"
+    seen.clear()
+    threading.Thread(target=page, daemon=True).start()
+    assert p.ask_person("checkpoint", "Done; the key token=abcdefghijklmnop1234 is in .env") is False
+    assert seen["whole"] is True, "a checkpoint runs nothing hidden: its summary may be masked"
+
+
+def test_builders_and_reviewers_ask_for_approval_where_the_person_is(tmp_path, repo, monkeypatch):
+    from lintel_harness import agent
+
+    seen = []
+    real = agent.Agent
+
+    def spy(*a, **kw):
+        seen.append(kw.get("approval_callback"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(agent, "Agent", spy)
+    p = project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(write("a.txt", "a\n"), [say(verdict())]), reviewer=True)
+    assert p.run() == DONE
+    assert len(seen) == 2 and all(cb == p._approve for cb in seen)
 
 
 def test_a_review_cut_short_says_so_in_its_own_record(tmp_path, repo):
@@ -1190,6 +1437,206 @@ def test_a_review_cut_short_says_so_in_its_own_record(tmp_path, repo):
 
 def state_of(p: Project) -> dict:
     return json.loads(p.state_path.read_text())
+
+
+def test_a_full_disk_stops_the_run_and_is_never_blamed_on_the_work(tmp_path, repo, monkeypatch):
+    from lintel_harness import project as runner
+    from lintel_harness.watch import data
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)  # whatever is free counts as nearly full
+
+    full = "echo 'could not extend file: No space left on device' >&2; exit 1"
+    body = (f'final = ["test -f b.txt && {{ ! test -f gone || {{ {full}; }}; }}"]\n'
+            + TWO.replace('done = "test -f a.txt"',
+                          f'done = "test -f a.txt && {{ ! test -f full || {{ {full}; }}; }}"', 1))
+    s = Scripts(write("a.txt", "a\n"), write("a.txt", "a\n"), write("b.txt", "b\n"))
+    (repo / ".git" / "info" / "exclude").write_text("full\ngone\n")
+    (repo / "full").write_text("")  # ignored, so the tree stays clean: the disk is full
+    p = project(tmp_path, plan(tmp_path, body), repo, s)
+    assert p.run() == STOPPED and len(s.tasks) == 1, "the builder is not sent to fix a full disk"
+    rec = state_of(p)["milestones"]["first"]
+    assert rec["attempts"][-1]["verdict"] == "the disk filled up during the check"
+    assert "the disk filled up during the done-check, so it judged nothing" in rec["stopped_because"]
+    assert "GB is free now" in rec["stopped_because"] and rec["status"] == "stopped"
+    (repo / "full").unlink()
+    (repo / "gone").write_text("")  # space for the milestones, and full again in the gate
+    again = project(tmp_path, plan(tmp_path, body), repo, s)
+    assert again.run() == STOPPED and len(s.tasks) == 3
+    final = state_of(again)["final"]
+    assert final["passed"] is False and final["no_space"] is True
+    assert final["checks"][-1]["verdict"] == "the disk filled up during the check"
+    assert any(x.startswith("final gate stopped: the disk filled up during final check 1")
+               for x in again.logs)
+    assert not any("FAILED" in x for x in again.logs)
+    assert "final gate stopped: the disk filled up" in summary_line(state_of(again))
+    seen = data.project(tmp_path, "state")
+    assert seen["status"] == "stopped" and seen["final"]["state"] == "stopped"
+    assert seen["needs"][0]["text"].startswith("The disk filled up while the final gate")
+    (repo / "gone").unlink()
+    done = project(tmp_path, plan(tmp_path, body), repo, s)
+    assert done.run() == DONE and len(s.tasks) == 3, "with space again the gate passes; no agent"
+
+
+def test_a_disk_still_full_when_the_stop_is_written_still_stops(tmp_path, repo, monkeypatch, capsys):
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    full = "echo 'No space left on device' >&2; exit 1"
+    body = SOLO.replace('done = "test -f a.txt"', f'done = "test -f a.txt && {{ {full}; }}"')
+    p = project(tmp_path, plan(tmp_path, body), repo, Scripts(write("a.txt", "a\n")))
+    keep = p._save
+
+    def save() -> None:
+        rec = p.state["milestones"].get("m") or {}
+        if str(rec.get("stopped_because", "")).startswith("the disk filled up"):
+            raise OSError(28, "No space left on device")
+        keep()
+
+    monkeypatch.setattr(p, "_save", save)
+    assert p.run() == STOPPED
+    assert "stopped: the disk filled up during the done-check" in capsys.readouterr().err
+
+
+def test_a_disk_still_full_when_the_gate_stops_still_stops(tmp_path, repo, monkeypatch, capsys):
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    full = "echo 'No space left on device' >&2; exit 1"
+    gate = 'final = ["test -f a.txt && { ' + full + '; }"]\n' + SOLO
+    p = project(tmp_path, plan(tmp_path, gate), repo, Scripts(write("a.txt", "a\n")))
+    keep = p._save
+
+    def save_gate() -> None:
+        if (p.state.get("final") or {}).get("no_space"):
+            raise OSError(28, "No space left on device")
+        keep()
+
+    monkeypatch.setattr(p, "_save", save_gate)
+    monkeypatch.setattr(p, "log", lambda line: (_ for _ in ()).throw(OSError(28, "full"))
+                        if line.startswith("final gate stopped") else None)
+    assert p.run() == STOPPED
+    assert "final gate stopped: the disk filled up" in capsys.readouterr().err
+
+
+def test_the_gate_stops_at_the_first_full_disk_and_judges_nothing_after(tmp_path, repo, monkeypatch,
+                                                                          capsys):
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    full = "echo 'No space left on device' >&2; exit 1"
+    other = "echo 'unable to open database file' >&2; exit 1"
+    gate = f'final = ["{full}", "{other}"]\n' + SOLO
+    p = project(tmp_path, plan(tmp_path, gate), repo, Scripts(write("a.txt", "a\n")))
+    calls = {"n": 0}
+    keep_back, keep_log = p._put_back, p.log
+
+    def put_back(*a) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # after the check that filled the disk: git cannot write its index
+            raise ProjectError("git read-tree failed: No space left on device")
+        keep_back(*a)
+
+    def log(line: str) -> None:
+        if "FAILS (the disk filled up" in line:
+            raise OSError(28, "No space left on device")
+        keep_log(line)
+
+    monkeypatch.setattr(p, "_put_back", put_back)
+    monkeypatch.setattr(p, "log", log)
+    assert p.run() == STOPPED
+    final = state_of(p)["final"]
+    assert [c["what"] for c in final["checks"]] == ["milestone m", "final check 1"], "nothing after"
+    assert final["no_space"] is True
+    said = capsys.readouterr().err + "\n".join(p.logs)
+    assert "could not be put back as the commit left it" in said
+    again = project(tmp_path, plan(tmp_path, gate), repo, Scripts())
+    assert again.run() == STOPPED, "a full disk ends the gate: the next check's failure is not judged"
+    assert [c["what"] for c in state_of(again)["final"]["checks"]] == ["milestone m", "final check 1"]
+
+
+def test_a_check_whose_tree_cannot_be_put_back_judged_nothing(tmp_path, repo, monkeypatch):
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    says = "echo 'No space left on device' >&2; exit 0"  # a pipeline that hid its failure
+    gate = f'final = ["{says}", "true"]\n' + SOLO
+    p = project(tmp_path, plan(tmp_path, gate), repo, Scripts(write("a.txt", "a\n")))
+    keep, calls = p._put_back, {"n": 0}
+
+    def put_back(*a) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ProjectError("git read-tree failed: No space left on device")
+        keep(*a)
+
+    monkeypatch.setattr(p, "_put_back", put_back)
+    assert p.run() == STOPPED, "never a pass from a gate that could not finish"
+    final = state_of(p)["final"]
+    assert final["passed"] is False and final["no_space"] is True
+    assert [c["what"] for c in final["checks"]] == ["milestone m", "final check 1"]
+    bad = f'final = ["false", "{says}"]\n' + SOLO
+    q = project(tmp_path / "q", plan(tmp_path, bad), repo, Scripts())
+    calls["n"] = 0
+    keep = q._put_back
+
+    def put_back_third(*a) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise ProjectError("git read-tree failed: No space left on device")
+        keep(*a)
+
+    monkeypatch.setattr(q, "_put_back", put_back_third)
+    assert q.run() == FAILED
+    assert any("could not be put back as the commit left it" in x for x in q.logs), "said, failed or not"
+
+
+def test_a_failed_gate_on_a_full_disk_still_says_so_when_its_report_cannot_be_written(
+        tmp_path, repo, monkeypatch, capsys):
+    from lintel_harness import project as runner
+
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    says = "echo 'No space left on device' >&2; exit 1"
+    gate = f'final = ["false", "{says}"]\n' + SOLO
+    p = project(tmp_path, plan(tmp_path, gate), repo, Scripts(write("a.txt", "a\n")))
+    keep_put, keep_back, calls = runner._put, p._put_back, {"n": 0}
+
+    def put(path, text) -> None:
+        if path.parent.name == "final":
+            raise OSError(28, "No space left on device")
+        keep_put(path, text)
+
+    def put_back(*a) -> None:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise ProjectError("git read-tree failed: No space left on device")
+        keep_back(*a)
+
+    monkeypatch.setattr(runner, "_put", put)
+    monkeypatch.setattr(p, "_put_back", put_back)
+    monkeypatch.setattr(p, "log", lambda line: (_ for _ in ()).throw(OSError(28, "full"))
+                        if line.startswith("final gate FAILED") else None)
+    assert p.run() == FAILED
+    assert "could not be put back as the commit left it" in capsys.readouterr().err
+
+
+def test_a_failure_that_only_mentions_a_full_disk_goes_back_to_the_builder(tmp_path, repo,
+                                                                         monkeypatch):
+    from lintel_harness import project as runner
+
+    said = "echo AssertionError: assert EACCES == ENOSPC >&2; exit 1"
+    body = SOLO.replace('done = "test -f a.txt"', f'done = "test -f b.txt || {{ {said}; }}"')
+    body = body.replace("retries = 0", "retries = 1")
+    monkeypatch.setattr(runner, "LOW_SPACE", 2**62)
+    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
+    p = project(tmp_path, plan(tmp_path, body), repo, s)
+    assert p.run() == DONE and len(s.tasks) == 2, "an assertion about ENOSPC is a test failing"
+    monkeypatch.setattr(runner, "LOW_SPACE", 0)  # the disk never ran low while it ran
+    said = "echo 'OSError: [Errno 28] No space left on device' >&2; exit 1"
+    body = SOLO.replace('id = "m"', 'id = "n"').replace(
+        'done = "test -f a.txt"', f'done = "test -f c.txt || {{ {said}; }}"')
+    s = Scripts(write("x.txt", "x\n"), write("c.txt", "c\n"))
+    p = project(tmp_path, plan(tmp_path, body.replace("retries = 0", "retries = 1")), repo, s)
+    assert p.run() == DONE and len(s.tasks) == 2, "the words alone, with room to spare, are a failure"
 
 
 def test_the_finished_work_is_checked_again_as_a_whole(tmp_path, repo):

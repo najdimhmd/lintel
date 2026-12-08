@@ -984,7 +984,12 @@ def test_the_server_answers_reads_only_and_only_by_a_local_name(site):
     req = urllib.request.Request(site + "/api/projects", data=b"{}", method="POST")
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req, timeout=5)
-    assert e.value.code == 501
+    assert e.value.code == 403, "the one writing route wants the page's token"
+    for method in ("PUT", "DELETE", "PATCH"):
+        req = urllib.request.Request(site + "/api/projects", data=b"{}", method=method)
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        assert e.value.code == 501, method
 
 
 @pytest.mark.parametrize("host, allowed, ok", [
@@ -2237,3 +2242,66 @@ def test_a_call_that_wrote_the_plan_carries_the_plan_it_wrote(demo):
                                                          ["completed", "in_progress"]]
     assert plans[0][0] == {"content": "read it", "status": "in_progress", "active": "reading"}
     assert [s["content"] for s in shown["plan"]] == ["read it", "write it"]
+
+
+def post(url: str, body: object, token: str = "", origin: str | None = None,
+         raw: bytes | None = None) -> int:
+    head = {"Content-Type": "application/json", "X-Watch-Token": token, **({"Origin": origin} if origin else {})}
+    req = urllib.request.Request(url, data=raw if raw is not None else json.dumps(body).encode(), headers=head,
+                                 method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_the_page_answers_only_the_question_a_build_asks_now(demo, site):
+    folder = demo / PLANES
+    url = f"{site}/api/projects/{PLANES}/answer"
+    token = json.loads(get(site + "/api/projects")[2])["token"]
+    assert token and post(url, {"id": "ab12cd34", "yes": True}, token) == 409, "nothing is asked"
+    assert "token" not in json.loads(get(f"{site}/api/projects/{PLANES}")[2])
+    beat(folder, asking={"id": "ab12cd34", "kind": "approve", "text": "The agent asks to run bash:\ncurl x"})
+    assert data.project(demo, PLANES)["asking"] == {"id": "ab12cd34", "kind": "approve",
+                                                    "text": "The agent asks to run bash:\ncurl x",
+                                                    "whole": True}
+    n = len(list(folder.iterdir())) + 1  # the answer, and no file left behind beside it
+    assert json.loads(get(f"{site}/api/projects/{PLANES}")[2])["token"] == token
+    assert post(url, {"id": "ab12cd34", "yes": True}) == 403, "without the page's token"
+    assert post(url, {"id": "ab12cd34", "yes": True}, token, origin="http://elsewhere.example") == 403
+    assert post(url, {"id": "ffff0000", "yes": True}, token) == 409, "a question not asked"
+    assert post(url, {"id": "ab12cd34", "yes": "y"}, token) == 400
+    assert post(url, None, token, raw=b"x" * 600) == 413
+    assert post(f"{site}/api/projects/{PLANES}/other", {"id": "ab12cd34", "yes": True}, token) == 404
+    assert not list(folder.glob("answer*"))
+    assert post(url, {"id": "ab12cd34", "yes": False}, token) == 200
+    said = folder / "answer-ab12cd34.json"
+    assert json.loads(said.read_text()) == {"id": "ab12cd34", "yes": False}
+    assert said.stat().st_mode & 0o777 == 0o600
+    assert post(url, {"id": "ab12cd34", "yes": True}, token) == 409, "the first answer counts"
+    assert json.loads(said.read_text())["yes"] is False and len(list(folder.iterdir())) == n
+    said.unlink()
+    beat(folder, asking={"id": "ab12cd34", "kind": "approve", "text": "head [...] tail",
+                         "whole": False})
+    assert data.project(demo, PLANES)["asking"]["whole"] is False
+    assert post(url, {"id": "ab12cd34", "yes": True}, token) == 409, "a yes only to what was seen"
+    assert post(url, {"id": "ab12cd34", "yes": False}, token) == 200
+    beat(folder, asking={"id": "x", "kind": "approve", "text": "t"})
+    assert data.project(demo, PLANES)["asking"] is None, "a question that is not well formed is not shown"
+
+
+def test_a_page_open_to_the_network_takes_no_answers(demo):
+    assert server._loopback("127.0.0.1") and server._loopback("::1") and server._loopback("localhost")
+    assert not server._loopback("0.0.0.0") and not server._loopback("192.168.1.5")
+    srv = server.serve(demo, host="0.0.0.0", port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        at = f"http://127.0.0.1:{srv.server_address[1]}"
+        assert json.loads(get(at + "/api/projects")[2])["token"] is None
+        beat(demo / PLANES, asking={"id": "ab12cd34", "kind": "approve", "text": "t"})
+        assert json.loads(get(f"{at}/api/projects/{PLANES}")[2])["token"] is None
+        assert post(f"{at}/api/projects/{PLANES}/answer", {"id": "ab12cd34", "yes": True}, "guess") == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()

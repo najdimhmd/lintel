@@ -1631,3 +1631,32 @@ def test_a_long_command_wraps_under_itself_and_its_sign_stays_on_its_first_line(
         "the sign sits beside the word it belongs to, on the first line")
     assert out["width"] == 14
 
+
+
+@in_a_browser
+def test_a_question_from_the_build_opens_on_the_page_and_the_answer_reaches_it(site, demo, monkeypatch,
+                                                                                tmp_path):
+    folder = demo / PLANES
+    beat(folder, asking={"id": "ab12cd34ef", "kind": "approve",
+                         "text": "The agent asks to run bash:\ncurl example.test"})
+    out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}", """
+    await until(() => q("#m-text") && q("#m-text").open);
+    out.title = d().title;
+    out.dialog = flat(q("#m-text"));
+    out.bar = flat(q(".map .asking"));
+    button("#m-text", /Approve/).click();
+    await until(() => !q("#m-text").open);
+    out.after = d().title;
+    out.hidden = q(".map .asking").hidden;
+    """)
+    assert out["title"].startswith("\u25cf Waiting for you \u00b7 ")
+    assert "May the agent run this?" in out["dialog"] and "curl example.test" in out["dialog"]
+    assert "Approve" in out["dialog"] and "Deny" in out["dialog"]
+    assert "waits for your yes" in out["bar"]
+    assert json.loads((folder / "answer-ab12cd34ef.json").read_text()) == {"id": "ab12cd34ef",
+                                                                           "yes": True}
+    assert not out["after"].startswith("\u25cf") and out["hidden"] is True
+    (folder / "answer-ab12cd34ef.json").unlink()
+    beat(folder, asking={"id": "ff00ee11", "kind": "checkpoint", "text": "checkpoint after [1] wings"})
+    page = dom(site + "/")
+    assert "waits for your answer" in text_of(page) and f'href="/p/{PLANES}"' in page

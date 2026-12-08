@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1 (2026-12-08)
+
+- Tool calls are approved by default (`--approval auto`); the deny-list still applies. `interactive` asks first.
+- A build's question (a checkpoint, or a tool call under `--approval interactive`) shows on the watch page as well
+  as in the terminal: a dialog with its answer buttons, a flag in the tab's title, a list of waiting builds on the
+  first page and an optional browser notification. The first answer counts, and a build with no terminal waits for
+  the page. Answers are taken only on this computer, with a token, for the question asked now.
+- `kind` in a plan says what it builds (`site`, `store`, `portfolio`, `app`, `game`, `dashboard`, `books`, `api`,
+  `cli`) and brings rule packs for it; eight new packs ship in `rules/`. `design` says how the screens should look.
+- The UI kit is a choice, not the default: a project with screens gets its own look and the layout audit alone, in
+  `ui-audit/`. `kind = "dashboard"` or `"books"`, `kit = true` or `--kit` bring the kit.
+- A check that fails because the disk filled up stops the run and says so, instead of failing the work or sending the
+  builder to fix it. It is believed only when the system says so and free space was seen running out.
+- A stress test answers a build's questions from the terminal and the page at random moments, hundreds of times.
+
 ## 0.1.0 (2026-12-08)
 
 - The agent loop of arXiv 2609.20804 with planning on or off, the full tool set or bash only, and context tiers

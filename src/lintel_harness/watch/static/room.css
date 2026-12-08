@@ -623,3 +623,16 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 .mark span{display:none}.mark{min-width:40px;justify-content:center}.who .maker .mono{display:none}.plate span{display:none}.spots{gap:3px}
 .stat{min-width:0;padding:5px 9px 6px}.stat b{font-size:16px}.stats{padding:10px 10px 0;gap:6px}.proj>header,.chart{padding-inline:14px}.cols{padding-inline:12px;gap:26px}.keeper .buddy{width:72px;height:72px}.keeper{padding:0 4px 26px 0}.keeper .says{display:none}.livecard .buddy{width:64px;height:64px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.asking{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.asking .ask{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 14px;border-radius:14px;border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 14%,var(--bg2));color:var(--ink);text-decoration:none;font:inherit;text-align:start;cursor:pointer;animation:askpulse 2.4s ease-in-out infinite}
+.asking .ask span{flex:1;min-width:0}
+.asking .ask b{padding:6px 12px;border-radius:999px;background:var(--warn);color:#1b1300}
+:root[data-theme=light] .asking .ask b{background:color-mix(in srgb,var(--warn) 80%,#000);color:#fff}
+@keyframes askpulse{50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 30%,transparent)}}
+@media (prefers-reduced-motion:reduce){.asking .ask{animation:none}}
+pre.asked{white-space:pre-wrap;word-break:break-word;max-height:40vh;overflow:auto;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:13px}
+#m-text .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#m-text .acts .tool{height:44px;padding:0 18px}
+#m-text .acts .tool.go{background:var(--acc);border-color:var(--acc);color:#fff}
+#m-text .note{min-height:1.2em;color:var(--mut);font-size:13px}

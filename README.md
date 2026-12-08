@@ -89,8 +89,11 @@ Ollama), `scripted` (offline no-op for smoke tests). Each run writes `runs/<stam
 `system_prompt.json`, and `events/` (the recall store, T2/T4). `--env docker --docker-image IMG`
 runs every tool inside a container instead of on the host.
 
-Approval: `--approval auto` approves "ask" actions (the deny-list still applies), `interactive`
-prompts on the terminal, `deny` refuses them. Default: interactive on a TTY, else auto.
+Approval: `--approval auto` (the default) approves "ask" actions; the deny-list still refuses
+the commands it recognises (`rm -rf`, `sudo`, `git push` and the like). It is a guard rail, not a
+sandbox: a program the agent runs can still do what the list names (see "Where the paper is
+silent"). `interactive` asks you first, `deny` refuses them. A build (`lintel project`) asks in
+its terminal and on the watch page at once.
 
 ## Evaluate settings (the paper's protocol)
 
@@ -131,6 +134,8 @@ re-running the command resumes.
 ```toml
 name = "habit-app"
 goal = "A habit tracker: Expo app in app/, FastAPI backend in backend/."
+kind = "app"                                  # what it builds: its rules and checks follow
+design = "Calm and warm: paper tones, one green accent, big friendly type"
 specs = ["specs/product.md"]                 # the agent is told to read these first
 protect = ["specs/**", "tests/acceptance/**"] # changes here are reverted
 
@@ -145,6 +150,26 @@ criteria = [                                  # what must be true, each proven b
   "a wrong password and an unknown email give the same answer",
 ]
 ```
+
+**What it builds.** `kind` says what the project is and brings the rule packs that fit it:
+
+| `kind` | for | packs | screens |
+|---|---|---|---|
+| `site` | pages to read: a company, a person, an event | `screens`, `site` | own look, layout check |
+| `store` | a shop people buy from | `screens`, `store`, `going-live` | own look, layout check |
+| `portfolio` | work shown to be hired | `screens`, `portfolio` | own look, layout check |
+| `app` | a web app people sign in to | `screens`, `app`, `going-live` | own look, layout check |
+| `game` | a game in the browser | `screens`, `game` | own look, layout check |
+| `dashboard` | a business tool: tables, forms, figures | `ui` | the shipped UI kit |
+| `books` | an app that keeps the books | `ui`, `system-of-record`, `going-live` | the shipped UI kit |
+| `api` | a service other programs call | `api`, `going-live` | none |
+| `cli` | a command-line tool | `cli` | none |
+
+`design` says in words how the screens should look (a mood, a brand, a site to take after), and
+every builder and reviewer is given it. With none, the first milestone that draws a screen chooses
+one direction that fits the subject and the people it is for, keeps its colours, type and spacing
+in one place, and writes the choice in the notes; later screens keep to it. A plan without `kind`
+gets the core rules only.
 
 **Acceptance criteria.** A milestone's `criteria` are given to its builder as a numbered list:
 each must be true at the end, each needs a test that fails when it stops being true, and the
@@ -184,6 +209,11 @@ recheck = true                                # every milestone's done-check aga
 - a limit: files git ignores that were there before a check are left as the check leaves them
   (only ignored files a check creates are removed). A check that needs a clean scratch file
   makes its own;
+- a check that fails because the disk filled up judged nothing. When its output carries the
+  system's own message (`No space left on device` and the like) and free space on the workspace's
+  or the temp folder's disk was seen under 1 GB while it ran, the run stops with exit status 4,
+  says so with the space free now, and the failure is not counted. The same holds for a milestone's done-check, whose builder is not sent to fix it.
+  Free some space and run the same command again;
 - to fix a failure, `--redo MILESTONE` (which also forgets the gate's result) or fix it by hand,
   commit, and run the same command again. `--prove-red` checks that every `final` command fails
   before any work, and `--dry-run` lists the gate. `recheck = false` is for plans whose checks
@@ -230,26 +260,31 @@ markdown section of a file), `LINTEL_RULES` (`;`-separated, usually set in
 `~/.config/lintel/env`), the plan's `rules_files`, and the repository's own `CLAUDE.md`,
 `.claude/CLAUDE.md`, `AGENTS.md`, `.cursor/rules/*.mdc`, `.kiro/steering/*.md` and
 `.github/copilot-instructions.md`. Rule packs ship with the harness in `rules/` and are named as
-`pack:NAME` wherever a rules file is: `going-live` (anything that runs on a server),
-`system-of-record` (the app keeps the books), `replacing-a-system` (another system's data is the
-judge), `erp-reader`, `outside-data` and `ui` (every screen a build makes: brand, type, right-to-left,
-phone first, modals, what to check before it counts as done). The reviewer reports a breach as blocking. `--no-rules` leaves
-them all out. A prompt carries 80,000 characters of rules (`LINTEL_RULES_LIMIT` changes that), the
+`pack:NAME` wherever a rules file is: one per `kind` (`screens`, `site`, `store`, `portfolio`,
+`app`, `game`, `api`, `cli`), `going-live` (anything that runs on a server), `system-of-record`
+(the app keeps the books), `replacing-a-system` (another system's data is the judge),
+`erp-reader`, `outside-data` and `ui` (a business tool's screens: the kit, tables, forms, money,
+right-to-left, phone first). The reviewer reports a breach as blocking. `--no-rules` leaves them
+all out. A prompt carries 80,000 characters of rules (`LINTEL_RULES_LIMIT` changes that), the
 UI-kit rule first; a run whose rules are longer starts with a warning naming what is cut or left out. `LINTEL_PROTECT` (`;`-separated globs) adds protected paths to every plan, and
 `LINTEL_COMMIT_TEMPLATE`, a plan's `commit` or a milestone's `commit` set the commit subject
 (default `{id}: {title}`).
 
-A UI kit keeps every build on one design system. The one in `kit/` ships with the harness:
+A UI kit keeps a build on one design system. The one in `kit/` ships with the harness:
 `kit.html` (every component, rendered, with the markup to copy), `kit.css`, `kit.js`,
 `assistant.js` (an AI chat page), and a layout audit, `audit.html` with its runner `audit.py`,
 which frames each page at phone widths in headless Chrome and fails on sideways scroll, clipped
 text, things off screen or cut off by a box that hides them, small tap targets or a web font that
-did not load. On the first run the
-kit is copied into the workspace as `ui-kit/`, where the first milestone's commit picks it up, and
-every builder and reviewer is told to build screens from it, rebrand it from the client's own
-logo, and get the audit to exit 0. A workspace that already has `ui-kit/` keeps its own copy.
-`--kit DIR` or `LINTEL_KIT` names another kit, `--no-kit` builds without one, and a plan with
-`kit = false` (a project with no screens) gets none.
+did not load. It is a look for business tools, so it is used only when asked for: `kind =
+"dashboard"` or `"books"`, `kit = true`, `kit = "DIR"` (relative to the plan) or `--kit DIR`.
+`LINTEL_KIT` names the kit to use when a plan asks for one without naming it; it does not bring
+one to a plan that did not ask. Then on the first run the kit is copied into the workspace as `ui-kit/`, where the
+first milestone's commit picks it up, and every builder and reviewer is told to build screens from
+it, rebrand it from the client's own logo, and get the audit to exit 0. A workspace that already
+has `ui-kit/` keeps its own copy. Any other project with screens gets its own look and the layout
+audit alone, copied into `ui-audit/`, which every screen must pass. `--no-kit` or `kit = false`
+leaves the kit out; a `dashboard` or `books` plan without it gets the `screens` pack in place of
+`ui`, which builds from the kit.
 
 A milestone can set `preview = "command"`. It runs after the check passes with
 `LINTEL_PREVIEW_DIR` pointing at a folder for screenshots, always stops at a checkpoint, and the
@@ -300,7 +335,19 @@ lintel watch --demo     # a made-up build that plays forever, to see the page wi
 ```
 
 A local page over the folders `lintel project` writes, drawn from what the harness itself
-recorded. It only reads.
+recorded. It only reads, except to pass on your answer to a question a build asks.
+
+**When a build asks.** A checkpoint, or a tool call under `--approval interactive`, asks in the
+build's terminal and on this page at once, and the first answer counts; when both come at the
+same moment and differ, the answer is no. The page opens the
+question in a dialog with its answer buttons, starts the tab's title with "● Waiting for you",
+lists every build that waits at the top of the first page, and can tell you with a browser
+notification (the dialog offers to turn it on). A build with no terminal, started in the
+background, waits for the page. A request too long to show whole (over 16,000 bytes as stored) is
+shown by both ends with what is left out marked; a request to run a command with parts hidden
+because they look like secrets is shown masked. For either, the page takes only a no. The page takes answers only while it listens on this computer
+(the default): an answer must come from the page itself, carry a token the server gave it, and
+name the question the build is asking now; the build reads it from its own folder.
 
 **Every build.** The first page has one store room per repository. Each build is a bay of
 shelves, each milestone a tower of crates, and each crate one run: its band says how the run
@@ -382,7 +429,9 @@ The agents shown are the ones the harness starts: the builder, the reviewer, and
 that write a summary. The harness's agent has no tool that starts another agent, so the page
 shows none.
 
-- It has no route that changes anything. Every file is opened by a name the page
+- It has one route that writes: an answer to the question a build asks now, left in that
+  build's folder as `answer-ID.json` and never over an answer given first, refused on any other
+  address than this computer's. Every file is opened by a name the page
   builds under the builds folder, one folder at a time, and no link below that folder is
   followed, also one that points back inside. Only plain files are read: a pipe or a device put
   where a file should be is not waited on. A log is taken in a piece at a time and only a run's
@@ -618,6 +667,12 @@ Covers every tool and error mode, the permission classifier, all five tiers, the
 providers (mocked HTTP), the shell-only environment used for containers, the Harbor adapter, the
 judges and stats, and every built-in task (fails as shipped, passes with a reference solution).
 `scripts/build_tasks.py` regenerates the task suite deterministically.
+
+`tests/test_ask_stress.py` asks a build's questions many times over and answers them from the
+terminal and the watch page at random moments, checking every time that a yes comes only from a
+yes to that question, that a no given first holds, and that no answer is lost. It runs 40 rounds
+by default; `LINTEL_STRESS=1000` runs a long one, and `LINTEL_STRESS_SEED` replays a failure
+with the seed it printed.
 
 ## Licence and what is not ours
 

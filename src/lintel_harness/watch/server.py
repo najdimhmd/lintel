@@ -1,14 +1,16 @@
-"""The watch page's local web server: three read-only JSON routes and a handful of static files."""
+"""The watch page's local web server: read-only JSON routes, static files, and one answer route."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import mimetypes
 import os
 import re
+import secrets
 import stat
 import sys
 import threading
@@ -74,14 +76,25 @@ def _read(path: Path) -> bytes | None:
         os.close(fd)
 
 
+def _loopback(host: str) -> bool:
+    """Whether a listening address reaches this computer only."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def _whole(text: str) -> int | None:
     """A count a page sent, or nothing: plain digits, and not more of them than a count has."""
     return int(text) if text.isascii() and text.isdigit() and len(text) < 19 else None
 
 
-def make_handler(base: Path, dev: bool = False,
-                 allowed: tuple[str, ...] = ()) -> type[BaseHTTPRequestHandler]:
+def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
+                 answers: bool = False) -> type[BaseHTTPRequestHandler]:
     busy = threading.BoundedSemaphore(BUSY)
+    token = secrets.token_urlsafe(24)  # handed to the page itself; an answer must carry it
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "lintel-watch"
@@ -143,6 +156,40 @@ def make_handler(base: Path, dev: bool = False,
             finally:
                 busy.release()
 
+        def do_POST(self) -> None:
+            if not named(self.headers.get("Host") or "", allowed) or self._foreign():
+                self._send(403, b'{"error":"refused"}', "application/json")
+                return
+            if not answers:
+                self._send(403, b'{"error":"answers are taken on this computer only"}',
+                           "application/json")
+                return
+            if not hmac.compare_digest((self.headers.get("X-Watch-Token") or "").encode(),
+                                       token.encode()):
+                self._send(403, b'{"error":"this page may not answer"}', "application/json")
+                return
+            parts = [p for p in unquote(urlsplit(self.path).path).split("/") if p]
+            if len(parts) != 4 or parts[:2] != ["api", "projects"] or parts[3] != "answer":
+                self._send(404, b'{"error":"not found"}', "application/json")
+                return
+            size = _whole(self.headers.get("Content-Length") or "")
+            if size is None or size > 512:
+                self._send(413, b'{"error":"too long"}', "application/json")
+                return
+            try:
+                said = json.loads(self.rfile.read(size))
+            except ValueError:
+                said = None
+            if (not isinstance(said, dict) or not isinstance(said.get("id"), str)
+                    or not isinstance(said.get("yes"), bool)):
+                self._send(400, b'{"error":"an answer is an id and yes"}', "application/json")
+                return
+            if data.answer(base, parts[2], said["id"], said["yes"]):
+                self._send(200, b'{"ok":true}', "application/json")
+            else:
+                self._send(409, b'{"error":"that question is no longer asked"}',
+                           "application/json")
+
         def _foreign(self) -> bool:
             """Whether a browser says another site is behind this request."""
             if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
@@ -161,9 +208,13 @@ def make_handler(base: Path, dev: bool = False,
             parts = [p for p in path.split("/") if p]
             if parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
-                    self._json({"root": str(base), **data.listing(base)})
+                    self._json({"root": str(base), **data.listing(base),
+                                "token": token if answers else None})
                 elif len(parts) == 3:
-                    self._json(data.project(base, parts[2]))
+                    one = data.project(base, parts[2])
+                    if one is not None and one.get("asking"):
+                        one["token"] = token if answers else None  # the page may answer it
+                    self._json(one)
                 elif len(parts) == 6 and parts[3] == "runs":
                     after, rev = (query.get(k, [""])[0] for k in ("after", "rev"))
                     self._json(data.run(base, parts[2], parts[4], parts[5], _whole(after) or 0,
@@ -188,7 +239,7 @@ def serve(base: Path, host: str = "127.0.0.1", port: int = 8787, dev: bool = Fal
           allowed: tuple[str, ...] = ()) -> ThreadingHTTPServer:
     """A server ready to run; `port` 0 picks a free one."""
     names = tuple(a.strip().lower() for a in allowed if a.strip())
-    handler = make_handler(base, dev=dev, allowed=names)
+    handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host))
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server

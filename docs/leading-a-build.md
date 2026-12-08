@@ -129,6 +129,9 @@ the test or the contract, then run the changed tests on today's code again.
   `--notes` lists it: read those fixes yourself before building on them.
 - A passing check is not proof of quality. Read `--notes` at every checkpoint: the "left for you" items are real
   findings the reviewer could not or should not decide alone.
+- Leave room on the disk. Checks that start their own databases need several gigabytes while they run and give
+  them back at the end, so the free space after a run says nothing about the peak. A check that runs out of disk
+  stops the run; free space and run the same command again.
 - When a milestone fails every attempt, read the builder's last words in the log first. A builder that says a
   protected test cannot be passed is often right.
 - When a protected test was wrong, commit the corrected test alone (`git commit --only <path>`; the builder's

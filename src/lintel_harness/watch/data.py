@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import contextlib
 import datetime
 import hashlib
 import itertools
@@ -20,6 +21,9 @@ from typing import Any
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")  # $ would let a last newline through
 ALIVE = "alive.json"  # the file a run in progress keeps fresh (see Project._beating)
+ANSWER = "answer-{}.json"  # an answer to the build's question (see Project.ask_person)
+QID = re.compile(r"^[0-9a-f]{8,32}\Z")
+ASK_KINDS = ("approve", "checkpoint")
 BEAT_STALE_S = 12  # a run that has not said so for this long is not working
 LEGACY_STALE_S = 5 * 60  # a run by a harness that wrote no such file: judged by its log moving
 BRIEF = 240
@@ -710,6 +714,44 @@ def _beat(folder: Path) -> dict[str, Any] | None:
     return said if wrote is None or abs(time.time() - wrote) <= BEAT_STALE_S else None
 
 
+def _asking(beat: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The question a run in progress puts to the person, when it asks one."""
+    q = beat.get("asking") if beat else None
+    if not isinstance(q, dict) or not QID.match(str(q.get("id"))) or q.get("kind") not in ASK_KINDS:
+        return None
+    return {"id": q["id"], "kind": q["kind"], "text": _s(q.get("text"), 17000),
+            "whole": q.get("whole") is not False}
+
+
+def answer(base: Path, pid: str, qid: str, yes: bool) -> bool:
+    """Leave the person's answer for the run, only while it asks exactly this question."""
+    got = _state(base, pid)
+    if got is None or not QID.match(qid or ""):
+        return False
+    folder = got[0]
+    q = _asking(_beat(folder))
+    if not q or q["id"] != qid or (yes and not q["whole"]):  # a yes only to what was seen whole
+        return False
+    at = _fd(folder, base, folder=True)  # the folder itself, reached through no link
+    if at is None:
+        return False
+    tmp = f".answer.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=at)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(json.dumps({"id": qid, "yes": bool(yes)}).encode())
+        os.link(tmp, ANSWER.format(qid), src_dir_fd=at, dst_dir_fd=at,
+                follow_symlinks=False)  # whole, and never over an answer given first
+        return True
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=at)
+        os.close(at)
+
+
 def _legacy_alive(state: dict[str, Any], folder: Path) -> bool:
     """A run by a harness that kept no such file: working while its log still moves."""
     if _stat(folder / ALIVE, folder.parent) is not None:
@@ -833,6 +875,8 @@ def _gate(state: dict[str, Any]) -> str | None:
     if not isinstance(gate, dict):
         return None
     passed = gate.get("passed")
+    if passed is False and gate.get("no_space"):
+        return "stopped"  # the disk filled up: the work was not judged
     return "passed" if passed is True else "failed" if passed is False else "checking"
 
 
@@ -873,6 +917,7 @@ def _summary(folder: Path, state: dict[str, Any]) -> dict[str, Any]:
         "waiting": {"until": _n(waiting.get("until")) or 0, "why": _s(waiting.get("why"), 200),
                     "wait": _i(waiting.get("wait")), "of": _i(waiting.get("of"))}
         if waiting else None,
+        "asking": _asking(beat),
         "updated": updated,
     }
 
@@ -1333,6 +1378,12 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
                    "verdict": _s(c.get("verdict"), 200)} for c in _dicts(gate.get("checks"))][:200]
         final = {"state": _gate(state), "commit": _s(gate.get("commit"), 7), "checks": checks}
         failed = [c["what"] for c in checks if not c["passed"]]
+        if final["state"] == "stopped":
+            needs.insert(0, {"milestone": "the finished work", "kind": "final",
+                             "where": ", ".join(failed)[:300],
+                             "text": "The disk filled up while the final gate was checking the "
+                                     "finished work, so it judged nothing. Free some space and "
+                                     "run the same command again."})
         if final["state"] == "failed":
             output = _text(folder / "final" / "check.txt", base, tail=6000) or ""
             needs.insert(0, {"milestone": "the finished work", "kind": "final",

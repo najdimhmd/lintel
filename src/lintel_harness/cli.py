@@ -168,8 +168,8 @@ def add_harness_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-steps", type=int, default=300)
     p.add_argument("--max-output-tokens", type=int, default=16_384)
     p.add_argument("--approval", default=None, choices=[a.value for a in Approval],
-                   help="auto approves 'ask' actions (deny-list still applies); default: "
-                        "interactive on a TTY, else auto")
+                   help="auto (the default) approves 'ask' actions, the deny-list still "
+                        "applies; interactive asks you first; deny refuses them")
     p.add_argument("--no-diagnostics", action="store_true")
     p.add_argument("--no-web-fetch", action="store_true")
     add_limit_args(p)
@@ -184,7 +184,7 @@ def add_limit_args(p: argparse.ArgumentParser) -> None:
 
 
 def harness_config(a: argparse.Namespace, window: str = "128k") -> HarnessConfig:
-    approval = a.approval or ("interactive" if sys.stdin.isatty() else "auto")
+    approval = a.approval or "auto"
     return HarnessConfig(
         tier=a.tier, context_window=parse_window(a.context_window or window),
         planning=not a.no_planning,
@@ -265,8 +265,8 @@ def cmd_run(a: argparse.Namespace) -> int:
 
 
 def cmd_project(a: argparse.Namespace) -> int:
-    from .project import (COMMIT_TEMPLATE, STOPPED, Project, ProjectError, load_plan, load_rules,
-                          summary_line)
+    from .project import (COMMIT_TEMPLATE, STOPPED, Project, ProjectError, has_screens,
+                          kind_packs, load_plan, load_rules, summary_line, wants_kit)
 
     try:
         plan = load_plan(Path(a.plan))
@@ -277,11 +277,19 @@ def cmd_project(a: argparse.Namespace) -> int:
         mc = model_config(a)
         if mc.provider == "claude-code" and a.fallback_model is None:
             mc.extra["fallback_model"] = "auto"  # a long build should survive a flagged step
+        kit = audit = None
+        shipped = str(SHIPPED_KIT) if SHIPPED_KIT.is_dir() else None
+        if not a.no_kit and plan.kit is not False and (a.kit or wants_kit(plan)):
+            named = plan.kit if isinstance(plan.kit, str) else None
+            kit = a.kit or named or os.environ.get("LINTEL_KIT", "").strip() or shipped
+        elif has_screens(plan) and shipped:  # no kit, yet screens: the layout check alone
+            audit = shipped
         rules, template = [], COMMIT_TEMPLATE
         if not a.no_rules:
             env_rules = [x for x in os.environ.get("LINTEL_RULES", "").split(";") if x.strip()]
             rules = load_rules(Path(a.workspace), env_rules + a.rules, Path.cwd())
-            rules += load_rules(Path(a.workspace), plan.rules_files, plan.path.parent, repo=False)
+            rules += load_rules(Path(a.workspace), kind_packs(plan, bool(kit)) + plan.rules_files,
+                                plan.path.parent, repo=False)
             rules = [r for i, r in enumerate(rules) if r[1] not in [x[1] for x in rules[:i]]]
             plan.protect += [x.strip() for x in os.environ.get("LINTEL_PROTECT", "").split(";")
                              if x.strip() and x.strip() not in plan.protect]
@@ -290,15 +298,12 @@ def cmd_project(a: argparse.Namespace) -> int:
         if a.review_model:
             rmc = ModelConfig(**{**mc.to_dict(), "model": a.review_model,
                                  "extra": dict(mc.extra)})
-        kit = None
-        if not a.no_kit and plan.kit:  # the named kit, else the one that ships beside the harness
-            shipped = str(SHIPPED_KIT) if SHIPPED_KIT.is_dir() else None
-            kit = a.kit or os.environ.get("LINTEL_KIT", "").strip() or shipped
         proj = Project(plan, Path(a.workspace), out, mc, harness_config(a, window="200k"),
                        env_factory=lambda ws: make_env(a, str(ws)), yes=a.yes,
                        max_cost=a.max_cost, allow_main=a.allow_main, echo=a.verbose,
                        reviewer=not a.no_review, reviewer_mc=rmc, rules=rules,
                        commit_template=template, kit=Path(kit) if kit else None,
+                       audit=Path(audit) if audit else None,
                        review_rounds=a.review_rounds, keep_commits=a.keep_commits,
                        trust_git_config=a.trust_git_config)
         if a.notes:

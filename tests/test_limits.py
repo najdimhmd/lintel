@@ -778,3 +778,20 @@ def test_tiny_costs_are_not_rounded_away(ws: Path):
                                                                price=Price(0.001, 0.001)))
     res = a.run("t")
     assert res.cost_usd and res.cost_usd > 0  # 50 tokens at $0.001/M is 5e-8, not 0
+
+
+def test_tool_calls_are_approved_without_asking_unless_asked_to_ask(monkeypatch):
+    import argparse
+    import io
+
+    from lintel_harness import cli
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr("sys.stdin", Tty())
+    p = argparse.ArgumentParser()
+    cli.add_harness_args(p)
+    assert cli.harness_config(p.parse_args([])).approval == "auto", "a terminal does not make it ask"
+    assert cli.harness_config(p.parse_args(["--approval", "interactive"])).approval == "interactive"

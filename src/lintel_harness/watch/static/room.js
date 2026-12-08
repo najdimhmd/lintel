@@ -687,12 +687,67 @@
       if (!r || !r.projects) { setTimeout(home, 8000); return; }
       var busy = r.projects.some(function (p) { return p.status === "running"; });
       HOME.road = r.roads || [];
+      TOKEN = r.token || null;
       safely(function () { drawHome(r.projects); });
+      safely(function () { waits(r.projects); });
       safely(function () { drawRoads(HOME.road); });
       details(HOME.list, true);
       if (!HOME.left) root.dataset.ready = "home";
       setTimeout(home, busy ? 2000 : 8000);  // the next look never waits for a slow answer about one build
     });
+  }
+
+  // ---------------------------------------------------------------- a question from a build
+  // asked in its terminal and here at once; the first answer counts
+  var TOKEN = null, ANSWERED = dict(), ASKED = null, WAITS = null;
+  function waits(list) {
+    var them = list.filter(function (p) { return p.asking && !ANSWERED[p.asking.id]; });
+    document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Harness";
+    if (!WAITS) { WAITS = h("div.asking", {hidden: true}); HOME.band.parentNode.insertBefore(WAITS, HOME.band); }
+    once(WAITS, JSON.stringify(them.map(function (p) { return p.id; })), function () {
+      fill(WAITS, them.map(function (p) { return h("a.ask", {href: "/p/" + encodeURIComponent(p.id), "data-f": "ask:" + p.id}, icon("bell"), h("span", p.name + " waits for your answer"), h("b", "Answer")); }));
+    });
+    WAITS.hidden = !them.length;
+    them.forEach(function (p) { if (ASKED !== p.asking.id) { ASKED = p.asking.id; tell(p, p.asking); } });
+  }
+  function asked(p) {
+    var q = p.asking && !ANSWERED[p.asking.id] ? p.asking : null;
+    document.title = (q ? "● Waiting for you · " : "") + p.name + " · Lintel";
+    once(E.ask, q ? q.id : "", function () {
+      fill(E.ask, q ? h("button.ask", {type: "button", "data-f": "ask", on: {click: function () { question(q); }}}, icon("bell"),
+        h("span", q.kind === "checkpoint" ? "A checkpoint waits for your answer" : "The agent waits for your yes"), h("b", "Answer")) : null);
+    });
+    E.ask.hidden = !q;
+    if (!q || ASKED === q.id) return;
+    ASKED = q.id;
+    tell(p, q);
+    question(q);
+  }
+  function tell(p, q) {
+    if (typeof Notification !== "function" || Notification.permission !== "granted" || document.hasFocus()) return;
+    try { new Notification(p.name + " waits for you", {body: q.text.slice(-180), tag: q.id}); } catch (e) { /* some browsers notify from a worker only */ }
+  }
+  function question(q) {
+    var check = q.kind === "checkpoint", note = h("p.note", {"aria-live": "polite"});
+    function send(yes) {
+      fill(note, "Sending…");
+      fetch("/api/projects/" + encodeURIComponent(PID) + "/answer", {method: "POST", cache: "no-store",
+        headers: {"Content-Type": "application/json", "X-Watch-Token": TOKEN || ""}, body: JSON.stringify({id: q.id, yes: yes})})
+        .then(function (r) {
+          if (r.ok) { ANSWERED[q.id] = true; $("m-text").close(); if (P) asked(P); build(); return; }
+          fill(note, r.status === 409 ? "It no longer waits for this answer: it was answered already, here or in the terminal, or the run moved on." : "It could not be sent. Answer in the terminal where the build runs.");
+        })
+        .catch(function () { fill(note, "It could not be sent. Answer in the terminal where the build runs."); });
+    }
+    E.open = null; opened();
+    W.show(check ? "Checkpoint" : "Your build asks", check ? "Continue to the next milestone?" : "May the agent run this?", h("pre.asked", q.text),
+      q.whole === false ? h("p", "This is not shown here in full (it is too long, or parts that look like secrets are hidden), so a yes is taken only in the terminal where the build runs.") : null,
+      TOKEN ? h("div.acts", q.whole === false ? null : h("button.tool.go", {type: "button", "data-f": "ask:yes", on: {click: function () { send(true); }}}, check ? "Continue" : "Approve"),
+        h("button.tool", {type: "button", "data-f": "ask:no", on: {click: function () { send(false); }}}, check ? "Stop here" : "Deny"))
+        : h("p", "Answer in the terminal where the build runs: this page takes answers only on the computer it runs on."),
+      note,
+      typeof Notification === "function" && Notification.permission === "default"
+        ? h("button.more", {type: "button", on: {click: function (e) { var b = e.currentTarget; Notification.requestPermission(); b.remove(); }}}, "Tell me with a notification next time") : null);
   }
 
   // ---------------------------------------------------------------- one build
@@ -766,7 +821,7 @@
     }
     if (live) return live;
     var g = p.final && p.final.state, whole = p.stones.length && p.stones.every(function (s) { return s.status === "passed"; });
-    if (whole && (g === "failed" || g === "checking")) return {mode: "rest", si: -1, gate: true, key: null, e: null};
+    if (whole && (g === "failed" || g === "checking" || g === "stopped")) return {mode: "rest", si: -1, gate: true, key: null, e: null};
     var si = pickStone(p), last = p.stones[si] && p.stones[si].runs[p.stones[si].runs.length - 1];
     return {mode: "rest", si: si, key: last ? keyOf(last) : null, e: last || null};
   }
@@ -800,6 +855,7 @@
     }
     if (p.status === "waiting") return ["warn", "Asleep until " + W.clock(p.waiting.until) + ": " + (p.waiting.why || "waiting") + (p.waiting.of ? " (wait " + p.waiting.wait + " of " + p.waiting.of + ")" : "") + ". It starts again by itself."];
     if (gate === "failed") return ["bad", "Every milestone passed on its own, but the finished work failed the final gate."];
+    if (gate === "stopped") return ["warn", "The disk filled up while the final gate was checking, so it judged nothing. Free some space and run the same command again."];
     if (p.status === "yours") { var y = p.stones[pickStone(p)]; return ["warn", "Milestone " + y.index + " (" + y.id + ") is built and saved. It waits for your review before the next one starts."]; }
     if (p.status === "done") return ["ok", "All " + count(n, "milestone") + " are done" + (gate === "passed" ? " and the finished work passed the final gate."
       : ". This build had no final gate, so the finished work was not checked again as a whole.")];
@@ -870,10 +926,10 @@
       });
       // a replay shows the gate as it was while the build went on: not run; its result is told when the replay has reached the end
       var g = p.final && p.final.state, told = cur.mode === "replay" && !rp.done ? null : g;
-      var gs = told === "passed" ? "passed" : told === "failed" ? "failed" : told === "checking" && p.status === "running" ? "running" : told === "checking" ? "stopped" : "pending";
+      var gs = told === "passed" ? "passed" : told === "failed" ? "failed" : told === "checking" && p.status === "running" ? "running" : told === "checking" || told === "stopped" ? "stopped" : "pending";
       var all = p.stones.length && p.stones.every(function (s, si) { return statusAt(p, cur, si) === "passed"; });
       var gate = h("li.stn.gate." + gs + (cur.gate ? ".sel" : "") + (all && gs !== "passed" ? ".reached" : ""), h("button.node", {type: "button", "data-f": "n:gate", "aria-current": cur.gate ? "step" : null, title: "The final gate", "aria-label": "The final gate: " + (gs === "pending" ? "not run" : gs), on: {click: function () { pickGate(); }}}, icon("flag")),
-        h("span.id", "final gate"), h("span.runs", h("span.run" + (told === "passed" ? ".ok" : told === "failed" ? ".bad" : ".todo"), !told ? "not yet" : told === "checking" ? (gs === "running" ? "…" : "stopped") : told === "passed" ? count(p.final.checks.length, "check")
+        h("span.id", "final gate"), h("span.runs", h("span.run" + (told === "passed" ? ".ok" : told === "failed" ? ".bad" : ".todo"), !told ? "not yet" : told === "checking" ? (gs === "running" ? "…" : "stopped") : told === "stopped" ? "disk full" : told === "passed" ? count(p.final.checks.length, "check")
           : p.final.checks.filter(function (c) { return c.passed; }).length + "/" + p.final.checks.length)));
       if (cur.gate) E.at = gate;
       if (g || p.status !== "done") add(E.track, gate);
@@ -1480,8 +1536,8 @@
     E.who = h("button.who", {type: "button", "data-f": "who", "aria-label": "About this run", on: {click: function () { if (cursor(P).key) openCard("run"); }}});
     E.cards = h("div.cards", {id: "cards"});
     main.className = "room";
-    E.crumb = h("div.crumbs", {hidden: true});
-    fill(main, h("section.map", E.crumb, h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
+    E.crumb = h("div.crumbs", {hidden: true}); E.ask = h("div.asking", {hidden: true});
+    fill(main, h("section.map", E.crumb, E.ask, h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
       h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums, E.acts), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
     $("foryou").addEventListener("click", function () { if (P) everything(); });
     $("m-text").addEventListener("close", function () { if (!$("m-text").open) E.open = null; });
@@ -1531,6 +1587,8 @@
           if (at) fresh.some(function (x, n) { if (x.key === at.key) rp.i = n; return x.key === at.key; });
         }
         P = p; document.title = p.name + " · Lintel";
+        if (p.asking) TOKEN = p.token || null;
+        safely(function () { asked(p); });
         if (was === "running" && p.status === "done") W.confetti();
         was = p.status;
         safely(fromHash); draw(); safely(shown);
@@ -1542,7 +1600,7 @@
     });
   }
   function builds() {
-    ask("/api/projects").then(function (r) { if (r && r.projects) { LIST = r.projects; draw(); } setTimeout(builds, 20000); });
+    ask("/api/projects").then(function (r) { if (r) TOKEN = r.token || null; if (r && r.projects) { LIST = r.projects; draw(); } setTimeout(builds, 20000); });
   }
 
   if (PID) { build(); builds(); } else home();
