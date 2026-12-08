@@ -1291,13 +1291,62 @@ def _checkpointed(tmp_path, repo, monkeypatch, tty_select=None):
 
     main_fd, side_fd = os.openpty()
     name = os.ttyname(side_fd)
-    monkeypatch.setattr(runner, "_open_tty", lambda: open(name, "r+"))  # noqa: SIM115
+    monkeypatch.setattr(runner, "_open_tty", lambda: runner.open_terminal(name))
     if tty_select:
         monkeypatch.setattr(runner, "select", tty_select(main_fd))
     body = TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\ncheckpoint = true')
     p = project(tmp_path, plan(tmp_path, body), repo, Scripts(write("a.txt", "a\n"), write("b.txt", "b\n")),
                 review=None)
     return p, main_fd, side_fd
+
+
+@pytest.mark.parametrize("how", ["hangs up while it waits", "fails while it waits",
+                                 "fails as the page answers"])
+def test_a_terminal_that_goes_away_leaves_the_question_to_the_page(tmp_path, repo, monkeypatch, how):
+    import threading
+    import time
+
+    from lintel_harness import terminal
+    from lintel_harness.watch import data
+
+    p, main_fd, side_fd = _checkpointed(tmp_path, repo, monkeypatch)
+    fds = {"main": main_fd}
+    if how == "fails as the page answers":
+        keep = terminal.Terminal.write
+
+        def write(self, text: str) -> None:
+            if "answered on the watch page" in text:
+                raise OSError(5, "Input/output error")
+            keep(self, text)
+
+        monkeypatch.setattr(terminal.Terminal, "write", write)
+    if how == "fails while it waits":
+        def readline(self) -> str:
+            raise OSError(5, "Input/output error")  # how Linux may say it hung up
+
+        monkeypatch.setattr(terminal.Terminal, "readline", readline)
+
+    def page_says_yes() -> None:
+        for _ in range(400):
+            q = (data.project(tmp_path, "state") or {}).get("asking")
+            if q:
+                if how == "hangs up while it waits":
+                    os.close(fds.pop("main"))  # the window closed, the session dropped
+                    time.sleep(1.0)
+                if how == "fails while it waits":
+                    os.write(main_fd, b"y\n")  # something to read, and reading it fails
+                    time.sleep(1.0)
+                data.answer(tmp_path, "state", q["id"], True)
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=page_says_yes, daemon=True).start()
+    try:
+        assert p.run() == DONE, "the page's yes carries the build on"
+        assert subjects(repo)[0] == "second: Second file"
+    finally:
+        for fd in [*fds.values(), side_fd]:
+            os.close(fd)
 
 
 def test_what_was_typed_before_a_question_never_answers_it(tmp_path, repo, monkeypatch):

@@ -29,6 +29,7 @@ from typing import Any
 from .config import HarnessConfig, ModelConfig, shipped
 from .costlog import recorded_cost
 from .environments.base import withhold_env
+from .terminal import open_terminal
 from .trajectory import write_new as _write_new
 
 # no hook, no monitor, and no git started inside a repository an agent made in the workspace
@@ -908,10 +909,7 @@ def _flush_input(tty: Any) -> None:
 
 
 def _open_tty() -> Any:
-    try:
-        return open("/dev/tty", "r+")
-    except OSError:
-        return None
+    return open_terminal()
 
 
 class Project:
@@ -1043,23 +1041,35 @@ class Project:
                 "" if whole and not masked else " (not shown there in full: only a no is taken)"))
         try:
             if tty:
-                _flush_input(tty)  # nothing typed before the question answers it
-                tty.write(text + ASKS[kind])
-                tty.flush()
+                try:
+                    _flush_input(tty)  # nothing typed before the question answers it
+                    tty.write(text + ASKS[kind])
+                except OSError:
+                    tty = self._lost_tty(tty)
             while True:
                 said = self._answer(qid)
                 if said is not None:
                     if tty:
-                        if said and select.select([tty], [], [], 0)[0]:  # both at once: a no wins
-                            said = tty.readline().strip().lower() in ("y", "yes")
-                        _flush_input(tty)  # a reply half typed is not kept for the next question
-                        tty.write(("yes" if said else "no") + " (answered on the watch page)\n")
-                        tty.flush()
+                        try:
+                            if said and select.select([tty], [], [], 0)[0]:  # at once: a no wins
+                                line = tty.readline()
+                                said = line.strip().lower() in ("y", "yes") if line else said
+                            _flush_input(tty)  # a reply half typed is not kept for the next one
+                            tty.write(("yes" if said else "no") + " (answered on the watch page)\n")
+                        except OSError:  # gone as the page answered: the page's answer stands
+                            pass
                     return said
                 if tty is None:
                     time.sleep(0.5)
-                elif select.select([tty], [], [], 0.5)[0]:
-                    typed = tty.readline().strip().lower() in ("y", "yes")
+                    continue
+                try:
+                    line = tty.readline() if select.select([tty], [], [], 0.5)[0] else None
+                except OSError:
+                    line = ""
+                if line == "":  # the terminal hung up: the page still answers
+                    tty = self._lost_tty(tty)
+                elif line is not None:
+                    typed = line.strip().lower() in ("y", "yes")
                     page = self._answer(qid)  # both at once: a no from either is the answer
                     return typed if page is None else typed and page
         finally:
@@ -1067,6 +1077,13 @@ class Project:
             self._pulse()
             if tty:
                 tty.close()
+
+    def _lost_tty(self, tty: Any) -> None:
+        """Let go of a terminal that failed or hung up, so the question waits for the page."""
+        with contextlib.suppress(OSError):
+            tty.close()
+        with contextlib.suppress(OSError):  # the log may print to that very terminal
+            self.log("the terminal went away: waiting for your answer on the watch page")
 
     def _answer(self, qid: str) -> bool | None:
         """The watch page's answer to this question, taken once."""

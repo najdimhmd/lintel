@@ -14,6 +14,9 @@
 - A check that fails because the disk filled up stops the run and says so, instead of failing the work or sending the
   builder to fix it. It is believed only when the system says so and free space was seen running out.
 - A stress test answers a build's questions from the terminal and the page at random moments, hundreds of times.
+- Fixed: on Linux the terminal could not be opened (Python refuses `r+` on a file it cannot seek), so
+  `--approval interactive` denied every request and checkpoints were never asked there. The terminal is now
+  read and written directly.
 
 ## 0.1.0 (2026-12-08)
 

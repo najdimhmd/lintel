@@ -12,6 +12,7 @@ from collections.abc import Callable
 from enum import Enum
 
 from .config import Approval
+from .terminal import open_terminal
 from .workspace import PermissionDenied
 
 ALLOWED_COMMANDS = {"ls", "pwd", "rg", "cat", "head", "tail", "wc"}
@@ -1001,10 +1002,12 @@ def far_paths(command: str) -> list[str]:
 
 
 def tty_approval(kind: str, detail: str) -> bool:
+    tty = open_terminal()
     try:
-        with open("/dev/tty", "r+") as tty:
+        if tty is None:
+            raise OSError("no terminal")
+        with tty:
             tty.write(f"\n[harness] approve {kind}?\n{detail}\n[y/N] ")
-            tty.flush()
             return tty.readline().strip().lower() in ("y", "yes")
     except OSError:
         print(f"[harness] no terminal to approve {kind}; denying", file=sys.stderr)

@@ -23,14 +23,14 @@ KINDS = ("page yes", "page no", "terminal yes", "terminal no", "typed ahead, pag
          "too long, page yes then no", "too long in Arabic, page yes then no")
 
 
-def _new_question(p, before: str | None, budget: float = 10.0) -> dict:
+def _new_question(p, before: str | None, halt: threading.Event, budget: float = 10.0) -> dict:
     """The question as the page sees it: once the build's beat carries it."""
     end = time.time() + budget
-    while time.time() < end:
+    while time.time() < end and not halt.is_set():
         q = data._asking(data._beat(p.out))
         if q and q["id"] != before:
             return q
-        time.sleep(0.005)
+        halt.wait(0.005)  # not time.sleep, which a later test may be counting
     raise AssertionError("no question was put")
 
 
@@ -52,7 +52,9 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     with_tty = {"on": True}
-    monkeypatch.setattr(runner, "_open_tty", lambda: open(name, "r+") if with_tty["on"] else None)  # noqa: SIM115
+    monkeypatch.setattr(runner, "_open_tty",
+                        lambda: runner.open_terminal(name) if with_tty["on"] else None)
+    halt, actors = threading.Event(), []
     p = project(tmp_path, plan(tmp_path, SOLO), repo, Scripts())
     p.out.mkdir(parents=True, exist_ok=True)
     base, pid = tmp_path, "state"
@@ -83,9 +85,9 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                                 json.dumps({"id": qid, "yes": False}))
 
                 def answer(kind, said, log, before) -> None:
-                    q = _new_question(p, before)
+                    q = _new_question(p, before, halt)
                     said["id"] = q["id"]
-                    time.sleep(rng.random() * 0.3)
+                    halt.wait(rng.random() * 0.3)
                     if kind == "page yes":
                         log.append(("page yes", time.time()))
                         assert data.answer(base, pid, q["id"], True)
@@ -103,11 +105,11 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                         if first:
                             log.append(("page no", time.time()))
                             data.answer(base, pid, q["id"], False)
-                        time.sleep(rng.random() * 0.02)
+                        halt.wait(rng.random() * 0.02)
                         log.append(("terminal yes", time.time()))
                         os.write(main_fd, b"yes\n")
                         if not first:
-                            time.sleep(rng.random() * 0.02)
+                            halt.wait(rng.random() * 0.02)
                             log.append(("page no", time.time()))
                             data.answer(base, pid, q["id"], False)
                     elif kind == "page yes and terminal no":
@@ -117,7 +119,7 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                         for word, do in both:
                             log.append((word, time.time()))
                             do()
-                            time.sleep(rng.random() * 0.02)
+                            halt.wait(rng.random() * 0.02)
                     elif kind == "page twice":
                         log.append(("page no", time.time()))
                         assert data.answer(base, pid, q["id"], False)
@@ -125,7 +127,7 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                     elif kind == "stale, then page no":
                         if before:
                             assert not data.answer(base, pid, before, True), "an old question's answer"
-                        time.sleep(0.8)
+                        halt.wait(0.8)
                         log.append(("page no", time.time()))
                         assert data.answer(base, pid, q["id"], False)
                     elif kind.startswith("too long"):
@@ -135,6 +137,7 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                         assert data.answer(base, pid, q["id"], False)
 
                 actor = threading.Thread(target=act, daemon=True)
+                actors.append(actor)
                 actor.start()
                 start = time.time()
                 got = p.ask_person("approve", text)
@@ -154,6 +157,9 @@ def test_answers_from_two_places_at_random_moments_keep_every_promise(tmp_path, 
                     raise AssertionError("a yes alone is a yes: " + where)
                 assert p.asking is None
     finally:
+        halt.set()  # no helper outlives the test, whatever ended it
+        for a in actors:
+            a.join(5)
         over.set()
         reader.join(5)
         os.close(main_fd)
