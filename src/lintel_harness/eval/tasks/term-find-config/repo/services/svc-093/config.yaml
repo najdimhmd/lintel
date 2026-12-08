@@ -1,0 +1,30 @@
+# svc-093 service configuration
+name: svc-093
+owner: team-beta
+replicas: 2
+timeout_ms: 2500
+rate_limit: 250
+retries: 0
+region: ap-south
+endpoints:
+  - path: /v3/users/0
+  - path: /v2/orders/1
+  - path: /v1/items/2
+  - path: /v1/users/3
+  - path: /v1/orders/4
+  - path: /v3/users/5
+  - path: /v2/orders/6
+  - path: /v2/orders/7
+  - path: /v3/orders/8
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: false
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

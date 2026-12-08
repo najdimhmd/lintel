@@ -1,0 +1,29 @@
+# svc-015 service configuration
+name: svc-015
+owner: team-alpha
+replicas: 6
+timeout_ms: 2500
+rate_limit: 1000
+retries: 1
+region: ap-south
+endpoints:
+  - path: /v1/users/0
+  - path: /v1/items/1
+  - path: /v2/users/2
+  - path: /v1/orders/3
+  - path: /v2/items/4
+  - path: /v1/users/5
+  - path: /v3/orders/6
+  - path: /v1/users/7
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: false
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: false

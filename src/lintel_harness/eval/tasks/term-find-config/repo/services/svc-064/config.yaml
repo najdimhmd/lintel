@@ -1,0 +1,32 @@
+# svc-064 service configuration
+name: svc-064
+owner: team-alpha
+replicas: 1
+timeout_ms: 500
+rate_limit: 500
+retries: 2
+region: ap-south
+endpoints:
+  - path: /v3/items/0
+  - path: /v3/users/1
+  - path: /v1/users/2
+  - path: /v2/orders/3
+  - path: /v3/items/4
+  - path: /v2/items/5
+  - path: /v3/orders/6
+  - path: /v1/users/7
+  - path: /v2/users/8
+  - path: /v2/orders/9
+  - path: /v1/orders/10
+feature_flag_0: true
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: true

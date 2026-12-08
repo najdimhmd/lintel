@@ -1,0 +1,11 @@
+{
+  "id": "term-organize-photos",
+  "kind": "terminal",
+  "instruction": "Organize the camera uploads in inbox/. Move every file named IMG_YYYYMMDD_HHMMSS.jpg to\nphotos/YYYY/MM/YYYY-MM-DD_HH-MM-SS.jpg (create directories as needed; file contents must\nnot change). Leave every other file in inbox/ where it is. Finally write the number of\nphotos you moved, as a bare integer, to moved.txt in the workspace root.",
+  "verify": "python3 tests_hidden/check_photos.py",
+  "check": {
+    "script": "tests_hidden/check_photos.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}

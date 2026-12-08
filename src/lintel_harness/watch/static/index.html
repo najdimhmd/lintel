@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lintel</title>
+<link rel="icon" href="/kit/logo.svg">
+<link rel="stylesheet" href="/room.css">
+<link rel="stylesheet" href="/buddy.css">
+<script src="/theme.js"></script>
+</head>
+<body>
+<header class="bar">
+<a class="mark" href="/" aria-label="All builds"><i aria-hidden="true"></i><span>lintel</span></a>
+<div class="here" id="here"></div>
+<div class="facts" id="facts"></div>
+<div class="tools"><button type="button" class="tool" id="foryou" hidden></button><button type="button" class="tool" data-theme-toggle aria-label="Switch between dark and light"><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500Z"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.900 4.900l1.400 1.400M17.700 17.700l1.400 1.400M2 12h2M20 12h2M4.900 19.100l1.400-1.400M17.700 6.300l1.400-1.400"/></svg></button></div>
+</header>
+
+<main id="room"><p class="empty" id="loading">Reading the run folders.</p></main>
+<p class="lost" id="lost" role="status" hidden>The watch server is not answering. Trying again.</p>
+
+<dialog class="sheet" id="m-text" aria-labelledby="m-text-t"><div class="box"><header><div><p class="eyebrow" id="m-text-e"></p><h2 id="m-text-t"></h2></div><button type="button" class="tool" data-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header><div class="body" id="m-text-b"></div></div></dialog>
+
+<script src="/ui.js"></script>
+<script src="/room.js"></script>
+</body>
+</html>

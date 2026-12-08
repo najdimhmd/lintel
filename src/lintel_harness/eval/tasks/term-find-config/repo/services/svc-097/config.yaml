@@ -1,0 +1,29 @@
+# svc-097 service configuration
+name: svc-097
+owner: team-gamma
+replicas: 4
+timeout_ms: 1000
+rate_limit: 500
+retries: 5
+region: ap-south
+endpoints:
+  - path: /v3/items/0
+  - path: /v1/items/1
+  - path: /v2/orders/2
+  - path: /v3/orders/3
+  - path: /v3/items/4
+  - path: /v3/users/5
+  - path: /v3/items/6
+  - path: /v3/items/7
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: false
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

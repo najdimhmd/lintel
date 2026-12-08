@@ -1,0 +1,11 @@
+{
+  "id": "term-csv-to-json",
+  "kind": "terminal",
+  "instruction": "Convert data/users.csv into data/users.json: a JSON array of objects\n{\"id\": <int>, \"name\": <str, surrounding whitespace removed>, \"email\": <str, lowercased>,\n \"signup\": \"<YYYY-MM-DD>\", \"tags\": [<unique tags, whitespace removed, empties dropped,\n sorted>]}, sorted by id ascending. signup_date in the CSV is either YYYY-MM-DD or\nDD/MM/YYYY. If several rows share an email (compared case-insensitively), keep only the\none that appears first in the file.",
+  "verify": "python3 tests_hidden/check_users.py",
+  "check": {
+    "script": "tests_hidden/check_users.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}

@@ -1,0 +1,29 @@
+# svc-029 service configuration
+name: svc-029
+owner: team-delta
+replicas: 2
+timeout_ms: 2500
+rate_limit: 250
+retries: 5
+region: eu-west
+endpoints:
+  - path: /v2/users/0
+  - path: /v2/orders/1
+  - path: /v2/orders/2
+  - path: /v1/items/3
+  - path: /v3/users/4
+  - path: /v1/orders/5
+  - path: /v2/items/6
+  - path: /v3/orders/7
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: true
+feature_flag_3: false
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: true

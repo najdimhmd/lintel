@@ -1,0 +1,14 @@
+{
+  "id": "swe-csv-report",
+  "kind": "swe",
+  "instruction": "`salesreport.report.totals_by_region(\"data/sales.csv\")` crashes with\n`ValueError: could not convert string to float`.\n\nThe input files are standard CSV (RFC 4180): quoted fields may contain commas, doubled\nquotes, and line breaks, and the column order is defined by the header row. Totals for\ndata/sales.csv should be north 150.75, south 325.75, east 75.0. Fix the package so any\nvalid CSV is read correctly.",
+  "verify": "python3 -m unittest discover -s tests_hidden -t . -q",
+  "check": {
+    "unittest": "tests_hidden",
+    "tests": 3
+  },
+  "timeout": 300,
+  "gold_files": [
+    "salesreport/reader.py"
+  ]
+}

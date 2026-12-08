@@ -1,0 +1,34 @@
+# svc-060 service configuration
+name: svc-060
+owner: team-beta
+replicas: 3
+timeout_ms: 2500
+rate_limit: 500
+retries: 0
+region: eu-west
+endpoints:
+  - path: /v2/items/0
+  - path: /v2/users/1
+  - path: /v3/users/2
+  - path: /v3/orders/3
+  - path: /v2/users/4
+  - path: /v3/items/5
+  - path: /v3/items/6
+  - path: /v1/items/7
+  - path: /v2/orders/8
+  - path: /v3/orders/9
+  - path: /v3/orders/10
+  - path: /v2/users/11
+  - path: /v1/users/12
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: false
+feature_flag_4: true
+feature_flag_5: false
+feature_flag_6: false
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

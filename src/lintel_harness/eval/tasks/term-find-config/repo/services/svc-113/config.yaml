@@ -1,0 +1,32 @@
+# svc-113 service configuration
+name: svc-113
+owner: team-alpha
+replicas: 6
+timeout_ms: 1000
+rate_limit: 500
+retries: 4
+region: eu-west
+endpoints:
+  - path: /v2/items/0
+  - path: /v2/items/1
+  - path: /v2/users/2
+  - path: /v1/users/3
+  - path: /v1/users/4
+  - path: /v3/items/5
+  - path: /v3/users/6
+  - path: /v2/users/7
+  - path: /v3/items/8
+  - path: /v2/items/9
+  - path: /v3/users/10
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: false

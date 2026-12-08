@@ -1,0 +1,6 @@
+id,customer,region,amount
+1,"Acme, Inc.",north,100.50
+2,Globex,south,200.00
+3,"Initech ""Labs""",north,50.25
+4,Umbrella,east,75.00
+5,"Stark, Industries",south,125.75

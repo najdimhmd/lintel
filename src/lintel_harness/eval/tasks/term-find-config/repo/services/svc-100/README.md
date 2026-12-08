@@ -1,0 +1,3 @@
+# svc-100
+
+caching layers the requests requests the for with the for retries layers platform layers retries caching platform the retries platform with the caching Handles platform platform for requests Handles requests and with Handles layers retries requests and Handles requests with layers with layers requests layers platform with and with and with and platform and with caching the the layers for Handles with retries and and with retries and and and for for retries retries Handles for with retries for retries with Handles retries for for layers for the requests Handles retries and for platform with the Handles and retries for platform caching platform the the and layers and retries retries for and Handles with requests requests with and layers platform

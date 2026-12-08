@@ -1,0 +1,30 @@
+# svc-030 service configuration
+name: svc-030
+owner: team-alpha
+replicas: 6
+timeout_ms: 500
+rate_limit: 250
+retries: 2
+region: ap-south
+endpoints:
+  - path: /v2/orders/0
+  - path: /v2/orders/1
+  - path: /v1/users/2
+  - path: /v2/users/3
+  - path: /v2/orders/4
+  - path: /v1/users/5
+  - path: /v1/orders/6
+  - path: /v1/items/7
+  - path: /v3/users/8
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: false
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: true
+feature_flag_11: false

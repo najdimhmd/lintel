@@ -1,0 +1,36 @@
+# svc-010 service configuration
+name: svc-010
+owner: team-gamma
+replicas: 3
+timeout_ms: 1000
+rate_limit: 250
+retries: 0
+region: us-east
+endpoints:
+  - path: /v3/users/0
+  - path: /v1/items/1
+  - path: /v2/orders/2
+  - path: /v3/items/3
+  - path: /v3/orders/4
+  - path: /v3/users/5
+  - path: /v1/users/6
+  - path: /v3/items/7
+  - path: /v2/items/8
+  - path: /v2/items/9
+  - path: /v2/orders/10
+  - path: /v2/orders/11
+  - path: /v2/orders/12
+  - path: /v3/users/13
+  - path: /v2/items/14
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: false

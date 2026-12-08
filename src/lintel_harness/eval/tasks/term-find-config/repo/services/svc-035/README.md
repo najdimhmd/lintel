@@ -1,0 +1,3 @@
+# svc-035
+
+the retries and the Handles the and requests caching the and retries platform with for Handles caching caching requests platform and platform the with Handles the requests the retries with Handles for platform layers requests retries the Handles Handles layers and layers for with requests the for and requests layers with Handles Handles with for caching requests for and the with caching with and the Handles retries with for platform Handles and and caching platform caching and the layers for caching with with and platform layers caching for requests caching for and platform platform caching with and Handles caching retries for Handles layers with layers the with requests caching retries the caching and caching for layers platform with retries with

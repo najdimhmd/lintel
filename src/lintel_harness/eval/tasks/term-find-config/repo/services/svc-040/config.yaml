@@ -1,0 +1,33 @@
+# svc-040 service configuration
+name: svc-040
+owner: team-beta
+replicas: 1
+timeout_ms: 2500
+rate_limit: 250
+retries: 1
+region: ap-south
+endpoints:
+  - path: /v2/items/0
+  - path: /v2/users/1
+  - path: /v3/orders/2
+  - path: /v2/items/3
+  - path: /v1/orders/4
+  - path: /v2/users/5
+  - path: /v2/orders/6
+  - path: /v3/orders/7
+  - path: /v1/items/8
+  - path: /v1/users/9
+  - path: /v2/orders/10
+  - path: /v2/users/11
+feature_flag_0: true
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: false
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: true

@@ -1,0 +1,30 @@
+# svc-078 service configuration
+name: svc-078
+owner: team-delta
+replicas: 3
+timeout_ms: 500
+rate_limit: 1000
+retries: 5
+region: us-east
+endpoints:
+  - path: /v1/orders/0
+  - path: /v2/users/1
+  - path: /v1/items/2
+  - path: /v3/users/3
+  - path: /v1/items/4
+  - path: /v3/items/5
+  - path: /v2/users/6
+  - path: /v3/orders/7
+  - path: /v1/items/8
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: false
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: false
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: true

@@ -1,0 +1,29 @@
+# svc-080 service configuration
+name: svc-080
+owner: team-gamma
+replicas: 6
+timeout_ms: 1000
+rate_limit: 500
+retries: 5
+region: ap-south
+endpoints:
+  - path: /v1/users/0
+  - path: /v3/orders/1
+  - path: /v2/users/2
+  - path: /v1/users/3
+  - path: /v2/items/4
+  - path: /v2/items/5
+  - path: /v2/items/6
+  - path: /v2/users/7
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: false

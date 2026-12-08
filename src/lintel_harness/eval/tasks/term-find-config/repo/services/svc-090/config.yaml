@@ -1,0 +1,32 @@
+# svc-090 service configuration
+name: svc-090
+owner: team-beta
+replicas: 2
+timeout_ms: 1000
+rate_limit: 500
+retries: 5
+region: us-east
+endpoints:
+  - path: /v1/orders/0
+  - path: /v3/users/1
+  - path: /v1/items/2
+  - path: /v3/users/3
+  - path: /v3/users/4
+  - path: /v1/orders/5
+  - path: /v1/orders/6
+  - path: /v1/items/7
+  - path: /v3/users/8
+  - path: /v1/items/9
+  - path: /v1/items/10
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: true
+feature_flag_11: false

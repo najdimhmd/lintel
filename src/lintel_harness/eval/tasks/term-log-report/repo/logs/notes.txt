@@ -1,0 +1,1 @@
+rotation happens nightly; .txt files are not logs

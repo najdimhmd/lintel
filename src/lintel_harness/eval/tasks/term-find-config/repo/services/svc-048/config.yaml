@@ -1,0 +1,33 @@
+# svc-048 service configuration
+name: svc-048
+owner: team-alpha
+replicas: 2
+timeout_ms: 500
+rate_limit: 1000
+retries: 3
+region: eu-west
+endpoints:
+  - path: /v3/users/0
+  - path: /v1/users/1
+  - path: /v3/orders/2
+  - path: /v2/items/3
+  - path: /v3/users/4
+  - path: /v1/orders/5
+  - path: /v1/items/6
+  - path: /v1/orders/7
+  - path: /v1/orders/8
+  - path: /v1/users/9
+  - path: /v1/items/10
+  - path: /v1/items/11
+feature_flag_0: false
+feature_flag_1: true
+feature_flag_2: true
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: false

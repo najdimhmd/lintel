@@ -1,0 +1,36 @@
+# svc-020 service configuration
+name: svc-020
+owner: team-alpha
+replicas: 4
+timeout_ms: 1000
+rate_limit: 250
+retries: 2
+region: us-east
+endpoints:
+  - path: /v1/items/0
+  - path: /v1/orders/1
+  - path: /v3/orders/2
+  - path: /v2/orders/3
+  - path: /v3/orders/4
+  - path: /v2/items/5
+  - path: /v3/items/6
+  - path: /v1/items/7
+  - path: /v1/orders/8
+  - path: /v2/orders/9
+  - path: /v2/orders/10
+  - path: /v3/items/11
+  - path: /v2/orders/12
+  - path: /v2/users/13
+  - path: /v3/users/14
+feature_flag_0: true
+feature_flag_1: true
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: true
+feature_flag_11: false

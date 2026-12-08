@@ -1,0 +1,37 @@
+# svc-114 service configuration
+name: svc-114
+owner: team-beta
+replicas: 4
+timeout_ms: 1000
+rate_limit: 250
+retries: 0
+region: us-east
+endpoints:
+  - path: /v3/items/0
+  - path: /v3/users/1
+  - path: /v1/users/2
+  - path: /v3/users/3
+  - path: /v2/users/4
+  - path: /v3/orders/5
+  - path: /v1/items/6
+  - path: /v3/items/7
+  - path: /v3/orders/8
+  - path: /v1/orders/9
+  - path: /v2/items/10
+  - path: /v1/items/11
+  - path: /v1/orders/12
+  - path: /v1/orders/13
+  - path: /v1/items/14
+  - path: /v1/items/15
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: false

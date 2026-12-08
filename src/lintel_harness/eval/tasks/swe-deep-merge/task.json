@@ -1,0 +1,14 @@
+{
+  "id": "swe-deep-merge",
+  "kind": "swe",
+  "instruction": "Calling `cfg.load()` with an override permanently changes the defaults.\n\nAfter `cfg.load({\"server\": {\"port\": 9000}})`, a later plain `cfg.load()` still reports\nport 9000, and `cfg.loader.DEFAULTS` has been modified. `deep_merge` documents that it\nnever modifies its inputs. Fix this so config loading is repeatable and merged results\nnever share mutable state with the inputs.",
+  "verify": "python3 -m unittest discover -s tests_hidden -t . -q",
+  "check": {
+    "unittest": "tests_hidden",
+    "tests": 4
+  },
+  "timeout": 300,
+  "gold_files": [
+    "cfg/merge.py"
+  ]
+}

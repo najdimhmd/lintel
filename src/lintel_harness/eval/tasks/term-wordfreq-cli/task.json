@@ -1,0 +1,11 @@
+{
+  "id": "term-wordfreq-cli",
+  "kind": "terminal",
+  "instruction": "Create a command-line script wordfreq.py in the workspace root.\n\nUsage: python3 wordfreq.py [-n N] [--ignore-case] [FILE]\n\nIt reads FILE, or standard input when FILE is omitted or is \"-\", splits the text into\nwords (maximal runs of ASCII letters, digits and apostrophes), and prints the N most\nfrequent words (default 10), one per line as \"<count><TAB><word>\", ordered by count\ndescending and then by word ascending. With --ignore-case, words are lowercased before\ncounting. If FILE does not exist, print an error to stderr and exit with status 2.\nsample.txt is provided for trying it out.",
+  "verify": "python3 tests_hidden/check_wordfreq.py",
+  "check": {
+    "script": "tests_hidden/check_wordfreq.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}

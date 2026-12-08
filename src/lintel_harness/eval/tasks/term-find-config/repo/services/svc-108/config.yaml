@@ -1,0 +1,35 @@
+# svc-108 service configuration
+name: svc-108
+owner: team-delta
+replicas: 6
+timeout_ms: 2500
+rate_limit: 250
+retries: 2
+region: ap-south
+endpoints:
+  - path: /v2/orders/0
+  - path: /v2/items/1
+  - path: /v3/users/2
+  - path: /v1/items/3
+  - path: /v1/items/4
+  - path: /v3/users/5
+  - path: /v2/items/6
+  - path: /v3/users/7
+  - path: /v2/users/8
+  - path: /v2/users/9
+  - path: /v1/users/10
+  - path: /v2/items/11
+  - path: /v1/items/12
+  - path: /v2/orders/13
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: false
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: false

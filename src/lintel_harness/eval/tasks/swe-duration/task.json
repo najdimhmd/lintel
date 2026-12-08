@@ -1,0 +1,14 @@
+{
+  "id": "swe-duration",
+  "kind": "swe",
+  "instruction": "`timeutil.parse_duration` returns wrong values.\n\n`parse_duration(\"1h30m\")` returns 7200 instead of 5400, and `parse_duration(\"45s\")`\nreturns 0 instead of 45. Strings that are not valid durations (for example \"abc\", \"10x\",\n\"5m1h\", \"h\", or \"\") should raise ValueError instead of returning a number. Fix it.",
+  "verify": "python3 -m unittest discover -s tests_hidden -t . -q",
+  "check": {
+    "unittest": "tests_hidden",
+    "tests": 3
+  },
+  "timeout": 300,
+  "gold_files": [
+    "timeutil/parsing.py"
+  ]
+}

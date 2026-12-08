@@ -1,0 +1,30 @@
+# svc-070 service configuration
+name: svc-070
+owner: team-delta
+replicas: 3
+timeout_ms: 500
+rate_limit: 250
+retries: 5
+region: us-east
+endpoints:
+  - path: /v2/orders/0
+  - path: /v1/items/1
+  - path: /v1/users/2
+  - path: /v1/items/3
+  - path: /v1/items/4
+  - path: /v1/orders/5
+  - path: /v2/items/6
+  - path: /v1/users/7
+  - path: /v3/items/8
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: false
+feature_flag_4: false
+feature_flag_5: true
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

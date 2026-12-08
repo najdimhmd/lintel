@@ -1,0 +1,14 @@
+{
+  "id": "swe-lru",
+  "kind": "swe",
+  "instruction": "`cachelib.LRUCache` evicts the wrong entry.\n\nWith capacity 2: put(\"a\"), put(\"b\"), get(\"a\"), put(\"c\") evicts \"a\", but \"b\" is the least\nrecently used entry and should be evicted instead. Updating an existing key with put()\nshould also count as a use. Fix the cache so eviction follows least-recently-used order.",
+  "verify": "python3 -m unittest discover -s tests_hidden -t . -q",
+  "check": {
+    "unittest": "tests_hidden",
+    "tests": 4
+  },
+  "timeout": 300,
+  "gold_files": [
+    "cachelib/lru.py"
+  ]
+}

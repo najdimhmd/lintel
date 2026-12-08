@@ -1,0 +1,30 @@
+# svc-071 service configuration
+name: svc-071
+owner: team-delta
+replicas: 2
+timeout_ms: 500
+rate_limit: 250
+retries: 4
+region: ap-south
+endpoints:
+  - path: /v1/orders/0
+  - path: /v3/users/1
+  - path: /v1/items/2
+  - path: /v1/users/3
+  - path: /v3/items/4
+  - path: /v2/items/5
+  - path: /v2/users/6
+  - path: /v1/users/7
+  - path: /v1/items/8
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: false
+feature_flag_7: false
+feature_flag_8: false
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: true

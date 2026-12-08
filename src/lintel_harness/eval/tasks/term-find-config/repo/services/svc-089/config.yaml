@@ -1,0 +1,29 @@
+# svc-089 service configuration
+name: svc-089
+owner: team-beta
+replicas: 2
+timeout_ms: 1000
+rate_limit: 250
+retries: 5
+region: us-east
+endpoints:
+  - path: /v3/items/0
+  - path: /v3/orders/1
+  - path: /v2/orders/2
+  - path: /v2/users/3
+  - path: /v1/users/4
+  - path: /v2/orders/5
+  - path: /v3/items/6
+  - path: /v3/orders/7
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: false
+feature_flag_9: false
+feature_flag_10: false
+feature_flag_11: true

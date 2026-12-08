@@ -1,0 +1,14 @@
+{
+  "id": "swe-paginate",
+  "kind": "swe",
+  "instruction": "`pager.paginate` skips the first page and miscounts pages.\n\n`paginate(list(range(25)), 1, 10)` returns items 10..19 and `total_pages == 2`; it should\nreturn items 0..9 and `total_pages == 3`. Pages are 1-based. Also, `paginate(items, 0)`\nsilently returns data although the docstring says page numbers below 1 are invalid.\nMake paginate behave as its docstring describes.",
+  "verify": "python3 -m unittest discover -s tests_hidden -t . -q",
+  "check": {
+    "unittest": "tests_hidden",
+    "tests": 6
+  },
+  "timeout": 300,
+  "gold_files": [
+    "pager/core.py"
+  ]
+}

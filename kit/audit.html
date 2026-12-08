@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>auditing</title>
+</head>
+<body style="margin:0;background:#666">
+<pre id="result" style="color:#fff;margin:8px;white-space:pre-wrap">running</pre>
+<!-- Layout audit. Frames each page at each width and reports what a person would trip over on a phone: sideways scroll,
+     things off the screen, clipped text, tap targets that are too small, and a web font that did not load.
+     It reads the framed pages, so serve this file from the app itself in development (same origin) and let the app be
+     framed there (no X-Frame-Options or frame-ancestors in development only). Then open, or run audit.py:
+       /_audit.html?p=/,/stock&w=344,390,430,690&font=Plex
+     p: page paths, comma separated (URL-encode the whole value when a path has a query string). w: widths in px.
+     font: a font family that must have loaded. min: smallest tap target in px (default 40). -->
+<script>
+(async function () {
+  const q = new URLSearchParams(location.search);
+  // only this site's own pages are framed: a path, never a scheme or another host
+  const own = p => { try { const u = new URL(p, location.origin); return /^\/(?!\/)/.test(p) && u.origin === location.origin && /^https?:$/.test(u.protocol); } catch (e) { return false; } };
+  const asked = (q.get("p") || "/").split(",").filter(Boolean), paths = asked.filter(own);
+  const widths = (q.get("w") || "344,390,430,690").split(",").map(Number).filter(Boolean);
+  const font = q.get("font") || "", min = Number(q.get("min") || 40), wait = Number(q.get("wait") || 1200);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const name = e => ((e.className && e.className.toString().split(" ")[0]) || e.tagName.toLowerCase());
+  const out = [];
+  for (const p of paths) for (const w of widths) {
+    const f = document.createElement("iframe");
+    f.width = w; f.height = 900; f.style.border = "0"; f.src = new URL(p, location.origin).href;
+    document.body.append(f);
+    await new Promise(r => { f.onload = r; setTimeout(r, 10000); });
+    await sleep(wait);
+    const issues = [];
+    let d = null;
+    try { d = f.contentDocument; if (!d || !d.body || !d.body.children.length) d = null; } catch (e) { d = null; }
+    if (!d) {
+      issues.push("cannot read the page: serve audit.html from the app and allow framing in development");
+    } else {
+      const v = d.defaultView, root = d.documentElement;
+      try { await d.fonts.ready; } catch (e) { /* older browser */ }
+      const seen = e => {
+        const s = v.getComputedStyle(e);
+        if (s.display === "none" || s.visibility === "hidden") return false;
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const skip = e => e.closest("dialog:not([open]),[hidden],[data-audit-skip]");
+      if (root.scrollWidth > root.clientWidth + 1) issues.push("page scrolls sideways by " + (root.scrollWidth - root.clientWidth) + "px");
+      // fonts.check() says yes for a family the page never declared, so look for a face that really loaded
+      if (font && ![...d.fonts].some(x => x.family.replace(/["']/g, "") === font && x.status === "loaded")) issues.push("font " + font + " did not load");
+      if (d.querySelectorAll("h1").length !== 1) issues.push(d.querySelectorAll("h1").length + " h1 headings (a page has exactly one)");
+      const off = new Set(), hid = new Set(), clipped = new Set(), small = new Set();
+      for (const e of d.querySelectorAll("main *, [role=main] *")) {
+        if (!seen(e) || skip(e)) continue;
+        const r = e.getBoundingClientRect();
+        // only a box that scrolls, or one that shortens its own run of text, excuses what sticks out of it
+        const own = v.getComputedStyle(e);
+        let inside = false, cut = false, run = own.display === "inline", pos = own.position;  // an inline-block is a box, not text
+        // a box the window holds is cut by no box around it; one held further out, by none in between
+        for (let a = e.parentElement; a && a !== d.body && !inside && !cut && pos !== "fixed"; a = a.parentElement) {
+          const s = v.getComputedStyle(a), ox = s.overflowX;
+          if (pos === "absolute" && s.position === "static") continue;
+          if (ox === "auto" || ox === "scroll") inside = true;
+          else if (ox === "hidden" || ox === "clip") {
+            const b = a.getBoundingClientRect();
+            if (run && ox === "hidden" && (s.textOverflow === "ellipsis" || (s.webkitLineClamp && s.webkitLineClamp !== "none"))) inside = true;
+            else cut = r.right > b.right + 2 || r.left < b.left - 2;  // cut off here: no box further out brings it back
+          }
+          run = run && s.display === "inline";
+          pos = s.position;
+        }
+        if (cut) hid.add(name(e));  // wherever it is: inside the window it is cut off all the same
+        else if (!inside && (r.right > w + 2 || r.left < -2)) off.add(name(e));
+      }
+      for (const e of d.querySelectorAll("h1,h2,h3,b,strong,small,label,button,a,td,th,span")) {
+        if (!seen(e) || skip(e) || e.children.length) continue;
+        const box = e.getBoundingClientRect();
+        if (box.width <= 2 || box.height <= 2) continue;  // text hidden on purpose for screen readers
+        const s = v.getComputedStyle(e);
+        if (e.scrollWidth > e.clientWidth + 2 && s.overflowX !== "visible" && s.textOverflow !== "ellipsis") clipped.add(name(e) + " [" + e.textContent.trim().slice(0, 24) + "]");
+      }
+      for (const e of d.querySelectorAll("a,button,input,select,textarea,summary,[role=button]")) {
+        if (!seen(e) || skip(e) || e.type === "hidden") continue;
+        if (w >= 1024 || e.closest("p,li,td")) continue;  // text links inside prose and laptop pointers are exempt
+        const r = e.getBoundingClientRect();
+        if (r.height < min || r.width < min) small.add(name(e) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+      }
+      if (off.size) issues.push("off screen: " + [...off].slice(0, 8).join(", "));
+      if (hid.size) issues.push("cut off by a box that hides what sticks out of it: " + [...hid].slice(0, 8).join(", "));
+      if (clipped.size) issues.push("clipped text: " + [...clipped].slice(0, 8).join(", "));
+      if (small.size) issues.push("tap targets under " + min + "px: " + [...small].slice(0, 10).join(", "));
+    }
+    out.push({page: p, width: w, issues: issues});
+    f.remove();
+  }
+  asked.filter(p => !own(p)).forEach(p => out.push({page: p.slice(0, 80), width: 0, issues: ["not a path of this site: not framed"]}));
+  const bad = out.filter(o => o.issues.length);
+  document.getElementById("result").textContent = JSON.stringify({ok: bad.length === 0, checked: out.length, problems: bad}, null, 1);
+  document.title = bad.length ? "FAIL" : "PASS";
+})();
+</script>
+</body>
+</html>

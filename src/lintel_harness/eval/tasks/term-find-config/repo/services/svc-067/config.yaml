@@ -1,0 +1,32 @@
+# svc-067 service configuration
+name: svc-067
+owner: team-alpha
+replicas: 3
+timeout_ms: 2500
+rate_limit: 250
+retries: 1
+region: us-east
+endpoints:
+  - path: /v2/items/0
+  - path: /v1/users/1
+  - path: /v2/orders/2
+  - path: /v2/items/3
+  - path: /v1/orders/4
+  - path: /v1/users/5
+  - path: /v3/users/6
+  - path: /v1/users/7
+  - path: /v2/orders/8
+  - path: /v2/orders/9
+  - path: /v3/items/10
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: true
+feature_flag_11: true

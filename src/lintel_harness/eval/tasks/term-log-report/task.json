@@ -1,0 +1,11 @@
+{
+  "id": "term-log-report",
+  "kind": "terminal",
+  "instruction": "Analyze the web server access logs in logs/ (every file in that directory whose name ends\nin .log; lines use the common log format) and write report.json in the workspace root:\n\n{\"total_requests\": <int>, \"status_counts\": {\"<status code>\": <int>, ...},\n \"top_paths\": [<3 most requested paths, most frequent first, ties broken alphabetically>],\n \"unique_ips\": <int>}\n\nSome lines are malformed; skip any line that does not parse and do not count it.",
+  "verify": "python3 tests_hidden/check_report.py",
+  "check": {
+    "script": "tests_hidden/check_report.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}

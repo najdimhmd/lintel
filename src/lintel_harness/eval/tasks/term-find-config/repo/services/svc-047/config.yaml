@@ -1,0 +1,36 @@
+# svc-047 service configuration
+name: svc-047
+owner: team-gamma
+replicas: 2
+timeout_ms: 500
+rate_limit: 500
+retries: 0
+region: ap-south
+endpoints:
+  - path: /v3/orders/0
+  - path: /v1/orders/1
+  - path: /v2/items/2
+  - path: /v2/users/3
+  - path: /v3/orders/4
+  - path: /v3/items/5
+  - path: /v3/users/6
+  - path: /v2/items/7
+  - path: /v3/users/8
+  - path: /v2/users/9
+  - path: /v2/items/10
+  - path: /v2/users/11
+  - path: /v2/users/12
+  - path: /v2/orders/13
+  - path: /v1/items/14
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: false
+feature_flag_4: true
+feature_flag_5: false
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: false

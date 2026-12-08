@@ -1,0 +1,30 @@
+# svc-115 service configuration
+name: svc-115
+owner: team-alpha
+replicas: 1
+timeout_ms: 2500
+rate_limit: 500
+retries: 1
+region: eu-west
+endpoints:
+  - path: /v2/orders/0
+  - path: /v3/users/1
+  - path: /v1/orders/2
+  - path: /v3/orders/3
+  - path: /v1/orders/4
+  - path: /v1/users/5
+  - path: /v2/users/6
+  - path: /v3/items/7
+  - path: /v3/orders/8
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: false
+feature_flag_3: true
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: false
+feature_flag_7: false
+feature_flag_8: false
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

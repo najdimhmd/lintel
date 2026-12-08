@@ -1,0 +1,11 @@
+{
+  "id": "term-find-config",
+  "kind": "terminal",
+  "instruction": "One service under services/ has rate_limit set to 0 in its config.yaml, which blocks all\nof its traffic. Find it, change its rate_limit to the value used by the largest number of\nthe other services, and write that service's directory name (for example svc-001) to\nanswer.txt in the workspace root. Do not change any other file.",
+  "verify": "python3 tests_hidden/check_config.py",
+  "check": {
+    "script": "tests_hidden/check_config.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}

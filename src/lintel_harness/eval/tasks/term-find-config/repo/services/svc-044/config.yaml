@@ -1,0 +1,32 @@
+# svc-044 service configuration
+name: svc-044
+owner: team-delta
+replicas: 6
+timeout_ms: 500
+rate_limit: 250
+retries: 1
+region: us-east
+endpoints:
+  - path: /v1/orders/0
+  - path: /v3/items/1
+  - path: /v2/users/2
+  - path: /v1/orders/3
+  - path: /v3/users/4
+  - path: /v2/orders/5
+  - path: /v2/items/6
+  - path: /v1/users/7
+  - path: /v1/users/8
+  - path: /v3/items/9
+  - path: /v2/items/10
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: true
+feature_flag_4: true
+feature_flag_5: true
+feature_flag_6: true
+feature_flag_7: false
+feature_flag_8: true
+feature_flag_9: false
+feature_flag_10: true
+feature_flag_11: true

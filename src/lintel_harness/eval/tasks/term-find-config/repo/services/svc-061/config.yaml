@@ -1,0 +1,37 @@
+# svc-061 service configuration
+name: svc-061
+owner: team-delta
+replicas: 4
+timeout_ms: 1000
+rate_limit: 500
+retries: 0
+region: us-east
+endpoints:
+  - path: /v3/items/0
+  - path: /v3/users/1
+  - path: /v1/users/2
+  - path: /v2/items/3
+  - path: /v1/items/4
+  - path: /v3/items/5
+  - path: /v1/users/6
+  - path: /v1/orders/7
+  - path: /v3/users/8
+  - path: /v1/items/9
+  - path: /v3/items/10
+  - path: /v3/users/11
+  - path: /v1/users/12
+  - path: /v2/items/13
+  - path: /v1/orders/14
+  - path: /v1/orders/15
+feature_flag_0: true
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: true
+feature_flag_4: false
+feature_flag_5: false
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: true
+feature_flag_9: true
+feature_flag_10: false
+feature_flag_11: true

@@ -1,0 +1,36 @@
+# svc-045 service configuration
+name: svc-045
+owner: team-delta
+replicas: 5
+timeout_ms: 500
+rate_limit: 250
+retries: 0
+region: us-east
+endpoints:
+  - path: /v3/orders/0
+  - path: /v2/users/1
+  - path: /v1/orders/2
+  - path: /v3/users/3
+  - path: /v1/items/4
+  - path: /v2/items/5
+  - path: /v1/items/6
+  - path: /v3/users/7
+  - path: /v1/users/8
+  - path: /v1/items/9
+  - path: /v2/orders/10
+  - path: /v2/items/11
+  - path: /v2/items/12
+  - path: /v1/orders/13
+  - path: /v2/items/14
+feature_flag_0: false
+feature_flag_1: false
+feature_flag_2: true
+feature_flag_3: false
+feature_flag_4: true
+feature_flag_5: false
+feature_flag_6: false
+feature_flag_7: true
+feature_flag_8: false
+feature_flag_9: true
+feature_flag_10: true
+feature_flag_11: true

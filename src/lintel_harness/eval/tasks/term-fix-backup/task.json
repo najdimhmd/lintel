@@ -1,0 +1,11 @@
+{
+  "id": "term-fix-backup",
+  "kind": "terminal",
+  "instruction": "backup.sh is broken. It is meant to be run as `sh backup.sh SRC_DIR DEST_DIR` and must:\n- create DEST_DIR if it does not exist,\n- write DEST_DIR/backup-<name of SRC_DIR>.tar.gz,\n- store archive members relative to SRC_DIR's parent (e.g. \"proj/a.txt\"),\n- exclude every *.tmp file and every directory named cache (at any depth),\n- work when the paths contain spaces, with the system's /bin/sh and tar.\nFix the script.",
+  "verify": "python3 tests_hidden/check_backup.py",
+  "check": {
+    "script": "tests_hidden/check_backup.py"
+  },
+  "timeout": 300,
+  "gold_files": []
+}
