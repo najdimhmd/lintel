@@ -398,8 +398,9 @@ api_base=<url>` select other backends. On 2026-11-25 a local task (`-p`) ran thi
   appended to the newest message only.
 - **The `claude-code` provider** replaces Claude Code's system prompt with the harness's,
   disables Claude Code's own tools, and takes tool calls as structured output (`--json-schema`)
-  instead of native tool use. Each call is stateless and re-sends the transcript as one message,
-  so only the system prompt and tool docs hit the prompt cache; the rest is re-cached each turn.
+  instead of native tool use. One Claude Code session is kept per agent run, so the transcript is
+  cached from turn to turn. With `--no-sessions` each call is stateless and re-sends the transcript
+  as one message; then only the system prompt and tool docs hit the prompt cache.
   Reported cost is Claude Code's API list-price equivalent (subscription runs consume quota, not
   money). Prompt size for calibration is the largest single request inside a `claude -p` call.
 - **grep_text** uses ripgrep when present, else Python `re` locally or `grep -E` in containers.

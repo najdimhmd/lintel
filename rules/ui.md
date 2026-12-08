@@ -335,6 +335,9 @@ together, with the tool that checks the result. Build from it.
   Arabic page that screenshots had not shown.
 - The page tests assert structure, not only content: one h1; every card has a title; every `data-open` names a dialog
   that exists and has a title; every data table has its search box and pager; the dock holds five pages or fewer.
+- A page test in a browser waits for the thing it reads, not for the page being drawn: data that comes a moment later
+  leaves a loading state on screen, and the test fails on a loaded machine only. Make the data come late once, on
+  purpose, and see every such test still pass. A test that needs motion, or its absence, forces it with a browser flag.
 - Then a person looks: each page in a real browser at phone width and laptop width, light and dark, each language, with
   at least one modal of each kind opened. Passing tests and a passing audit say the layout holds; they do not say it
   looks good.
@@ -373,8 +376,9 @@ together, with the tool that checks the result. Build from it.
   click.
 - A class name the script gives a part must not be one the page's frame already uses (`.bar`, `.run`, `.side`,
   `.foot`): a chart's bars once took the top bar's layout. Search the stylesheet for a name before using it.
-- A browser without a screen runs timers but does not advance CSS animations or fire `transitionend`: judge motion
-  in a real browser, and never make a state depend on an animation ending.
+- A browser without a screen runs timers but may not advance CSS animations or fire `transitionend`: its clock can be
+  a made-up one, and the machine may ask for reduced motion. Judge motion in a real browser, and never make a state
+  depend on an animation ending.
 - A click-through test needs no browser driver: a page of the same site frames the page under test, uses it and
   writes what it saw as JSON, and the test reads that. Serve it through a route that exists only in development.
 - Never leave a server the owner is watching half changed: put a new script and its stylesheet in place together.

@@ -39,6 +39,9 @@ and a reviewer from outside reads the tests before and the code after.
   on its command line: run the filtered file and the others as two commands.
 - A done-check that only repeats an earlier milestone's ground passes before any work. Give each milestone a test
   only its own work can satisfy.
+- Prove a plan's checks in order, not only on today's code: apply a throwaway fix for the first milestone, see
+  its check pass and the next one's still fail, and go on to the last. A later milestone's test that an earlier
+  milestone's rule already turns green is named in its task, which says to run it first and build nothing for it.
 - Run every new test on today's code and read why it fails. One that fails for a reason other than "not built
   yet" is wrong; so is one that already passes, unless it is a control.
 - A test can fail today for the right reason and still be one no build can pass. A test of the judge itself is
@@ -47,7 +50,23 @@ and a reviewer from outside reads the tests before and the code after.
   figure costs a milestone its attempts.
 - A rule the database must hold is tested by plain SQL, with a valid control beside it. A test that goes through
   the app is passed by a guard that lives only in the app.
+- Such a rule is tested through every statement that can break it, an insert as well as an update, on a fresh
+  database at the newest revision. A test of the upgrade refusing old bad rows does not show the rule is held
+  afterwards.
 - "Nothing kept" is checked by comparing every row of every table before and after.
+- A test of how two things are paired has at least two of each, with different values, written in the other
+  order to their ids. With one of each, code that mixes them up passes. Each path that does the pairing gets
+  such a test of its own.
+- A check made cheaper, once for a transaction instead of once for a row, is tested with a right first item and
+  a wrong later one. A check that judges only the first passes every test where the first is the wrong one.
+- A promise to keep both an old system's text and its exact figure is tested with a value where the two part: a
+  number a float holds exactly can still print rounded.
+- A test that compares two dumps of a schema first removes what the dump tool writes anew each time. A newer
+  client can add such lines (PostgreSQL 14.19 writes a random `\restrict` key), so a comparison that passes on
+  the lead's machine fails on the next one.
+- Run each check once on a machine like the one that will judge it: a clean container, without the optional
+  tools the lead's machine happens to have. A check that passed only because a search tool was installed, or
+  because the screen animates, fails on the first machine without them.
 - A race is tested as a choreography, not a stress loop: hold one writer just before its commit, wait until the
   other session is blocked by it, release, and check the blocked write was refused for the rule and not for a
   timeout. Add a control that the same write is allowed when nothing conflicts.

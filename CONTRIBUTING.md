@@ -15,7 +15,7 @@ container run only when Docker is running.
 
 - A test that fails without it. For a fix, say in the pull request how you saw it fail first.
 - For anything on the watch pages (`src/lintel_harness/watch/static/`): look at it in a real browser at phone width and in
-  both themes; a browser without a screen does not run CSS animations. Every class name is checked against
+  both themes; a browser without a screen shows one frame, not how it moves. Every class name is checked against
   `room.css` and `buddy.css` before it is used, since a name the page already uses will take its layout.
 - Nothing a build wrote reaches the page as markup, a style or a link: build nodes with `h()`, text with `rich()`.
 - Test on a machine like CI's, not only like yours: most CI jobs have no ripgrep, and the macOS ones ask for

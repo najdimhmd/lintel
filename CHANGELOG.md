@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not released)
+## 0.1.0 (2026-12-08)
 
 - The agent loop of arXiv 2609.20804 with planning on or off, the full tool set or bash only, and context tiers
   T0 to T4, on Claude (subscription or API key), OpenRouter and any OpenAI-compatible server.
