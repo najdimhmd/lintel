@@ -716,12 +716,13 @@ def test_a_program_found_inside_the_workspace_is_asked_about(ws: Path, monkeypat
 
 def test_a_program_found_by_a_relative_name_is_placed_from_where_the_command_runs(ws: Path):
     from lintel_harness.environments.base import ExecResult
-    from lintel_harness.tools.shell import _planted
+    from lintel_harness.tools.shell import _found
 
     class Elsewhere(LocalEnvironment):  # a backend that resolves a relative name from its own folder
-        answers = "bin/git\n"
+        answers = "/bin/sh\nbin/git\n"
 
         def exec_agent(self, command, cwd=None, timeout=120):
+            assert command.startswith("command -v sh || echo; command -v "), command
             assert command.count("command -v ") == len(self.answers.splitlines()), command
             return ExecResult(0, self.answers, "")
 
@@ -729,16 +730,94 @@ def test_a_program_found_by_a_relative_name_is_placed_from_where_the_command_run
             return super().realpath(path) if path.startswith("/") else f"/elsewhere/{path}"
 
     ctx = make_ctx(Elsewhere(str(ws)), Approval.DENY)
-    assert _planted(ctx, "git status", str(ws)) and _planted(ctx, "git status", str(ws / "sub"))
-    assert not _planted(ctx, "git status", str(ws.parent)) and not _planted(ctx, "true", str(ws))
-    Elsewhere.answers = "/usr/bin/git\npwd\n"
-    assert not _planted(ctx, "pwd; git status", str(ws))
-    for answers in ("git\npwd\n", "/bin/cat\n\n", "cat\n/usr/bin/git\n", "pwd\n/usr/bin/git\n"):
-        Elsewhere.answers = answers  # a bare name is found where the command runs; no answer asks
-        assert _planted(ctx, "pwd; git status" if "pwd" in answers else "git status; cat a", str(ws))
-    Elsewhere.answers = "/usr/bin/git\n"
-    ctx.env.exec_agent = lambda *a, **k: ExecResult(0, "/usr/bin/cat\n", "")  # one answer for two
-    assert _planted(ctx, "cat a; git status", str(ws))
+
+    def planted(command: str, cwd: Path = ws) -> bool:
+        return _found(ctx, command, str(cwd))[0]  # type: ignore[index]
+
+    assert planted("git status") and planted("git status", ws / "sub")
+    assert not planted("git status", ws.parent) and _found(ctx, "true", str(ws)) == (False, [])
+    Elsewhere.answers = "/bin/sh\n/usr/bin/git\npwd\n"
+    assert _found(ctx, "pwd; git status", str(ws)) == (False, [])
+    for answers in ("git\npwd\n", "cat\n/usr/bin/git\n", "pwd\n/usr/bin/git\n"):
+        Elsewhere.answers = "/bin/sh\n" + answers  # a bare name is found where the command runs
+        assert planted("pwd; git status" if "pwd" in answers else "git status; cat a")
+    for answers, missing in (("/bin/cat\n\n", ["git"]), ("\n/usr/bin/git\n", ["cat"]), ("\n\n", ["cat", "git"])):
+        Elsewhere.answers = "/bin/sh\n" + answers  # a program that is not installed is named, not found here
+        assert _found(ctx, "git status; cat a", str(ws)) == (False, missing)
+    Elsewhere.answers = "/bin/sh\n\nbin/git\n"
+    assert _found(ctx, "git status; cat a", str(ws)) == (True, ["cat"]), "one planted asks, and what is missing is kept"
+    for answers in ("\n/bin/cat\n/usr/bin/git\n", "sh\n/bin/cat\n/usr/bin/git\n", "\n\n\n"):
+        Elsewhere.answers = answers  # a shell that cannot say where sh is has not answered the question
+        assert _found(ctx, "git status; cat a", str(ws)) is None
+    Elsewhere.answers = "/bin/sh\n/usr/bin/git\n"
+    ctx.env.exec_agent = lambda *a, **k: ExecResult(0, "/bin/sh\n/usr/bin/cat\n", "")  # one answer for two
+    assert _found(ctx, "cat a; git status", str(ws)) is None
+
+
+def test_a_listed_program_that_is_not_installed_is_never_run(ws: Path):
+    from lintel_harness.environments.base import ExecResult
+    ran: list[str] = []
+
+    class NoSearch(LocalEnvironment):  # a machine whose shell finds no rg, and might hand the word to a handler
+        def exec_agent(self, command, cwd=None, timeout=120):
+            ran.append(command)
+            if command.startswith("command -v sh || echo; "):
+                names = re.findall(r"command -v (\w+)", command)
+                return ExecResult(0, "".join("\n" if n == "rg" else f"/usr/bin/{n}\n" for n in names), "")
+            return super().exec_agent(command, cwd, timeout)
+
+    _hidden_secret(ws)
+    ctx = make_ctx(NoSearch(str(ws)), Approval.DENY)
+    out = call(ctx, "bash", command="rg TOKEN lib")
+    assert out.is_error and not out.metadata.get("permission_denied")
+    assert "rg is not installed here" in out.content and "was not run" in out.content
+    assert not any("rg TOKEN lib" in c for c in ran), "nothing was handed to the shell"
+    asked = call(ctx, "bash", command="rg TOKEN")  # what would be asked about is still asked about first
+    assert asked.metadata.get("permission_denied") and not any(c.endswith("rg TOKEN") for c in ran)
+    ran.clear()
+    ok = call(ctx, "bash", command="cat lib/a.py")
+    assert "plain" in ok.content and ran[-1].endswith("cat lib/a.py"), "a program that is there runs as before"
+
+
+@pytest.mark.parametrize("answer", ["\n\n", "sh\n/usr/bin/git\n", "/bin/sh\n", "", "/bin/sh\n/usr/bin/git\n/x\n"])
+def test_a_shell_that_does_not_say_where_its_programs_are_runs_no_listed_line(ws: Path, answer: str):
+    from lintel_harness.environments.base import ExecResult
+    ran: list[str] = []
+
+    class Mute(LocalEnvironment):
+        def exec_agent(self, command, cwd=None, timeout=120):
+            ran.append(command)
+            return ExecResult(0, answer, "") if command.startswith("command -v sh") else super().exec_agent(
+                command, cwd, timeout)
+
+    out = call(make_ctx(Mute(str(ws)), Approval.AUTO), "bash", command="git diff")  # every ask would be approved
+    assert out.is_error and "did not say where its programs are" in out.content and "was not run" in out.content
+    assert len(ran) == 1, "nothing but the question reached the shell"
+
+
+@pytest.mark.parametrize("command,missing,planted", [("git diff", "git", ""), ("git status", "git", ""),
+                                                      ("cat a.txt; git status", "cat", "git")])
+def test_nothing_is_asked_of_a_program_that_is_missing_and_an_approval_does_not_run_it(ws: Path, command, missing,
+                                                                                         planted):
+    from lintel_harness.environments.base import ExecResult
+    ran: list[str] = []
+
+    class Partly(LocalEnvironment):  # one listed program is missing; another may be found inside the workspace
+        def exec_agent(self, command, cwd=None, timeout=120):
+            ran.append(command)
+            if command.startswith("command -v sh || echo; "):
+                where = {missing: "", planted: f"{ws}/bin/{planted}"}
+                names = re.findall(r"command -v (\w+)", command)
+                return ExecResult(0, "".join(where.get(n, f"/usr/bin/{n}") + "\n" for n in names), "")
+            return super().exec_agent(command, cwd, timeout)
+
+    (ws / "a.txt").write_text("x\n")
+    asks: list[str] = []
+    ctx = make_ctx(Partly(str(ws)), Approval.INTERACTIVE, callback=lambda what, detail: asks.append(what) or True)
+    out = call(ctx, "bash", command=command)
+    assert out.is_error and f"{missing} is not installed here" in out.content, out.content
+    assert len(ran) == 1 and ran[0].startswith("command -v sh"), "only where the programs are was asked"
+    assert asks == (["bash (a program inside the workspace)"] if planted else [])
 
 
 def _git_version() -> tuple[int, ...]:

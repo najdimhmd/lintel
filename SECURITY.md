@@ -70,7 +70,11 @@ within a week.
   one `!` line in `.ignore` brings a hidden file back, so that is not guessed. Search a folder that
   holds no secret file, or use the search tool, which leaves such files out itself. A listed program that
   `PATH` finds inside the workspace (an activated `.venv/bin` with a `git` in it) is asked about, since a
-  task can put one there; a listed program is otherwise whichever one your `PATH` finds. `RIPGREP_CONFIG_PATH`
+  task can put one there; a listed program is otherwise whichever one your `PATH` finds. When one is not
+  installed, a line the rules would have run unasked is not run at all, approved or not: the tool says what
+  is missing. The same holds when the shell cannot say where its programs are. A line that is asked about for
+  its own sake runs as written once you approve it.
+  `RIPGREP_CONFIG_PATH`
   is not passed to an agent's commands. Ripgrep opens the ignore files it finds by itself, wherever they
   link to: an unasked `rg` runs with `--no-ignore-messages`, so a line it cannot read is not printed, and
   `--debug` or `--trace`, which print such lines, are asked about.

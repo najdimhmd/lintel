@@ -19,7 +19,7 @@ from ..workspace import ToolError
 from .base import Tool, ToolContext, ToolOutput, error
 
 
-def _reads_sensitive(ctx: ToolContext, command: str, cwd: str) -> bool:
+def _reads_sensitive(ctx: ToolContext, command: str, cwd: str, no_git: bool = False) -> bool:
     # a word is a name as written: a command with an unquoted glob is never allowed unasked
     for word, recursive in read_targets(command):
         try:
@@ -37,7 +37,8 @@ def _reads_sensitive(ctx: ToolContext, command: str, cwd: str) -> bool:
             if files is None or any(is_sensitive_target(f if rel == "." else f"{rel}/{f}")
                                     for f in files):
                 return True
-    for probe, any_answer in git_probes(command):
+    # a git that is missing is asked nothing
+    for probe, any_answer in () if no_git else git_probes(command):
         # which files a diff, a show or a log -p prints is git's business: git is asked first
         r = ctx.env.exec_agent(GIT_READ_ONLY + probe, cwd=cwd, timeout=60)
         names = [name for name in re.split("[\0\n]", r.stdout) if name]
@@ -62,28 +63,30 @@ QUIET_RG = 'rg() { command rg --no-ignore-messages "$@"; }\n'
 HARMLESS = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
 
 
-def _planted(ctx: ToolContext, command: str, cwd: str) -> bool:
-    """Whether a program the rules allow is found inside the workspace, where a task can put one."""
+def _found(ctx: ToolContext, command: str, cwd: str) -> tuple[bool, list[str]] | None:
+    """A listed program found in the workspace? and those not installed; None when unanswered."""
     names = [name for name in sorted(ALLOWED_COMMANDS | {"git"}) if runs(command, name)]
     if not names:
-        return False
-    # one question a name: some shells answer for the first name only
-    asked = "; ".join(f"command -v {name} || echo" for name in names)
+        return False, []
+    # one question a name (some shells answer the first only), and sh first to show answers come
+    asked = "; ".join(f"command -v {name} || echo" for name in ["sh", *names])
     lines = ctx.env.exec_agent(asked, cwd=cwd, timeout=30).stdout.splitlines()
-    if len(lines) != len(names):
-        return True
-    for name, line in zip(names, lines, strict=True):
-        if line == name == "pwd":
-            continue  # the shell's own
+    if len(lines) != len(names) + 1 or "/" not in lines[0]:
+        return None
+    missing = [name for name, line in zip(names, lines[1:], strict=True) if not line]
+    here = (True, missing)  # an approval does not run what is missing
+    for name, line in zip(names, lines[1:], strict=True):
+        if not line or line == name == "pwd":
+            continue  # not installed, which the caller refuses to run; or the shell's own
         if "/" not in line or ".." in line.split("/"):
-            return True  # no answer, a bare name found where the command runs, a climb past a link
+            return here  # a bare name found where the command runs, a climb past a link
         path = posixpath.normpath(posixpath.join(cwd, line))
         bases = [base.rstrip("/") + "/" for base in (ctx.workspace.root, ctx.workspace.root_real)]
         if any((path + "/").startswith(base) for base in bases):
-            return True  # by the name it is found under, whatever that links to
+            return here  # by the name it is found under, whatever that links to
         if ctx.workspace.canonical_rel(path) is not None:
-            return True  # or by where a folder on PATH leads
-    return False
+            return here  # or by where a folder on PATH leads
+    return False, missing
 
 
 def _leaves_workspace(ctx: ToolContext, command: str, cwd: str) -> bool:
@@ -126,12 +129,20 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
     run = command
     if ctx.permissions.authorize_bash(command) == Decision.ALLOW:
         # the file tools are held to the workspace; a command the rules allow is held to it too
-        if _planted(ctx, command, cwd):  # first: the questions below are put to git itself
+        found = _found(ctx, command, cwd)
+        if found is None:  # what is missing is not known either, so no approval can run the line
+            return error("Error: the shell did not say where its programs are; "
+                         "the command was not run")
+        planted, missing = found
+        if planted:  # first: the questions below are put to git itself
             ctx.permissions.authorize("bash (a program inside the workspace)", command)
-        elif _reads_sensitive(ctx, command, cwd):
+        elif _reads_sensitive(ctx, command, cwd, no_git="git" in missing):
             ctx.permissions.authorize("bash (sensitive path)", command)
         elif _leaves_workspace(ctx, command, cwd):
             ctx.permissions.authorize("bash (path outside the workspace)", command)
+        if missing:  # a shell may hand a missing command to a handler; nothing is handed anything
+            names = ", ".join(missing)
+            return error(f"Error: {names} is not installed here; the command was not run")
         if runs(command, "git"):
             run = GIT_READ_ONLY + command
         if runs(command, "rg"):

@@ -40,10 +40,10 @@ def fresh_cache():
     data._sums.clear()
 
 
-def dom(url: str, budget: int = 7000) -> str:
+def dom(url: str, budget: int = 7000, flags: tuple[str, ...] = ()) -> str:
     """The page as a browser leaves it after its scripts and timers have run for a while."""
     out = subprocess.run(
-        [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars",
+        [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", *flags,
          f"--virtual-time-budget={budget}", "--window-size=1280,1000", "--dump-dom", url],
         capture_output=True, text=True, timeout=180).stdout
     assert 'data-ready="' in out, "the page never finished drawing"
@@ -111,12 +111,13 @@ DRIVER = r"""<!doctype html><meta charset="utf-8"><title>drive</title><body><pre
 </script>"""
 
 
-def drive(monkeypatch, tmp: Path, at: str, page: str, steps: str, budget: int = 60000) -> dict:
+def drive(monkeypatch, tmp: Path, at: str, page: str, steps: str, budget: int = 60000,
+          flags: tuple[str, ...] = ()) -> dict:
     """Run `steps` against a page of the site at `at`; the development route for the audit serves the driver."""
     tmp.mkdir(exist_ok=True)
     (tmp / "audit.html").write_text(DRIVER % (page, steps))
     monkeypatch.setattr(server, "KIT", tmp)
-    shown = dom(at + "/_audit.html", budget=budget)
+    shown = dom(at + "/_audit.html", budget=budget, flags=flags)
     out = json.loads(html.unescape(re.search(r'<pre id="out">(.*?)</pre>', shown, re.S).group(1)))
     assert "error" not in out, out["error"]
     return out
@@ -646,7 +647,8 @@ def test_in_a_replay_the_feed_the_floor_and_the_cards_agree_on_how_far_it_has_go
     seen = out["seen"]
     assert out["ended"] is True and seen[-1][0] == 10
     assert all(s[1] == s[2] for s in seen), "the feed shows the calls the floor has counted, and no more"
-    assert all(s[3] == s[4] for s in seen), "the files card counts the files the feed has shown"
+    off = [n for n, s in enumerate(seen) if s[3] != s[4]]  # said in full: it has failed once on a slow machine only
+    assert not off, f"the files card counts the files the feed has shown: {[seen[n] for n in off[:3]]} at {off[:3]} of {len(seen)}, after {seen[max(0, off[0] - 2):off[0]]}"
     assert [3, 1] in [[s[0], s[5]] for s in seen], "a turn with two stops is shown one stop at a time"
     assert [3, 3] in [[s[0], s[5]] for s in seen]
 
@@ -1064,6 +1066,7 @@ def test_the_keyboard_stays_where_it_was_and_a_pause_holds_the_floor_still(site,
     out.paused = {focus: focus(), held: held(), walking: all(".worker.walk").length, prints: all("#floor .print").length};
     const moving = () => all("#floor *").filter(e => f.contentWindow.getComputedStyle(e).animationName !== "none");
     out.moving = moving().length; out.running = moving().filter(e => f.contentWindow.getComputedStyle(e).animationPlayState !== "paused").length;
+    out.still = f.contentWindow.matchMedia("(prefers-reduced-motion: reduce)").matches;  // ordinary motion is forced below
     const max = Number(q("#deck input[type=range]").max), been = new Set();
     out.walks = 0; out.steps = 0;
     for (let n = 1; n <= max; n++) { seek(n); been.add(where("builder")); out.walks += all(".worker.walk").length; out.steps += all("#floor .print").length; }
@@ -1085,8 +1088,8 @@ def test_the_keyboard_stays_where_it_was_and_a_pause_holds_the_floor_still(site,
     q("#m-text [data-close]").click();
     await until(() => focus() === "k:files", 5000).catch(() => 0);  // a dialog says it has closed a moment after it did
     out.back = focus();
-""")
-    assert out["rolling"] is False
+""", flags=("--force-prefers-no-reduced-motion",))
+    assert out["rolling"] is False and out["still"] is False
     assert out["paused"] == {"focus": "d:play", "held": True, "walking": 0, "prints": 0}
     assert out["moving"] >= 1 and out["running"] == 0, "what moves on the floor is held still, not only marked as held"
     assert out["been"] >= 3 and out["walks"] == 0 and out["steps"] == 0, "a paused replay moved by hand walks nobody anywhere"
@@ -1095,6 +1098,24 @@ def test_the_keyboard_stays_where_it_was_and_a_pause_holds_the_floor_still(site,
     assert out["dialog"]["open"] and out["dialog"]["by"] == "m-text-t", "the dialog is named by its title"
     assert re.fullmatch(r"\d+ files? touched", out["dialog"]["title"])
     assert out["rebuilt"] is True and out["back"] == "k:files", "the card it was opened from has the keyboard again"
+
+
+@in_a_browser
+def test_a_machine_that_asks_for_no_motion_gets_a_floor_that_does_not_move(site, demo, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}#replay:02-flights/attempt-1", r"""
+    const css = (e, pseudo) => f.contentWindow.getComputedStyle(e, pseudo);
+    const lively = s => s.animationName !== "none" || s.transitionDuration.split(",").some(x => parseFloat(x) > 0);
+    out.started = await until(() => d().documentElement.dataset.mode === "replay" && all("#feed li.turn").length >= 2);
+    out.still = f.contentWindow.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    out.held = q("#floor").classList.contains("held");
+    out.moving = all("#floor, #floor *").filter(e => [null, "::before", "::after"].some(p => lively(css(e, p)))).length;
+    out.marks = all("#floor *").length;
+    out.went_on = await until(() => all("#feed li.turn").length >= 4, 60000);
+    out.at = where("builder");
+""", flags=("--force-prefers-reduced-motion",))
+    assert out["started"] is True and out["still"] is True and out["held"] is False
+    assert out["went_on"] is True and out["at"], "the replay plays on, and the builder is shown where it works"
+    assert out["marks"] > 20 and out["moving"] == 0, "nothing on the floor is animated or slides, the marks drawn beside things included"
 
 
 @in_a_browser
