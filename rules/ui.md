@@ -189,6 +189,10 @@ together, with the tool that checks the result. Build from it.
 - One row, one short value. A value that needs a sentence ("up 3.1% from 41.50 on 4 September") squeezes its label into
   a thin column on a phone; split it into rows (now, before with its date under it, the change as a pill).
 - The first row is the figure that matters most, set large; never a pill or a sentence there.
+- A dialog's `close` event comes later, not at the moment it closes; Chromium sends it with the next frame it draws.
+  What must follow at once when the page closes it (the keyboard going back to what opened it) is done there and
+  then; `close` is kept for Escape, and one that arrives after the dialog was opened again is ignored. A test that
+  waits on a made-up clock for `close` can fail on a machine that draws late.
 
 ## AI workspace
 - When an app gets an assistant, build it to this pattern (the page script ships as `ui-kit/assistant.js`): a chats

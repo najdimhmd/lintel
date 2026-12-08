@@ -1089,8 +1089,22 @@ def test_the_keyboard_stays_where_it_was_and_a_pause_holds_the_floor_still(site,
     all(".stn")[1].querySelector("button.run").click();
     out.rebuilt = !d().contains(card);
     q("#m-text [data-close]").click();
-    await until(() => focus() === "k:files", 5000).catch(() => 0);  // a dialog says it has closed a moment after it did
-    out.back = focus();
+    out.back = focus();  // at once: the browser's own "close" comes with the next frame, which a slow machine draws late
+    const again = q('#cards .card[data-k="files"]');
+    again.focus(); again.click();
+    all(".stn")[0].querySelector("button.run").click();
+    q("#m-text").close();  // as Escape closes it: the page hears of it from the browser alone
+    out.lost = !d().contains(again) && focus() !== "k:files";
+    q("#m-text").dispatchEvent(new Event("close"));
+    out.escaped = focus();
+    const plan = () => q('#cards .card[data-k="plan"]');
+    plan().focus(); plan().click();
+    q("#m-text").dispatchEvent(new Event("close"));  // the close of the opening before, come late
+    const was = sheet().eye;
+    all(".stn")[1].querySelector("button.run").click();
+    out.late = {open: sheet().open, follows: sheet().eye !== was};
+    q("#m-text [data-close]").click();
+    out.late.back = focus();
 """, flags=("--force-prefers-no-reduced-motion",))
     assert out["rolling"] is False and out["still"] is False
     assert out["paused"] == {"focus": "d:play", "held": True, "walking": 0, "prints": 0}
@@ -1101,6 +1115,27 @@ def test_the_keyboard_stays_where_it_was_and_a_pause_holds_the_floor_still(site,
     assert out["dialog"]["open"] and out["dialog"]["by"] == "m-text-t", "the dialog is named by its title"
     assert re.fullmatch(r"\d+ files? touched", out["dialog"]["title"])
     assert out["rebuilt"] is True and out["back"] == "k:files", "the card it was opened from has the keyboard again"
+    assert out["lost"] is True and out["escaped"] == "k:files", "and again when the browser closes it"
+    assert out["late"] == {"open": True, "follows": True, "back": "k:plan"}, "a close come late is not the open one's"
+
+
+@in_a_browser
+def test_closing_words_read_in_full_are_not_written_over_by_the_card_closed_before(site, demo, monkeypatch, tmp_path):
+    result = demo / PLANES / "01-skeleton" / "attempt-1" / "result.json"
+    result.write_text(json.dumps({**json.loads(result.read_text()), "final_text": "The skeleton stands. " * 40}))
+    out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}#run:01-skeleton/attempt-1", """
+    await until(() => button("#feed", /Read it all/));
+    q('#cards .card[data-k="files"]').click();
+    q("#m-text [data-close]").click();
+    button("#feed", /Read it all/).click();
+    q("#m-text").dispatchEvent(new Event("close"));  // the card's close, come late
+    out.read = sheet();
+    all(".stn")[1].querySelector("button.run").click();
+    out.still = sheet();
+""")
+    assert out["read"]["open"] and out["read"]["title"] == "What it said at the end"
+    assert "The skeleton stands. The skeleton stands." in out["read"]["body"]
+    assert out["still"] == out["read"], "what is being read is not replaced by the card closed before it"
 
 
 @in_a_browser

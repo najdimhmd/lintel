@@ -210,7 +210,8 @@
   }
   function dialogs() {
     Array.prototype.forEach.call(document.querySelectorAll("dialog"), function (d) {
-      d.addEventListener("click", function (e) { if (e.target === d || (e.target.closest && e.target.closest("[data-close]"))) d.close(); });
+      // "close" comes later (in Chromium with the next frame); "shut" says at once that the page closed it
+      d.addEventListener("click", function (e) { if (e.target === d || (e.target.closest && e.target.closest("[data-close]"))) { d.close(); d.dispatchEvent(new Event("shut")); } });
     });
   }
   function confetti() {

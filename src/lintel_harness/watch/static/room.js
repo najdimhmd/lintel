@@ -122,11 +122,14 @@
 
   var FROM = null;
   function opened() { var a = document.activeElement; FROM = a && a.getAttribute ? a.getAttribute("data-f") : null; }
-  $("m-text").addEventListener("close", function () {
+  function back() {
+    if ($("m-text").open) return;  // a close that comes late, after it was opened again, is not this opening's
     var el = FROM && marked(document, FROM);
     FROM = null;
     if (el && document.activeElement !== el) el.focus({preventScroll: true});
-  });
+  }
+  $("m-text").addEventListener("shut", back);  // at once when the page closes it, not when the browser says so
+  $("m-text").addEventListener("close", back);  // and when the browser does, on Escape
 
   // ---------------------------------------------------------------- every build
   var HOME = {metric: "cost", sel: dict(), det: dict(), at: dict(), asked: dict(), cols: dict(), later: dict(), open: false, band: null, body: null, list: [], left: 0, due: null};
@@ -873,7 +876,7 @@
       var good = end.stop_reason === "completed", words = st.view.final || "";
       fin = h("li.fin." + (good ? "ok" : "bad"), h("b", (good ? "Finished" : "Ended: " + (end.stop_reason || "stopped")) + " · " + count(st.view.totals.turns, "turn") + " · " + runCash(st.view.totals) + " · " + span(st.view.totals.seconds)),
         end.error ? h("span", end.error + " ") : null, words ? h("span", words.slice(0, 320) + (words.length > 320 ? "… " : " ")) : null,
-        words.length > 320 ? h("button.more", {type: "button", on: {click: function () { W.show(passOf(cur), "What it said at the end", h("div.prose", rich(words))); }}}, "Read it all") : null);
+        words.length > 320 ? h("button.more", {type: "button", on: {click: function () { E.open = null; opened(); W.show(passOf(cur), "What it said at the end", h("div.prose", rich(words))); }}}, "Read it all") : null);
     }
     var sig = fin ? fin.className + fin.textContent : "";
     if (E.finSig !== sig || (fin && (!E.fin || E.fin.parentNode !== E.feed))) { if (E.fin) E.fin.remove(); E.fin = fin; E.finSig = sig; if (fin) E.feed.appendChild(fin); }
@@ -1192,7 +1195,7 @@
     fill(main, h("section.map", h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
       h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
     $("foryou").addEventListener("click", function () { if (P) everything(); });
-    $("m-text").addEventListener("close", function () { E.open = null; });
+    $("m-text").addEventListener("close", function () { if (!$("m-text").open) E.open = null; });
     document.addEventListener("keydown", function (e) {
       if (!rp || $("m-text").open || /^(INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY|A)$/.test(e.target.tagName)) return;
       if (e.key === " ") { e.preventDefault(); toggle(); }
