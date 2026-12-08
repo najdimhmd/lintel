@@ -539,6 +539,8 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 .who .maker{flex:0 100 auto;min-width:22px;overflow:hidden;white-space:nowrap}.who .maker .mono{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .who .buddy.small{width:30px;height:30px}
 .phead h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:var(--mut);font-weight:650}
+.phead .acts{display:flex;gap:6px}.phead .acts:empty{display:none}
+.phead .acts .tool{height:40px}
 .phead .nums{display:flex;gap:12px;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 .gauge{flex:0 1 84px;min-width:48px;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
 .gauge i{display:block;height:100%;width:0;border-radius:3px;background:var(--live);transition:width .6s}

@@ -1135,7 +1135,7 @@
   }
   function drawFeed(p, cur) {
     var st = runs[cur.key], list = st ? st.list : [], upto = cur.mode === "replay" ? Math.min(cur.t, list.length) : list.length, box = E.feedBox;
-    var pinned = cur.mode !== "rest" || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    var pinned = F.key !== cur.key || F.mode !== cur.mode || (cur.mode === "replay" && upto < F.n) || box.scrollHeight - box.scrollTop - box.clientHeight < 80;  // scrolled up to read, it stays there
     if (F.key !== cur.key || upto < F.n || (st && (st.gen !== F.gen || st.cut !== F.cut))) { fill(E.feed); F = {key: cur.key, n: 0, gen: st ? st.gen : null, cut: st ? st.cut : 0, els: dict(), fresh: null}; if (cur.mode === "rest") box.scrollTop = 0; }
     var first = Math.max(0, upto - CAP), from = Math.max(first, F.n - 1), memos = st && st.view ? st.view.moments : [], grew = F.n > 0 || cur.mode === "replay", reach = bound(cur);
     for (var i = from; i < upto; i++) {
@@ -1149,7 +1149,7 @@
       }
       F.els[t.turn] = el;
     }
-    F.n = upto;
+    F.n = upto; F.mode = cur.mode;
     while (E.feed.querySelectorAll("li.turn").length > CAP) { var gone = E.feed.querySelector("li.turn"); delete F.els[gone.getAttribute("data-n")]; gone.remove(); }
     // the last card: why there is nothing, or how the run ended
     var end = st && st.view && st.view.end, fin = null;
@@ -1188,13 +1188,15 @@
   function drawDeck(p, cur) {
     var seq = seqOf(p), total = 0;
     seq.forEach(function (x) { total += x.e.turns || 0; });
-    once(E.deck, JSON.stringify([!!rp, rp && rp.playing, rp && rp.speed, rp && rp.done, seq.length, total, cur.mode, !!sel]), function () { keep(E.deck, function () {
-      if (!rp) {
-        fill(E.deck, seq.length ? h("button.tool.go", {type: "button", "data-act": "replay", "data-f": "d:replay", on: {click: function () { replay(cur.picked && cur.key ? cur.key : null); }}}, icon("play"), cur.picked && cur.key ? "Replay from this run" : "Replay the build") : null,
-          sel && p.agents.length ? h("button.tool", {type: "button", "data-f": "d:live", on: {click: function () { sel = null; setHash(""); draw(); }}}, icon("live"), "Back to live") : null,
-          h("span.at", seq.length ? count(seq.length, "run") + ", " + count(total, "turn") + " to play" + (cur.mode === "live" ? " · following the agent live" : "") : "Nothing has run yet."));
-        return;
-      }
+    once(E.deck, JSON.stringify([!!rp, rp && rp.playing, rp && rp.speed, rp && rp.done, seq.length, total, cur.mode, !!sel, !!(cur.picked && cur.key)]), function () {
+      keep(E.acts, function () {
+        fill(E.acts, !rp && seq.length ? h("button.tool", {type: "button", "data-act": "replay", "data-f": "d:replay", title: count(seq.length, "run") + ", " + count(total, "turn") + " to play",
+            on: {click: function () { replay(cur.picked && cur.key ? cur.key : null); }}}, icon("play"), cur.picked && cur.key ? "Replay from this run" : "Replay") : null,
+          !rp && sel && p.agents.length ? h("button.tool", {type: "button", "data-f": "d:live", on: {click: function () { sel = null; setHash(""); E.feedBox.scrollTop = E.feedBox.scrollHeight; draw(); }}}, icon("live"), "Back to live") : null);
+      });
+      E.deck.hidden = !rp;
+      if (!rp) { fill(E.deck); return; }
+      keep(E.deck, function () {
       E.range = h("input", {type: "range", min: "0", max: "1", step: "1", value: "0", "data-f": "d:range", "aria-label": "Turn within this run", on: {input: function () { seek(rp.i, Number(E.range.value)); }}});
       E.atText = h("span.at");
       fill(E.deck, h("button.tool", {type: "button", "data-f": "d:prev", "aria-label": "The run before", on: {click: function () { seek(rp.i - 1, 0); }}}, icon("prev")),
@@ -1202,7 +1204,8 @@
         h("button.tool", {type: "button", "data-f": "d:next", "aria-label": "The next run", on: {click: function () { seek(rp.i + 1, 0); }}}, icon("next")),
         h("button.tool", {type: "button", "data-f": "d:speed", "aria-label": "Speed", on: {click: function () { rp.speed = SPEEDS[(SPEEDS.indexOf(rp.speed) + 1) % SPEEDS.length]; draw(); }}}, rp.speed + "×"),
         E.range, h("button.tool", {type: "button", "data-f": "d:leave", on: {click: function () { leave(); }}}, icon("stop"), "Leave"), E.atText);
-    }); });
+      });
+    });
     if (rp && E.range) {
       var st = runs[cur.key], n = st ? st.list.length : 0;
       E.range.max = String(n); E.range.value = String(Math.min(cur.t, n));
@@ -1473,13 +1476,13 @@
       E.worker[role] = el;
     });
     E.floor = h("div.floor", {id: "floor"}, h("div.rear", E.sign, E.spots), h("div.ground", E.line, E.parcel), E.worker.builder, E.worker.reviewer);
-    E.feed = h("ol.feed", {id: "feed"}); E.feedBox = h("div.scroll", E.feed); E.nums = h("span.nums"); E.gauge = h("span.gauge", h("i")); E.deck = h("footer.deck", {id: "deck"});
+    E.feed = h("ol.feed", {id: "feed"}); E.feedBox = h("div.scroll", E.feed); E.nums = h("span.nums"); E.gauge = h("span.gauge", h("i")); E.deck = h("footer.deck", {id: "deck", hidden: true}); E.acts = h("span.acts", {id: "acts"});
     E.who = h("button.who", {type: "button", "data-f": "who", "aria-label": "About this run", on: {click: function () { if (cursor(P).key) openCard("run"); }}});
     E.cards = h("div.cards", {id: "cards"});
     main.className = "room";
     E.crumb = h("div.crumbs", {hidden: true});
     fill(main, h("section.map", E.crumb, h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
-      h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
+      h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums, E.acts), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
     $("foryou").addEventListener("click", function () { if (P) everything(); });
     $("m-text").addEventListener("close", function () { if (!$("m-text").open) E.open = null; });
     document.addEventListener("keydown", function (e) {

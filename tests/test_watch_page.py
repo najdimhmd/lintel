@@ -79,7 +79,7 @@ DRIVER = r"""<!doctype html><meta charset="utf-8"><title>drive</title><body><pre
   const button = (where, words) => all(where + " button").find(b => words.test(flat(b) + " " + (b.getAttribute("aria-label") || "")));
   const where = role => { const w = q(".worker." + role); return w.hidden ? "" : w.dataset.at; };
   const snap = () => ({mode: d().documentElement.dataset.mode, say: flat(q("#say")), at: where("builder"), rev: where("reviewer"),
-    turns: all("#feed li.turn").length, deck: flat(q("#deck")), who: flat(q(".who")), hash: f.contentWindow.location.hash,
+    turns: all("#feed li.turn").length, deck: flat(q("#deck")) + " " + flat(q("#acts")), who: flat(q(".who")), hash: f.contentWindow.location.hash,
     later: all("button.run.todo").length, pill: flat(q("#here .pill")), facts: flat(q("#facts")), on: all("button.run.on").map(flat).join()});
   const sheet = () => ({open: q("#m-text").open, eye: flat(q("#m-text-e")), title: flat(q("#m-text-t")), body: flat(q("#m-text-b"))});
   // the server's answers changed on their way to the page: rule(url) gives {status}, {hang}, {url} or {edit}, or nothing
@@ -392,7 +392,8 @@ def test_a_working_agent_is_shown_at_the_place_it_works_with_what_it_is_doing(si
     assert "Running the tests" in text_of(feed) and "pytest -q" in text_of(feed)
     assert "Running &lt;b&gt;the&lt;/b&gt; suite" in feed and "<img src=x" not in page
     assert "Tidied its memory: 3 old results folded away." in text_of(feed)
-    assert "builder pass 1" in words and "following the agent live" in words
+    assert "builder pass 1" in words and re.search(r'<footer[^>]*id="deck"[^>]*hidden', page)
+    assert "Replay" in text_of(part(page, 'class="phead"', "</header>")), "the replay starts from the log's header"
     cards = part(page, 'id="cards"', "</aside>")
     assert re.findall(r'data-k="(\w+)"', cards) == ["plan", "files", "check", "review", "you", "run"]
     assert "claude-sonnet-5-5" in text_of(cards) and "not run" in text_of(cards)
@@ -483,6 +484,79 @@ def test_a_review_that_failed_is_drawn_as_no_review(site, demo):
     assert 'data-k="review"' in card and "no review" in text_of(card)
     assert "the model backend failed (transient)" in text_of(card)
     assert "nothing to fix" not in text_of(card) and "found nothing" not in text_of(card)
+
+
+@in_a_browser
+def test_the_log_stays_where_it_is_read_and_follows_only_at_its_end(site, demo, monkeypatch, tmp_path):
+    working(demo, model(1, "bash"))
+    message(demo / PLANES / "03-booking" / "attempt-1", 1, 1, ("bash", {"command": "make build"}))
+    out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}", """
+    await until(() => d().documentElement.dataset.mode === "live" && all("#feed li.turn").length >= 1);
+    const box = q(".pane .scroll"), turns = () => all("#feed li.turn").length;
+    box.style.height = "160px"; box.style.flex = "none";
+    let n = 100;
+    const long = k => ({turn: k, t: k, text: "Turn " + k + " " + "words ".repeat(40), calls: []});
+    tamper(u => !/\\/runs\\//.test(u) ? null : /03-booking/.test(u) ? {edit: r => { n += 1; r.turns = (r.turns || []).concat([long(n)]); return r; }}
+      : {edit: r => { r.turns = (r.turns || []).concat([...Array(12).keys()].map(i => long(500 + i))); return r; }});
+    await until(() => turns() >= 6, 60000);
+    box.scrollTop = 0;
+    let seen = turns();
+    await until(() => turns() >= seen + 2, 60000);
+    out.up = box.scrollTop;
+    box.scrollTop = box.scrollHeight;
+    seen = turns();
+    await until(() => turns() >= seen + 2, 60000);
+    out.end = box.scrollHeight - box.scrollTop - box.clientHeight;
+    out.deck = {hidden: q("#deck").hidden, acts: flat(q("#acts"))};
+    all(".stn")[0].querySelector("button.run").click();
+    await until(() => d().documentElement.dataset.mode === "rest" && /Back to live/.test(flat(q("#acts"))) && turns() >= 12);
+    box.scrollTop = 0;
+    out.past = box.scrollHeight - box.clientHeight;
+    button("#acts", /Back to live/).click();
+    await until(() => d().documentElement.dataset.mode === "live");
+    seen = turns();
+    await until(() => turns() >= seen + 2, 60000);
+    out.back = box.scrollHeight - box.scrollTop - box.clientHeight;
+    q("button.run.live").click();
+    await until(() => /Back to live/.test(flat(q("#acts"))) && turns() >= 12);
+    box.scrollTop = 0;
+    button("#acts", /Back to live/).click();
+    seen = turns();
+    await until(() => turns() >= seen + 2, 60000);
+    out.same = box.scrollHeight - box.scrollTop - box.clientHeight;
+"""
+                , budget=150000)
+    assert out["up"] == 0, "scrolled up to read, the log stays there"
+    assert out["end"] < 80, "read at its end, it follows"
+    assert out["deck"] == {"hidden": True, "acts": "Replay"}
+    assert out["past"] > 400 and out["back"] < 80, "back to live, the log is read from its end again"
+    assert out["same"] < 80, "back to live from the run at work itself, too"
+
+
+@in_a_browser
+def test_a_long_live_run_that_drops_its_oldest_turns_leaves_the_reader_where_they_are(site, demo, monkeypatch, tmp_path):
+    working(demo, model(1, "bash"))
+    message(demo / PLANES / "03-booking" / "attempt-1", 1, 1, ("bash", {"command": "make build"}))
+    out = drive(monkeypatch, tmp_path / "drive", site, f"/p/{PLANES}", """
+    await until(() => d().documentElement.dataset.mode === "live" && all("#feed li.turn").length >= 1);
+    const box = q(".pane .scroll"), turns = () => all("#feed li.turn").length;
+    box.style.height = "160px"; box.style.flex = "none";
+    let n = 9000, bulk = false;
+    const one = k => ({turn: k, t: k, text: "Turn " + k, calls: []});
+    tamper(u => /\\/runs\\/.*03-booking/.test(u) ? {edit: r => {
+      const add = bulk ? [] : [...Array(5480).keys()].map(i => one(10 + i)); bulk = true; n += 1;
+      r.turns = (r.turns || []).concat(add, [one(n)]); return r; }} : null);
+    await until(() => turns() >= 200, 60000);
+    box.scrollTop = 0;
+    out.before = n;
+    await until(() => n >= 9022, 120000);
+    const seen = n;
+    await until(() => n >= seen + 2, 60000);
+    out.after = n; out.top = box.scrollTop;
+"""
+                , budget=240000)
+    assert out["before"] < 9010 and out["after"] >= 9024, "the oldest turns were dropped while the reader was up"
+    assert out["top"] == 0, "scrolled up to read, the log stays there when its oldest turns go"
 
 
 @in_a_browser
