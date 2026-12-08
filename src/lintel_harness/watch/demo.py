@@ -79,6 +79,26 @@ NOTES = [
     "A refund has no test yet. It is outside this milestone, so it is left for you.",
     "The date picker is tight at 320 pixels wide; it passes the audit, with two pixels to spare.",
 ]
+# the whole road this build is one plan of: what came before it, and what is still to come
+ROAD = """title = "Paper planes"
+goal = "A booking site for paper-plane flights, from the first sketch to the first real booking"
+due = {end}
+
+[[phase]]
+title = "Ground work"
+steps = [{{title = "Pick the stack", done = true}}, {{title = "Sketch the pages", done = true}}]
+
+[[phase]]
+title = "Booking"
+plans = [{{file = "plan.toml", title = "Seats, holds and bookings"}},
+         {{title = "Payments and refunds", milestones = 3}}]
+
+[[phase]]
+title = "Launch"
+due = {end}
+steps = [{{title = "A friend books a flight", due = {soon}}},
+         {{title = "The first real booking", due = {end}}}]
+"""
 # what happens to which milestone, by its place in the plan
 FAILS_CHECK, SENT_BACK, LOOPS, NAPS, CHECKPOINT = {1}, {2}, {3}, {4}, {4}
 
@@ -239,6 +259,9 @@ class Demo:
             f'\n[[milestone]]\nid = "{mid}"\ntitle = "{title}"\ntask = "{task}"\n'
             f'done = "pytest -q"\nretries = 1\n{"checkpoint = true" if i in CHECKPOINT else ""}\n'
             for i, (mid, title, task) in enumerate(STONES)))
+        (self.dir / "roadmap.toml").write_text(ROAD.format(
+            soon=time.strftime("%Y-%m-%d", time.localtime(time.time() + 9 * 86400)),
+            end=time.strftime("%Y-%m-%d", time.localtime(time.time() + 40 * 86400))))
         self.state = {"plan": str(plan), "name": "paper-planes", "workspace": "~/code/paper-planes",
                       "spent_usd": 0.0, "cost_unknown": False, "dirty_from": None,
                       "milestones": {}, "branch": "project/paper-planes"}

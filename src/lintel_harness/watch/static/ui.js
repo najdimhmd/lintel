@@ -187,7 +187,8 @@
   }
   function pill(kind, text) { return h("span.pill." + kind, text); }
   var STATUS = {passed: ["ok", "done"], running: ["live", "working"], failed: ["bad", "failed"], stopped: ["warn", "stopped"], pending: ["dim", "to do"],
-    done: ["ok", "finished"], idle: ["dim", "not started"], waiting: ["warn", "asleep"], yours: ["warn", "your turn"]};
+    done: ["ok", "finished"], idle: ["dim", "not started"], waiting: ["warn", "asleep"], yours: ["warn", "your turn"],
+    ready: ["info", "written"], planned: ["dim", "not written yet"]};
   function statusPill(s) { var x = STATUS[s] || ["info", s]; return pill(x[0], x[1]); }
   function theme() {
     document.addEventListener("click", function (e) {

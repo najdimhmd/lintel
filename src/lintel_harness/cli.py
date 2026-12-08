@@ -8,12 +8,15 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 from .config import ActionSpace, Approval, HarnessConfig, ModelConfig, Tier, shipped
 from .environments.base import withhold_env
 
 ENV_FILE = Path(os.environ.get("LINTEL_ENV_FILE", "~/.config/lintel/env")).expanduser()
+FROM_FILE: list[str] = []  # the names this run took from ENV_FILE, not from the shell
+FILED: dict[str, str] = {}  # what ENV_FILE itself says, whatever the shell sets
 SHIPPED_KIT = shipped("kit")
 
 
@@ -35,19 +38,24 @@ def load_env_file(path: Path = ENV_FILE) -> list[str]:
     if path.stat().st_mode & 0o077:  # keys another account on this machine can read
         print(f"warning: {path} can be read by other accounts; run: chmod 600 {path}",
               file=sys.stderr)
+    from .onboard import parse_env
+
     loaded, named = [], []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.removeprefix("export ").split("=", 1)
-        key, value = key.strip(), value.strip().strip("'\"")
-        named.append(key)
+    pairs = parse_env(path.read_text())
+    FILED.clear()
+    FILED.update(reversed(pairs))
+    for key, value in pairs:
+        named += [key, value.strip()] if key == "LINTEL_API_KEY_ENV" else [key]  # and its key
         if key and key not in os.environ:
             os.environ[key] = value
             loaded.append(key)
     withhold_env(named)  # what this file names is a key: no command of an agent's inherits it
     return loaded
+
+
+def withhold_named_key() -> None:
+    """The key LINTEL_API_KEY_ENV names is kept from agents, also on runs that do not use it."""
+    withhold_env([os.environ.get("LINTEL_API_KEY_ENV", "").strip()])
 
 
 def parse_window(s: str) -> int:
@@ -124,9 +132,18 @@ def add_model_args(p: argparse.ArgumentParser, prefix: str = "") -> None:
 def model_config(a: argparse.Namespace, prefix: str = "") -> ModelConfig:
     g = lambda k: getattr(a, prefix.replace("-", "_") + k)  # noqa: E731
     effort = g("effort")
+    if "@" in urllib.parse.urlsplit(g("base_url") or "").netloc:
+        sys.exit("a server address must not hold a name or password: put the key in a variable "
+                 "and name it with --api-key-env")
+    key_env = g("api_key_env")
+    filed = "LINTEL_API_KEY_ENV" in FROM_FILE  # then it goes with the file's own address
+    saved_with = FILED.get("LINTEL_BASE_URL") if filed else os.environ.get("LINTEL_BASE_URL")
+    if (key_env is None and g("provider") in ("local", "openai-compat") and g("base_url")
+            and g("base_url") == saved_with):
+        key_env = os.environ.get("LINTEL_API_KEY_ENV") or None  # for the saved server only
     return ModelConfig(
         provider=g("provider"), model=g("model"), base_url=g("base_url"),
-        api_key_env=g("api_key_env"), effort=None if effort == "none" else effort,
+        api_key_env=key_env, effort=None if effort == "none" else effort,
         thinking=g("thinking"), thinking_display=g("thinking_display"),
         fallbacks=not g("no_fallbacks"), temperature=g("temperature"), top_p=g("top_p"),
         price_input=g("price_input"), price_output=g("price_output"),
@@ -427,9 +444,21 @@ def cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_setup(a: argparse.Namespace) -> int:
+    from . import onboard
+
+    code, demo = onboard.run(ENV_FILE, from_file=FROM_FILE)
+    return main(["watch", "--demo", "--open"]) if demo else code
+
+
 def main(argv: list[str] | None = None) -> int:
+    FROM_FILE[:] = load_env_file()  # before the options: their defaults read LINTEL_MODEL
+    withhold_named_key()
     ap = argparse.ArgumentParser(prog="lintel", description=__doc__)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")
+
+    su = sub.add_parser("setup", help="a short welcome: what does the thinking, and how to watch")
+    su.set_defaults(fn=cmd_setup)
 
     r = sub.add_parser("run", help="run the agent on one task in a workspace")
     r.add_argument("-w", "--workspace", default=".")
@@ -558,7 +587,13 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_show)
 
     a = ap.parse_args(argv)
-    load_env_file()
+    if a.cmd is None:  # the bare command: a welcome the first time, else the list of commands
+        if not ENV_FILE.exists() and sys.stdin.isatty() and sys.stdout.isatty():
+            return cmd_setup(a)
+        ap.print_help()
+        if not ENV_FILE.exists():
+            print("\nFirst time here? lintel setup")
+        return 0
     return a.fn(a)
 
 

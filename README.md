@@ -13,7 +13,8 @@ and reviewed, and lets you watch it work.
   reviewer, paths the builder may not touch, and a final gate over the whole. Runs are resumable
   and wait out usage limits.
 - **Watch a build** in the browser, live or replayed from its logs: a workshop where the builder
-  and the reviewer walk to what they are doing, and a store room of every build so far.
+  and the reviewer walk to what they are doing, a store room of every build so far, and the
+  whole road when a series of plans builds one large piece of software.
 
 ![A build's page: the workshop](https://raw.githubusercontent.com/najdimhmd/lintel/main/docs/img/workshop.png)
 
@@ -45,6 +46,7 @@ detection (remind at 5 identical / 5 identical-failing calls, stop at 8 identica
 
 ```bash
 pip install lintel-harness                               # or: uv tool install lintel-harness
+lintel setup                                             # a short welcome
 ```
 
 The command is `lintel`. `lintel-harness` is the same command under a second name, for a machine
@@ -55,11 +57,18 @@ uv venv --python 3.12 && uv pip install -e '.[dev]'      # add ,harbor for the H
 source .venv/bin/activate                                # puts the command on your PATH
 ```
 
+`lintel setup` asks what does the thinking (your Claude subscription, an Anthropic, OpenRouter or
+OpenAI key, or a server of your own), which model, the key when one is needed and is not set yet,
+and an optional file of house rules for every build. It saves the answers to
+`~/.config/lintel/env`, readable by your account alone, and shows how to open the watch page. Run
+it again to change anything. The command with nothing after it does the same the first time.
+
 The default provider, `claude-code`, uses your Claude subscription through the logged-in
 `claude` CLI (`claude -p` headless): no API key needed. API-key providers read keys from the
 environment or `~/.config/lintel/env` (`KEY=value` lines, never overriding variables already
 set). A key goes only to the service it belongs to: an endpoint of your own (`--base-url`) gets a
-key only when `--api-key-env` names one, and commands the agent runs do not inherit any of them.
+key only when `--api-key-env` names one (or `LINTEL_API_KEY_ENV`, for the `LINTEL_BASE_URL` it
+was saved with), and commands the agent runs do not inherit any of them.
 
 ## Run one task
 
@@ -307,6 +316,40 @@ what it is doing, and the five steps as a small belt with the milestone's parcel
 is on. While the harness runs a milestone's done-check the builder is shown waiting at the
 check, not as a failed pass.
 Builds kept in a temporary folder are folded away.
+
+**The whole road.** A large piece of software is built as a series of plans, one after another.
+A `roadmap.toml` beside the plan files lays them out from start to finish, and the first page
+then shows the series as one road: which phase it is in out of how many, milestones done out of
+the total (with the plans not written yet counted at a guessed size), plans built, and days to
+the end date. Below those figures the road is drawn through a small land, from a house at the
+start to a finish gate at the end date. Each milestone is a stone on the road (paved once built,
+dotted while its plan is not written), each step done by hand a diamond, and each phase a signpost
+that opens the phase in a dialog. The builder stands where the work is and says what it is doing.
+Three cards follow (what is being built now, what comes next, the next date due), and every phase
+with its plans and steps is folded under them. A build's own page says where it lies on the road
+(`phase 3 of 12 · plan 9 of 26`) and links back to it.
+
+![The whole road of a series of builds](https://raw.githubusercontent.com/najdimhmd/lintel/main/docs/img/road.png)
+
+```toml
+title = "Shop"
+goal = "Replace the old system, live on 4 July"
+due = 2027-07-04
+
+[[phase]]
+title = "Prepare"
+due = 2026-12-24
+steps = [{title = "A copy of the old data", done = true}, {title = "Sample invoices", due = 2026-12-14}]
+
+[[phase]]
+title = "Core"
+plans = ["a-core.toml", {file = "b-stock.toml", title = "Stock"}, {title = "Payments", milestones = 3}]
+```
+
+A plan is named by its file in the same folder, optionally with a title; a plan not written
+yet is a title and a guessed number of milestones. A plan is matched to its build by the plan
+path the build was started with. A build whose plan is in that folder but not on the road is
+named under it, so the road cannot quietly fall out of date.
 
 **One build.** A dark board with four parts and no sidebar.
 

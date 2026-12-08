@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import bisect
+import datetime
+import hashlib
 import itertools
 import json
 import math
@@ -43,6 +45,17 @@ MAX_TEXT = 4_000_000  # of one message file or plan; a longer one is not shown
 MAX_STATE = 64_000_000
 MAX_STONES = 400  # milestones of one build the page is told of
 MAX_PASSES = 200  # of one milestone's attempts, and of its reviews: the latest
+ROAD = "roadmap.toml"  # beside a plan: the phases and plans of a whole series, in order
+MAX_ROAD = 1_000_000  # bytes of one road
+MAX_PHASES = 40
+ROAD_LEGS = 200  # plans of every road together, all phases
+ROAD_BYTES = 16_000_000  # read for the roads in one look; the rest is read on later looks
+TEMP = re.compile(r"^/(?:private/)?(?:tmp|var/folders)/")  # a build in a scratch folder
+MAX_STEPS = 40  # things done by hand in one phase
+DUE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z", re.ASCII)
+PLAN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:toml|json)\Z")
+MAX_ROADS = 32  # roads on the first page: those with the newest builds
+BUSY = ("running", "waiting", "yours", "failed", "stopped")  # where a road stands, if anywhere
 UNCHECKED = "not checked yet"  # what the runner writes for an attempt until its check ends
 SETTLE_S = 5  # a file that cannot be read yet may still be on its way for this long
 TESTS = re.compile(
@@ -719,31 +732,73 @@ def _key(run_dir: str) -> dict[str, str] | None:
     return {"stage": parts[-2], "name": parts[-1]}
 
 
-def _plan(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """The plan's milestones in order; parsed here so no task file a plan names is opened."""
-    path = Path(_s(state.get("plan"), 4000))
-    if path.suffix not in (".toml", ".json"):
-        return []
-    try:  # the one path a state file gives that is opened: never waited on, never by a link
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return []
+def _plain(path: Path, most: int | None = None, home: int | None = None) -> str | None:
+    """A plain file's words, never waited on and never through a link at its own name."""
+    most = MAX_TEXT if most is None else most
+    try:  # with `home`, a name in that open folder: a folder swapped meanwhile is not followed
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=home)
+    except (OSError, ValueError):  # a name with no bytes, or a nul in it, is not a file
+        return None
     try:  # a folder can be opened and cannot be read: its kind is asked first
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_TEXT:
-            return []
-        held = bytearray()  # one byte past the most a plan may be: one that grew is not shown
-        while len(held) <= MAX_TEXT and (
-                chunk := os.read(fd, min(1 << 20, MAX_TEXT + 1 - len(held)))):
+        if not stat.S_ISREG(st.st_mode) or st.st_size > most:
+            return None
+        held = bytearray()  # one byte past the most it may be: one that grew is not shown
+        while len(held) <= most and (chunk := os.read(fd, min(1 << 20, most + 1 - len(held)))):
             held += chunk
-        if len(held) > MAX_TEXT:
-            return []
-        text = held.decode("utf-8", errors="replace")
-        raw = _loads(text) if path.suffix == ".json" else tomllib.loads(text)
-    except (OSError, ValueError, RecursionError):
-        return []
+        return None if len(held) > most else held.decode("utf-8", errors="replace")
+    except OSError:
+        return None
     finally:
         os.close(fd)
+
+
+_kept: OrderedDict[str, tuple[tuple[int, int, int], list[dict[str, Any]]]] = OrderedDict()
+
+
+def _plan_kept(path: Path, home: int | None = None,
+               budget: dict[str, int] | None = None) -> list[dict[str, Any]] | None:
+    """A plan a road names, read again only when it changed: the list is asked for often.
+
+    None when this look has read all it may; the plan is read on a later look."""
+    try:
+        st = os.stat(path.name if home is not None else path, dir_fd=home, follow_symlinks=False)
+    except (OSError, ValueError):
+        return []
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _lock:
+        held = _kept.get(str(path))
+        if held is not None and held[0] == key and time.time_ns() - st.st_mtime_ns > TICK_NS:
+            _kept.move_to_end(str(path))
+            return held[1]
+    if budget is not None:  # one plan is read whatever its size, so every look reads on
+        if budget["bytes"] <= 0:
+            return None
+        budget["bytes"] -= st.st_size
+    stones = _plan_at(path, home)
+    with _lock:
+        _kept[str(path)] = (key, stones)
+        while len(_kept) > ROAD_LEGS * 2:
+            _kept.popitem(last=False)
+    return stones
+
+
+def _plan(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's milestones in order; parsed here so no task file a plan names is opened."""
+    return _plan_at(Path(_s(state.get("plan"), 4000)))
+
+
+def _plan_at(path: Path, home: int | None = None) -> list[dict[str, Any]]:
+    if path.suffix not in (".toml", ".json"):
+        return []
+    # the one path a state file gives that is opened, and plans a road names
+    text = _plain(Path(path.name), None, home) if home is not None else _plain(path)
+    if text is None:
+        return []
+    try:
+        raw = _loads(text) if path.suffix == ".json" else tomllib.loads(text)
+    except (ValueError, RecursionError):
+        return []
     if not isinstance(raw, dict):
         return []
     stones = raw.get("milestone") or raw.get("milestones")
@@ -809,6 +864,10 @@ def _summary(folder: Path, state: dict[str, Any]) -> dict[str, Any]:
         "spent": round(_n(state.get("spent_usd")) or 0.0, 2),
         "cost_unknown": bool(state.get("cost_unknown")),
         "milestones": len(order), "passed": passed, "status": status,
+        "done_ids": [m["id"] for m, r in zip(order, mine, strict=True)
+                     if r.get("status") == "passed"],
+        "at_review": yours,
+        "gate": gate,
         "running": next((m["id"] for m, r in zip(order, mine, strict=True) if r.get("running")),
                         None) if live else None,
         "waiting": {"until": _n(waiting.get("until")) or 0, "why": _s(waiting.get("why"), 200),
@@ -837,22 +896,285 @@ def _state(base: Path, pid: str) -> tuple[Path, dict[str, Any]] | None:
 
 
 def projects(base: Path) -> list[dict[str, Any]]:
+    return listing(base)["projects"]
+
+
+def listing(base: Path) -> dict[str, Any]:
+    """Every build, and the roads their plans lie on."""
     names = [name for name in _names(base, base) if SAFE.match(name)]
     out = []
+    plans: dict[str, dict[str, Any]] = {}
     for name in names:  # who is on a working build and where, for its line in the list
         got = _state(base, name)
         if got is None:
             continue
         p = _summary(*got)
         out.append(p)
+        at = _where(got[1])
+        if at is not None and _rank(p) > _rank(plans.get(str(at))):
+            plans[str(at)] = p  # a plan built twice: the copy in a real folder, then the newest
         # from the same read of the state: what is spent and what is still going then agree
-        agents = _project(base, got)["agents"] if p["status"] == "running" else None
+        agents = _project(base, got, place=False)["agents"] if p["status"] == "running" else None
         p["now"] = {k: agents[0][k] for k in ("role", "phase", "index", "doing")} | {
             "maker": agents[0]["start"].get("maker", "")} if agents else None
         # what the runs still going have cost so far: the state file counts a run only when it ends
         p["going"] = round(sum(_n(a["totals"].get("cost_known")) or 0.0 for a in agents or []
                                if not a["counted"]), 2)
-    return sorted(out, key=lambda p: (p["status"] not in ("running", "waiting"), -p["updated"]))
+        p["cost_unknown"] = p["cost_unknown"] or any(
+            a["totals"].get("cost_unknown") for a in agents or [] if not a["counted"])
+    near: dict[str, dict[str, dict[str, Any]]] = {}
+    for k, p in plans.items():
+        near.setdefault(str(Path(k).parent), {})[k] = p
+    budget = {"legs": ROAD_LEGS, "bytes": ROAD_BYTES}
+    near = {f: b for f, b in near.items() if _has_road(Path(f))}  # before the cap: only roads count
+    newest = sorted(near, key=lambda f: -max(p["updated"] for p in near[f].values()))[:MAX_ROADS]
+    roads = [r for f in sorted(newest) if (r := _road(Path(f), near[f], budget)) is not None]
+    for p in out:
+        p.pop("done_ids", None)  # for the road's own dialogs only
+        p.pop("at_review", None)
+        p.pop("gate", None)
+    return {"projects": sorted(out, key=lambda p: (p["status"] not in ("running", "waiting"),
+                                                   -p["updated"])), "roads": roads}
+
+
+def _has_road(folder: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(folder / ROAD, follow_symlinks=False).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _rank(p: dict[str, Any] | None) -> tuple[bool, float]:
+    return (False, -1.0) if p is None else (not TEMP.match(p["workspace"]), p["updated"])
+
+
+def _where(state: dict[str, Any]) -> Path | None:
+    """Where a build's plan file is, said one way, or None for a plan with no whole path."""
+    raw = _s(state.get("plan"), 4000)
+    try:
+        raw.encode()
+    except UnicodeEncodeError:  # half a character: no file has that name
+        return None
+    return Path(os.path.normpath(raw)) if raw.startswith("/") and "\0" not in raw else None
+
+
+def _due(value: Any) -> str:
+    """A day as YYYY-MM-DD, or nothing for one that is not a real day."""
+    text = value.isoformat()[:10] if hasattr(value, "isoformat") else _s(value, 40)
+    try:
+        return text if DUE.match(text) and datetime.date.fromisoformat(text) else ""
+    except ValueError:
+        return ""
+
+
+def _file_of(item: Any) -> tuple[str, bool]:
+    """The plan file a road's item names, and whether it is one in the road's own folder."""
+    file = _s(item.get("file"), 4000) if isinstance(item, dict) else _s(item, 4000)
+    return file[:200], not file or (len(file) <= 200 and bool(PLAN_NAME.match(file)))
+
+
+def _road_id(folder: Path) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", folder.name).strip("-.")[:48] or "road"
+    return f"{name}-{hashlib.sha1(str(folder).encode()).hexdigest()[:8]}"
+
+
+def _leg(folder: Path, home: int, item: Any, plans: dict[str, dict[str, Any]],
+         seen: set[str], named: set[str], budget: dict[str, int]) -> dict[str, Any] | None:
+    """One plan on a road: built, written and not started, or only named with a guess."""
+    if not isinstance(item, (str, dict)):
+        return None
+    item = {"file": item} if isinstance(item, str) else item
+    (file, fits), guess = _file_of(item), item.get("milestones")
+    guess = guess if type(guess) is int and 0 <= guess <= MAX_STONES else 0
+    leg: dict[str, Any] = {"title": _s(item.get("title"), 120), "file": file, "build": None,
+                           "status": "planned", "milestones": guess, "passed": 0,
+                           "about": True, "spent": 0.0, "now": None, "stones": []}
+    if not fits:
+        leg["file"], leg["bad"] = "", "not a plan file in the road's own folder"
+        return leg
+    if not file:
+        return leg
+    at = str(folder / file)
+    if at in named:  # counted at its first place only; the road says it was named again
+        return None
+    named.add(at)
+    stones = _plan_kept(Path(at), home, budget)
+    if stones is None:
+        leg["bad"], stones = "too much to read at once; it is read on a later look", []
+    build = plans.get(at)
+    done = set(build.get("done_ids") or ()) if build is not None else set()
+    going = (build.get("running") or build.get("at_review")) if build is not None else None
+    leg["stones"] = [{"id": m["id"], "title": m["title"], "done": m["id"] in done,
+                      "now": m["id"] == going} for m in stones]
+    if build is not None:
+        seen.add(at)
+        leg.update(build=build["id"], status=build["status"], milestones=build["milestones"],
+                   passed=build["passed"], about=False, now=build.get("now"),
+                   gate=build.get("gate"), waiting=build.get("waiting"),
+                   spent=round(build["spent"] + (build.get("going") or 0.0), 2),
+                   cost_unknown=build["cost_unknown"], updated=build["updated"])
+    elif stones:
+        leg.update(status="ready", milestones=len(stones), about=False)
+    leg["title"] = leg["title"] or Path(file).stem
+    return leg
+
+
+_roads: OrderedDict[str, tuple[tuple[int, ...], Any]] = OrderedDict()
+LATER = object()  # a road this look had no reading left for
+
+
+def _road_raw(folder: Path, home: int, budget: dict[str, int]) -> Any:
+    """The road file as read, or its error's words, kept while it is unchanged; None for none."""
+    try:
+        st = os.stat(ROAD, dir_fd=home, follow_symlinks=False)
+    except (OSError, ValueError):
+        return None
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _lock:
+        held = _roads.get(str(folder))
+        if held is not None and held[0] == key and time.time_ns() - st.st_mtime_ns > TICK_NS:
+            _roads.move_to_end(str(folder))
+            return held[1]
+    if budget["bytes"] <= 0:
+        return LATER
+    text = _plain(Path(ROAD), MAX_ROAD, home)
+    if text is None:
+        return None
+    budget["bytes"] -= max(st.st_size, len(text.encode()))
+    try:
+        raw: Any = tomllib.loads(text)
+    except (ValueError, RecursionError) as e:
+        raw = f"{ROAD} could not be read: {str(e)[:200]}"
+    with _lock:
+        _roads[str(folder)] = (key, raw)
+        while len(_roads) > 64:
+            _roads.popitem(last=False)
+    return raw
+
+
+def _road(folder: Path, plans: dict[str, dict[str, Any]],
+          budget: dict[str, int]) -> dict[str, Any] | None:
+    """The phases and plans of a series of builds, as a road file beside their plans lays out."""
+    try:  # the road and its plans are read from this one folder, held open
+        home = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        return _road_in(folder, home, plans, budget)
+    finally:
+        os.close(home)
+
+
+def _road_in(folder: Path, home: int, plans: dict[str, dict[str, Any]],
+             budget: dict[str, int]) -> dict[str, Any] | None:
+    raw = _road_raw(folder, home, budget)
+    if raw is None or raw is LATER:
+        return None
+    homes = [p["workspace"] for p in plans.values() if p["workspace"]]
+    road: dict[str, Any] = {"id": _road_id(folder), "folder": str(folder),
+                            "workspace": max(set(homes), key=homes.count) if homes else "",
+                            "title": folder.name, "goal": "", "phases": [], "others": [],
+                            "twice": []}
+    if isinstance(raw, str):
+        road["broken"] = raw
+        return road
+    road["title"] = _s(raw.get("title"), 120) or folder.name
+    road["goal"] = _s(raw.get("goal"), 400)
+    road["due"] = _due(raw.get("due"))
+    phases = _dicts(raw.get("phase"))
+    many = sum(isinstance(i, (str, dict)) for ph in phases
+               for i in (ph.get("plans") if isinstance(ph.get("plans"), list) else []))
+    steps = max((len(_dicts(ph.get("steps"))) for ph in phases), default=0)
+    # a road cut short would look finished where it was cut
+    if len(phases) > MAX_PHASES or steps > MAX_STEPS:
+        road["broken"] = (f"{ROAD} has more than the page shows: at most {MAX_PHASES} phases"
+                          f" and {MAX_STEPS} steps in one")
+        return road
+    if many > budget["legs"]:
+        road["broken"] = (f"{ROAD} names {many} plans; the page shows at most {ROAD_LEGS}"
+                          " across every road")
+        return road
+    budget["legs"] -= many
+    seen: set[str] = set()
+    named: set[str] = set()
+    for n, ph in enumerate(phases, 1):
+        items = ph.get("plans") if isinstance(ph.get("plans"), list) else []
+        legs = []
+        for item in items:
+            leg = _leg(folder, home, item, plans, seen, named, budget)
+            if leg is not None:
+                legs.append(leg)
+            elif isinstance(item, (str, dict)) and (name := _file_of(item)[0]) not in road["twice"]:
+                road["twice"].append(name)
+        steps = [{"title": _s(s.get("title"), 200) or "a step", "done": s.get("done") is True,
+                  "due": _due(s.get("due"))} for s in _dicts(ph.get("steps"))]
+        road["phases"].append({"title": _s(ph.get("title"), 120) or f"Phase {n}",
+                               "due": _due(ph.get("due")), "legs": legs, "steps": steps})
+    road["others"] = [{"id": p["id"], "name": p["name"]} for k, p in sorted(plans.items())
+                      if k not in seen]
+    road.update(_tally(road["phases"]))
+    return road
+
+
+def _tally(phases: list[dict[str, Any]]) -> dict[str, Any]:
+    """How far along a road is, and where on it the work stands."""
+    legs = [(i, leg) for i, ph in enumerate(phases) for leg in ph["legs"]]
+    busy = [(BUSY.index(leg["status"]), n) for n, (_, leg) in enumerate(legs)
+            if leg["status"] in BUSY]
+    here = min(busy)[1] if busy else None  # a build at work before one left stopped earlier
+    if here is None:
+        here = next((n for n, (_, leg) in enumerate(legs) if leg["status"] != "done"), None)
+    phase = legs[here][0] if here is not None else next(
+        (i for i, ph in enumerate(phases) if not all(s["done"] for s in ph["steps"])), None)
+    return {"plans": len(legs), "built": sum(leg["status"] == "done" for _, leg in legs),
+            "milestones": sum(leg["milestones"] for _, leg in legs),
+            "passed": sum(leg["passed"] for _, leg in legs),
+            "about": any(leg["about"] for _, leg in legs),
+            "unsized": sum(leg["status"] == "planned" and not leg["milestones"] for _, leg in legs),
+            "vague": any(leg.get("cost_unknown") for _, leg in legs),
+            "spent": round(sum(leg["spent"] for _, leg in legs), 2),
+            "steps": sum(len(ph["steps"]) for ph in phases),
+            "steps_done": sum(s["done"] for ph in phases for s in ph["steps"]),
+            "here": here, "phase": phase}
+
+
+def _place(state: dict[str, Any]) -> dict[str, Any] | None:
+    """Where one build's plan lies on its road, read from the road file alone."""
+    at = _where(state)
+    if at is None:
+        return None
+    text = _plain(at.parent / ROAD, MAX_ROAD)
+    try:
+        raw = tomllib.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
+        raw = None
+    if not isinstance(raw, dict):
+        return None
+    phases = _dicts(raw.get("phase"))
+    n = total = many = 0
+    named: set[str] = set()
+    for i, ph in enumerate(phases):
+        items = ph.get("plans") if isinstance(ph.get("plans"), list) else []
+        for item in items:
+            if not isinstance(item, (str, dict)):
+                continue
+            many += 1
+            name, fits = _file_of(item)
+            if fits and name:
+                if name in named:
+                    continue  # the road counts a plan named again at its first place only
+                named.add(name)
+            total += 1
+            if fits and name == at.name and not n:
+                n, where = total, (i, ph)
+    steps = max((len(_dicts(ph.get("steps"))) for ph in phases), default=0)
+    # a road too long for the page is not drawn
+    if not n or many > ROAD_LEGS or len(phases) > MAX_PHASES or steps > MAX_STEPS:
+        return None
+    i, ph = where
+    return {"id": _road_id(at.parent), "title": _s(raw.get("title"), 120) or at.parent.name,
+            "leg": n, "legs": total, "phase": i + 1, "phases": len(phases),
+            "phase_title": _s(ph.get("title"), 120) or f"Phase {i + 1}"}
 
 
 def _entry(folder: Path, rec: dict[str, Any], kind: str, n: int) -> dict[str, Any] | None:
@@ -907,7 +1229,7 @@ def project(base: Path, pid: str) -> dict[str, Any] | None:
     return None if got is None else _project(base, got)
 
 
-def _project(base: Path, got: tuple[Path, dict[str, Any]]) -> dict[str, Any]:
+def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -> dict[str, Any]:
     folder, state = got
     out = _summary(folder, state)
     live = out["status"] == "running"
@@ -1017,7 +1339,8 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]]) -> dict[str, Any]:
                              "where": ", ".join(failed)[:300],
                              "text": "Every milestone passed on its own, but the finished work "
                                      "failed the final gate.\n\n" + output})
-    out.update(stones=stones, needs=needs, agents=agents, final=final)
+    out.update(stones=stones, needs=needs, agents=agents, final=final,
+               road=_place(state) if place else None)
     return out
 
 

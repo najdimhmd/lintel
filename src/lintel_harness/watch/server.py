@@ -161,7 +161,7 @@ def make_handler(base: Path, dev: bool = False,
             parts = [p for p in path.split("/") if p]
             if parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
-                    self._json({"root": str(base), "projects": data.projects(base)})
+                    self._json({"root": str(base), **data.listing(base)})
                 elif len(parts) == 3:
                     self._json(data.project(base, parts[2]))
                 elif len(parts) == 6 and parts[3] == "runs":

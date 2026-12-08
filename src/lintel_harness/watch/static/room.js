@@ -132,7 +132,7 @@
   $("m-text").addEventListener("close", back);  // and when the browser does, on Escape
 
   // ---------------------------------------------------------------- every build
-  var HOME = {metric: "cost", sel: dict(), det: dict(), at: dict(), asked: dict(), cols: dict(), later: dict(), open: false, band: null, body: null, list: [], left: 0, due: null};
+  var HOME = {metric: "cost", phases: dict(), all: dict(), moved: dict(), roads: null, road: [], jumped: false, sel: dict(), det: dict(), at: dict(), asked: dict(), cols: dict(), later: dict(), open: false, band: null, body: null, list: [], left: 0, due: null};
   var METRIC = dict({cost: ["Cost", "Where the money went"], time: ["Time", "Where the time went"], runs: ["Runs", "How many runs each milestone took"]});
   var TEMP = /^\/(?:private\/)?(?:tmp|var\/folders)\//, IDLE = 600, RANK = ["running", "waiting", "yours", "failed", "stopped"];
   function isTemp(p) { return TEMP.test(p.workspace || ""); }
@@ -335,6 +335,289 @@
     return h("div.quiet", W.buddy("", "builder", "sleep"), h("span", h("b", "Nothing is building right now."), last ? " Last change: " + last.name + ", " + ago(last.updated) + "." : ""),
       last && last.passed ? h("a.btn.go", {href: "/p/" + last.id + "#replay", "data-f": "q:replay"}, icon("play"), "Replay it") : null, last ? h("a.btn", {href: "/p/" + last.id, "data-f": "q:open"}, icon("eye"), "Open it") : null);
   }
+  // ---------------------------------------------------------------- the road: every phase and plan of a series of builds, start to end
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function dateText(d) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ""); return m ? Number(m[3]) + " " + MON[Number(m[2]) - 1] + " " + m[1] : ""; }
+  function daysTo(d) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ""), now = new Date();
+    return m ? Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5) : null;
+  }
+  function whenText(d) {
+    var n = daysTo(d);
+    return n === null ? "" : n > 1 ? "in " + n + " days" : n === 1 ? "tomorrow" : n === 0 ? "today" : n === -1 ? "a day late" : -n + " days late";
+  }
+  function legsOf(r) { var out = []; r.phases.forEach(function (ph, pi) { ph.legs.forEach(function (l) { out.push({l: l, pi: pi}); }); }); return out; }
+  function legTone(l) { return l.status === "planned" ? "plan" : l.status === "ready" || l.status === "idle" ? "ready" : LAMP[l.status] || "dim"; }
+  // a plan and a phase are known by name, so a road with one added before them keeps the keyboard where it was
+  function legKey(l) { return l.file || "t:" + l.title; }
+  function uniq(names) { var seen = Object.create(null); return names.map(function (n) { seen[n] = (seen[n] || 0) + 1; return JSON.stringify([n, seen[n]]); }); }
+  function keys(r) {
+    if (!r.keys) r.keys = {phase: uniq(r.phases.map(function (ph) { return ph.title; })), leg: uniq(legsOf(r).map(function (x) { return legKey(x.l); }))};
+    return r.keys;
+  }
+  function legSize(l) {
+    return l.status === "planned" ? (l.milestones ? "about " + count(l.milestones, "milestone") : "size not known yet")
+      : l.status === "ready" || l.status === "idle" ? count(l.milestones, "milestone") + ", none built yet"
+      : l.passed + " of " + count(l.milestones, "milestone") + " · " + cash(l.spent, l.cost_unknown);
+  }
+  function roadState(r) {
+    var state = "";
+    legsOf(r).forEach(function (x) { if (RANK.indexOf(x.l.status) >= 0 && (!state || RANK.indexOf(x.l.status) < RANK.indexOf(state))) state = x.l.status; });
+    return state || (r.here === null && r.steps_done === r.steps ? "done" : "idle");
+  }
+  // where a phase stands: done, the one at work, one left with steps not done, or ahead
+  function phaseTone(r, ph, pi) {
+    var legs = ph.legs.every(function (l) { return l.status === "done"; }), steps = ph.steps.every(function (s) { return s.done; });
+    if (legs && steps) return "ok";
+    if (pi === r.phase) return "now";
+    if (r.phase === null || pi < r.phase) return "open";
+    return ph.due && daysTo(ph.due) < 0 ? "late" : "later";
+  }
+  // what the road says in three cards: the plan at work, the one after it, the next date due
+  function roadCards(r) {
+    var all = legsOf(r), here = r.here === null ? null : all[r.here], next = null, due = null;
+    all.forEach(function (x, i) { if (!next && i !== r.here && x.l.status !== "done") next = x; });
+    function soon(title, d, what) { if (d && (!due || d < due.due)) due = {title: title, due: d, what: what}; }
+    r.phases.forEach(function (ph, pi) {
+      ph.steps.forEach(function (s) { if (!s.done) soon(s.title, s.due, ""); });
+      if (phaseTone(r, ph, pi) !== "ok") soon(ph.title, ph.due, "the end of the phase");
+    });
+    if (r.here !== null || r.steps_done < r.steps) soon(r.title, r.due, "the end of the road");
+    var l = here && here.l, n = l && l.now;
+    var now = !l ? (r.steps_done < r.steps ? "Every plan is built; steps by hand are left." : "Every plan is built and every step is done.")
+      : l.status === "running" ? (n ? (n.role === "reviewer" ? "the reviewer" : "the builder") + " is on milestone " + n.index + " of " + l.milestones + ", " + doingText(n.doing, n.phase) : "getting the next milestone ready")
+      : l.status === "waiting" ? "asleep until " + W.clock(l.waiting && l.waiting.until) + ", " + (l.waiting && l.waiting.why || "waiting")
+      : l.status === "yours" ? "built and saved; it waits for your review" : l.status === "failed" ? (l.gate === "failed" ? "every milestone passed; the final check over the whole failed" : "stopped on a failed milestone") : l.status === "stopped" ? "stopped before the end"
+      : l.status === "ready" || l.status === "idle" ? "written, not started" : "not written yet";
+    function card(kind, ic, label, main, sub) { return h("div.r-card.r-" + kind, h("span.r-ic", icon(ic)), h("span.r-tx", h("small", label), main, h("span.r-sub", sub))); }
+    return h("div.r-cards", {"aria-live": "polite"},
+      card("now", "live", "Now", l && l.build ? h("a.r-leg", {href: "/p/" + l.build, "data-f": "rn:" + r.id}, l.title) : h("b", l ? l.title : r.title), now),
+      next ? card("next", "next", "Next", h("b", next.l.title), legSize(next.l)) : card("next", "next", "Next", h("b", "Nothing after it"), "the last plan on the road"),
+      due ? card("due" + (daysTo(due.due) < 0 ? ".t-late" : ""), "bell", "Due", h("b", due.title), dateText(due.due) + ", " + whenText(due.due) + (due.what ? " · " + due.what : ""))
+        : card("due", "bell", "Due", h("b", "Nothing dated"), "nothing left has a date"));
+  }
+  function openLeg(r, x, i) {
+    var l = x.l, ph = r.phases[x.pi], box = document.getElementById("m-text");
+    if (!box || !box.open) opened();  // one opened from a phase's dialog gives the keyboard back to the phase's sign
+    W.show(r.title + " · phase " + (x.pi + 1) + " of " + r.phases.length + " · plan " + (i + 1) + " of " + r.plans, l.title,
+      h("div.chips", W.statusPill(l.status), l.about ? W.pill("dim", "size guessed") : null),
+      h("dl.kv", h("dt", "phase"), h("dd", ph.title), h("dt", "milestones"), h("dd", legSize(l)),
+        l.file ? [h("dt", "plan file"), h("dd.mono", l.file)] : null, l.bad ? [h("dt", "plan file"), h("dd", l.bad)] : null,
+        l.updated ? [h("dt", "last change"), h("dd", ago(l.updated))] : null),
+      l.stones.length ? h("ol.stones", l.stones.map(function (s, si) {
+        var tone = s.done ? "ok" : s.now ? "live" : "";
+        return h("li" + (tone ? ".t-" + tone : ""), h("span.lamp" + (tone ? "." + tone : "")), h("span", s.title || s.id)); }))
+        : h("p", l.status === "planned" ? "Its plan is not written yet; its size is a guess." : "Its plan names no milestones."),
+      l.build ? h("div.acts", h("a.btn.go", {href: "/p/" + l.build}, icon("eye"), "Open it")) : null);
+  }
+  function phaseBits(ph) {
+    var done = 0, total = 0, built = 0, sd = 0, unsized = 0;
+    ph.legs.forEach(function (l) { done += l.passed; total += l.milestones; if (l.status === "done") built++; if (l.status === "planned" && !l.milestones) unsized++; });
+    ph.steps.forEach(function (s) { if (s.done) sd++; });
+    return {done: done, total: total, sd: sd, pct: unsized ? null : total ? Math.round(100 * done / total) : ph.steps.length ? Math.round(100 * sd / ph.steps.length) : 0,
+      words: [ph.legs.length ? built + " of " + count(ph.legs.length, "plan") + " built" : null, total ? done + " of " + (ph.legs.some(function (l) { return l.about; }) ? "about " : "") + total + " milestones" : null,
+        unsized ? count(unsized, "plan") + " not sized yet" : null,
+        ph.steps.length ? sd + " of " + count(ph.steps.length, "step") + " done" : null].filter(Boolean).join(" · ") || "nothing listed yet"};
+  }
+  // one phase's plans and steps as rows: a plan opens its own story
+  function phaseRows(r, pi, from) {
+    var all = legsOf(r), ph = r.phases[pi], k = from;
+    return ph.legs.map(function (l) {
+      var at = k++;
+      return h("li", h("button.r-legrow.t-" + legTone(l) + (at === r.here ? ".r-here" : ""), {type: "button", "data-f": "rl:" + r.id + ":" + keys(r).leg[at], on: {click: function () { openLeg(r, all[at], at); }}},
+        h("span.lamp" + (LAMP[l.status] ? "." + LAMP[l.status] : "")), h("span.r-nm", l.title), h("span.r-sz", legSize(l)), at === r.here ? h("span.r-pin", "you are here") : W.statusPill(l.status)));
+    }).concat(ph.steps.map(function (s) {
+      return h("li.r-steprow" + (s.done ? ".t-ok" : s.due && daysTo(s.due) < 0 ? ".t-late" : ""), icon(s.done ? "ok" : "ring"), h("span.r-nm", s.title),
+        s.due ? h("span.r-sz", dateText(s.due) + (s.done ? "" : ", " + whenText(s.due))) : h("span.r-sz", s.done ? "done" : "by hand"));
+    }));
+  }
+  function firstLeg(r, pi) { var n = 0; for (var i = 0; i < pi; i++) n += r.phases[i].legs.length; return n; }
+  function openPhase(r, pi) {
+    var ph = r.phases[pi], b = phaseBits(ph);
+    opened();
+    W.show(r.title + " · phase " + (pi + 1) + " of " + r.phases.length, ph.title,
+      h("div.chips", W.pill(phaseTone(r, ph, pi) === "ok" ? "ok" : phaseTone(r, ph, pi) === "now" ? "live" : "dim", phaseTone(r, ph, pi) === "ok" ? "done" : phaseTone(r, ph, pi) === "now" ? "the work is here" : "ahead"),
+        ph.due ? W.pill("dim", "due " + dateText(ph.due)) : null),
+      h("p", b.words), b.pct === null ? null : h("span.r-meter", {"aria-hidden": "true"}, h("i", {style: "width:" + Math.round(b.pct) + "%"})),
+      h("ol.r-rows", phaseRows(r, pi, firstLeg(r, pi))));
+  }
+
+  // the road drawn: a lane from the start to the finish gate, a stone on its middle line for each milestone, a sign for each phase, the worker where the work stands
+  var SH = 290;
+  function roadY(x) { return 182 + 15 * Math.sin(x / 120) + 6 * Math.sin(x / 43 + 1); }
+  function sv(tag, attrs, kids) {
+    var el = document.createElementNS(W.SVG, tag);
+    Object.keys(attrs || {}).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    (kids || []).forEach(function (c) { if (c) el.appendChild(c); });
+    return el;
+  }
+  function named(el, words) { var t = sv("title"); t.textContent = words; el.appendChild(t); return el; }
+  function lane(a, z, f) { var d = "", x; for (x = a; x < z; x += 8) d += (d ? "L" : "M") + x.toFixed(1) + " " + f(x).toFixed(1); return d + "L" + z.toFixed(1) + " " + f(z).toFixed(1); }
+  function pct(v, of) { return (100 * v / of).toFixed(3) + "%"; }
+  // where everything stands on the road, left to right: the phases by their size, each plan's milestones evenly in its stretch
+  var LAND = 1100;  // a short road is spread to this width, not drawn larger
+  function landOf(r) {
+    var x = 84, all = [], here = null, flags = [];
+    var sizes = r.phases.map(function (ph, pi) {
+      var units = ph.steps.length * 1.3;
+      ph.legs.forEach(function (l) { units += Math.max(1, l.milestones); });
+      return {units: units, w: Math.max(pi === r.phase ? 170 : 84, 9 * Math.max(units, 2))};  // room for the signs two apart, which share a side
+    });
+    var natural = sizes.reduce(function (s, z) { return s + z.w; }, 0), spread = Math.max(1, (LAND - 180) / Math.max(natural, 1));
+    var phases = r.phases.map(function (ph, pi) {
+      var units = sizes[pi].units;
+      var w = sizes[pi].w * spread, a = x, at = a + 10, per = (w - 20) / Math.max(units, 1);
+      ph.legs.forEach(function (l) {
+        var m = Math.max(1, l.milestones), k = all.length, stones = [], st = l.milestones && l.stones && l.stones.length === l.milestones ? l.stones : null, cur = -1, i;
+        if (st) { for (i = 0; i < m && cur < 0; i++) if (st[i].now) cur = i; for (i = 0; i < m && cur < 0; i++) if (!st[i].done) cur = i; } else cur = l.passed;
+        for (i = 0; i < m; i++) {
+          var sx = at + (i + 0.5) * per, done = st ? st[i].done : i < l.passed;
+          var tone = done ? "ok" : l.status === "planned" ? "plan" : l.status === "ready" || l.status === "idle" ? "ready"
+            : i === cur ? (l.status === "running" ? "live" : l.status === "failed" ? "bad" : l.status === "done" ? "ok" : "warn") : "todo";
+          stones.push({x: sx, tone: tone});
+          if (k === r.here && i === (cur < 0 ? m - 1 : Math.min(cur, m - 1))) here = sx;
+        }
+        all.push({l: l, pi: pi, a: at, z: at + m * per, stones: stones});
+        at += m * per;
+      });
+      ph.steps.forEach(function (s, si) {
+        var fx = at + (0.5 + si) * per * 1.3;
+        flags.push({x: fx, s: s});
+        if (here === null && r.here === null && r.phase === pi && !s.done && !flags.some(function (f) { return f.mine; })) { here = fx; flags[flags.length - 1].mine = true; }
+      });
+      x += w;
+      return {ph: ph, pi: pi, a: a, w: w, mid: a + w / 2};
+    });
+    var W = x + 96;
+    return {W: W, phases: phases, legs: all, flags: flags, here: here === null ? (r.phase === null ? W - 58 : phases[r.phase].mid) : here};
+  }
+  // a seeded walk, so the same road always has its trees and clouds in the same places
+  function seeded(n) { var s = n % 2147483647 || 1; return function () { s = s * 16807 % 2147483647; return (s - 1) / 2147483646; }; }
+  function scenery(r, L) {
+    var g = sv("g", {"class": "r-scenery"}), rnd = seeded(L.W * 7 + r.phases.length * 131), sky = "r-sky-" + r.id;
+    g.appendChild(sv("defs", {}, [sv("linearGradient", {id: sky, x1: "0", y1: "0", x2: "0", y2: "1"}, [sv("stop", {offset: "0", "class": "r-sky1"}), sv("stop", {offset: "1", "class": "r-sky2"})])]));
+    g.appendChild(sv("rect", {x: 0, y: 0, width: L.W, height: SH, fill: "url(#" + sky + ")"}));
+    for (var i = 0; i < Math.round(L.W / 40); i++) g.appendChild(sv("circle", {"class": "r-star moon", cx: (rnd() * L.W).toFixed(0), cy: (8 + rnd() * 80).toFixed(0), r: (0.6 + rnd() * 1.2).toFixed(1)}));
+    g.appendChild(sv("circle", {"class": "r-moon moon", cx: L.W - 150, cy: 42, r: 15}));
+    g.appendChild(sv("g", {"class": "r-sun sun"}, [sv("circle", {cx: L.W - 150, cy: 44, r: 17}), sv("path", {d: "M" + (L.W - 150) + " 14v-8M" + (L.W - 150) + " 74v8M" + (L.W - 180) + " 44h-8M" + (L.W - 120) + " 44h8"})]));
+    for (i = 0; i < Math.max(3, Math.round(L.W / 260)); i++) {
+      var cx = 60 + rnd() * (L.W - 120), cy = 26 + rnd() * 46, s = 0.7 + rnd() * 0.6;
+      g.appendChild(sv("g", {"class": "r-cloud c" + (i % 3), transform: "translate(" + cx.toFixed(0) + " " + cy.toFixed(0) + ") scale(" + s.toFixed(2) + ")"}, [
+        sv("ellipse", {cx: 0, cy: 6, rx: 30, ry: 10}), sv("ellipse", {cx: -12, cy: 0, rx: 14, ry: 11}), sv("ellipse", {cx: 9, cy: -3, rx: 17, ry: 14})]));
+    }
+    function hill(base, a1, p1, a2, p2) { return function (x) { return base + a1 * Math.sin(x / p1 + 2) + a2 * Math.sin(x / p2); }; }
+    var far = hill(124, 16, 170, 7, 61), near = hill(152, 12, 110, 5, 37);
+    g.appendChild(sv("path", {"class": "r-hill2", d: lane(0, L.W, far) + "L" + L.W + " " + SH + "L0 " + SH + "Z"}));
+    g.appendChild(sv("path", {"class": "r-hill1", d: lane(0, L.W, near) + "L" + L.W + " " + SH + "L0 " + SH + "Z"}));
+    for (var tx = 30 + rnd() * 60; tx < L.W - 40; tx += 70 + rnd() * 110) {
+      if (L.phases.some(function (p) { return Math.abs(p.mid - tx) < 70; }) || Math.abs(L.here - tx) < 50 || tx < 80 || tx > L.W - 100) continue;
+      var ty = near(tx) + 4, big = 0.8 + rnd() * 0.5;
+      g.appendChild(sv("g", {"class": "r-tree", transform: "translate(" + tx.toFixed(0) + " " + ty.toFixed(0) + ") scale(" + big.toFixed(2) + ")"}, [
+        sv("rect", {"class": "r-trunk", x: -2.5, y: -12, width: 5, height: 14, rx: 2}), sv("circle", {cx: 0, cy: -20, r: 11}), sv("circle", {cx: -7, cy: -14, r: 7}), sv("circle", {cx: 7, cy: -14, r: 7})]));
+    }
+    var house = sv("g", {"class": "r-house", transform: "translate(40 " + (roadY(40) - 8).toFixed(0) + ")"}, [
+      sv("rect", {x: -18, y: -28, width: 36, height: 28, rx: 3}), sv("path", {"class": "r-roof", d: "M-23 -26 0 -46 23 -26Z"}), sv("rect", {"class": "r-door", x: -5, y: -15, width: 10, height: 15, rx: 2}),
+      sv("rect", {"class": "r-win", x: 8, y: -22, width: 7, height: 7, rx: 1.5})]);
+    g.appendChild(house);
+    var gx = L.W - 58, gy = roadY(gx), gate = sv("g", {"class": "r-gate", transform: "translate(" + gx.toFixed(0) + " " + gy.toFixed(0) + ")"}, [
+      sv("rect", {"class": "r-post", x: -24, y: -62, width: 6, height: 74, rx: 3}), sv("rect", {"class": "r-post", x: 18, y: -62, width: 6, height: 74, rx: 3})]);
+    for (var ci = 0; ci < 8; ci++) gate.appendChild(sv("rect", {"class": ci % 2 ? "r-chk" : "r-chk2", x: -18 + ci * 4.5, y: -60, width: 4.5, height: 7}));
+    for (ci = 0; ci < 8; ci++) gate.appendChild(sv("rect", {"class": ci % 2 ? "r-chk2" : "r-chk", x: -18 + ci * 4.5, y: -53, width: 4.5, height: 7}));
+    gate.appendChild(sv("path", {"class": "r-pennant", d: "M24 -62 46 -55 24 -48Z"}));
+    g.appendChild(gate);
+    return g;
+  }
+  function roadScene(r) {
+    var L = landOf(r), svg = sv("svg", {"class": "r-svg", viewBox: "0 0 " + L.W + " " + SH, "aria-hidden": "true", focusable: "false"});
+    svg.style.minWidth = Math.round(L.W * 0.82) + "px";
+    svg.appendChild(scenery(r, L));
+    var d = lane(14, L.W - 30, roadY);
+    svg.appendChild(sv("path", {"class": "r-edge", d: d}));
+    svg.appendChild(sv("path", {"class": "r-way", d: d}));
+    L.phases.forEach(function (p, n) { if (n) svg.appendChild(sv("rect", {"class": "r-mark", x: (p.a - 2).toFixed(1), y: (roadY(p.a) - 20).toFixed(1), width: 4, height: 9, rx: 2})); });
+    L.legs.forEach(function (g) {
+      var done = 0;  // paved from its start up to the first milestone not built
+      while (done < g.stones.length && g.stones[done].tone === "ok") done++;
+      if (done) svg.appendChild(sv("path", {"class": "r-paved", d: lane(g.a + 2, g.a + (g.z - g.a) * done / g.stones.length - 2, roadY)}));
+    });
+    L.legs.forEach(function (g) {
+      var grp = named(sv("g", {"class": "r-plan"}), g.l.title + ": " + legSize(g.l));
+      g.stones.forEach(function (s) { grp.appendChild(sv("circle", {"class": "r-peb t-" + s.tone, cx: s.x.toFixed(1), cy: roadY(s.x).toFixed(1), r: s.tone === "live" ? 6 : 4.2})); });
+      svg.appendChild(grp);
+    });
+    L.flags.forEach(function (f) {
+      var late = !f.s.done && f.s.due && daysTo(f.s.due) < 0;
+      svg.appendChild(named(sv("rect", {"class": "r-dia" + (f.s.done ? " t-ok" : late ? " t-late" : ""), x: -5, y: -5, width: 10, height: 10, rx: 2,
+        transform: "translate(" + f.x.toFixed(1) + " " + roadY(f.x).toFixed(1) + ") rotate(45)"}), f.s.title + (f.s.done ? " · done" : f.s.due ? " · due " + dateText(f.s.due) : "")));
+    });
+    var cur = r.phase === null ? -1 : r.phase;
+    var signs = L.phases.map(function (p) {
+      var tone = phaseTone(r, p.ph, p.pi), down = cur < 0 ? p.pi % 2 === 0 : Math.abs(p.pi - cur) % 2 === 0, el = h("button.r-sign.t-" + tone + (down ? ".r-down" : ".r-up"), {type: "button", "data-f": "rs:" + r.id + ":" + keys(r).phase[p.pi],
+        title: (p.pi + 1) + ". " + p.ph.title + " · " + phaseBits(p.ph).words, "aria-label": "Phase " + (p.pi + 1) + ", " + p.ph.title + ": " + phaseBits(p.ph).words, on: {click: function () { openPhase(r, p.pi); }}},
+        h("span.r-plank", h("b", tone === "ok" ? icon("ok") : String(p.pi + 1)), h("em", p.ph.title)));
+      el.style.left = pct(p.mid, L.W); el.style.top = pct(roadY(p.mid), SH);
+      return el;
+    });
+    var l = r.here === null ? null : legsOf(r)[r.here].l, n = l && l.now, end = r.here === null && r.phase === null;
+    var mood = end ? "done" : !l ? "think" : l.status === "running" ? (n ? moodOf(n.doing, n.role) : "think") : l.status === "failed" ? "sad" : l.status === "yours" ? "look" : "sleep";
+    var words = end ? "We made it!" : !l ? "Steps by hand now" : l.status === "running" ? (n ? "Milestone " + n.index + " of " + l.milestones : "Getting ready")
+      : l.status === "waiting" ? "Asleep till " + W.clock(l.waiting && l.waiting.until) : l.status === "yours" ? "Your turn" : l.status === "failed" ? "Stuck here" : l.status === "stopped" ? "Paused here" : "Up next";
+    var walker = h("span.r-walker" + (l && l.status === "running" ? ".r-busy" : ""), {"aria-hidden": "true", "data-audit-skip": true}, h("span.r-bubble", words), W.buddy(n ? n.maker : "", n ? n.role : "builder", mood));
+    walker.style.left = pct(L.here, L.W); walker.style.top = pct(roadY(L.here), SH);
+    var ends = [h("span.r-endlab", {"aria-hidden": "true"}, "Start"), h("span.r-endlab", {"aria-hidden": "true"}, r.due ? "Live " + dateText(r.due) : "The end")];
+    ends[0].style.left = pct(40, L.W); ends[1].style.left = pct(L.W - 58, L.W);
+    var land = h("div.r-land", svg, h("div.r-over", ends, signs, walker));
+    land.here = L.here / L.W;
+    return land;
+  }
+  function roadPanel(r) {
+    if (r.broken) return h("section.road", {id: "road-" + r.id}, h("header", h("h2", r.title)), h("p.warnline", r.broken));
+    var at = r.phase === null ? r.phases.length : r.phase, share = r.milestones ? Math.round(100 * r.passed / r.milestones) : 0, i = 0;
+    var phases = h("ol.r-phases", r.phases.map(function (ph, pi) {
+      var tone = phaseTone(r, ph, pi), b = phaseBits(ph), key = r.id + ":" + keys(r).phase[pi], from = i;
+      i += ph.legs.length;
+      var open = key in HOME.phases ? HOME.phases[key] : tone === "now";
+      return h("li.r-phase.t-" + tone, h("details", {open: open ? "" : null, on: {toggle: function (e) { HOME.phases[key] = e.target.open; }}},
+        h("summary", {"data-f": "rp:" + key}, h("span.r-badge", tone === "ok" ? icon("ok") : String(pi + 1)), h("span.r-ttl", h("b", ph.title), h("small", b.words)),
+          ph.due ? h("span.r-due", dateText(ph.due)) : null, b.pct === null ? null : h("span.r-bar", {"aria-hidden": "true"}, h("i", {style: "width:" + Math.round(b.pct) + "%"}))),
+        h("ol.r-rows", phaseRows(r, pi, from))));
+    }));
+    var figs = [["flag", (at < r.phases.length ? at + 1 : r.phases.length) + " / " + r.phases.length, "phase · " + (r.phases[at] ? r.phases[at].title : "all done")],
+      r.unsized ? ["box", r.passed + " / ?", "milestones done · " + count(r.unsized, "plan") + " not sized yet"] : ["box", r.passed + " / " + (r.about ? "~" : "") + r.milestones, "milestones done · " + share + "%"], ["task", r.built + " / " + r.plans, "plans built"],
+      r.due ? ["bell", String(Math.max(0, daysTo(r.due))), "days to " + dateText(r.due)] : ["save", cash(r.spent, r.vague, "n/a"), "spent so far"]];
+    var land = roadScene(r), scroll = h("div.r-scroll", {"data-id": r.id}, land);
+    scroll.addEventListener("scroll", function () { if (!scroll.quiet) HOME.moved[r.id] = scroll.scrollLeft; });
+    scroll.land = land;
+    return h("section.road", {id: "road-" + r.id, "aria-label": "The whole road of " + r.title},
+      h("header", h("span.r-eyebrow", icon("flag"), "The whole road"), h("h2", r.title), W.statusPill(roadState(r)), h("span.r-spent", cash(r.spent, r.vague, "n/a") + " spent"), r.goal ? h("p.r-goal", r.goal) : null),
+      h("div.r-figs", figs.map(function (x, n) { return h("div.r-fig." + ["r-f0", "r-f1", "r-f2", "r-f3"][n], h("span.r-ic", icon(x[0])), h("b", x[1]), h("span", x[2]), n === 1 && !r.unsized ? h("span.r-meter", {"aria-hidden": "true"}, h("i", {style: "width:" + Math.round(share) + "%"})) : null); })),
+      scroll, h("p.r-hint", {"aria-hidden": "true"}, "Slide along the road to see every phase"),
+      roadCards(r),
+      h("details.r-all", {open: HOME.all[r.id] ? "" : null, on: {toggle: function (e) { HOME.all[r.id] = e.target.open; }}},
+        h("summary", {"data-f": "ra:" + r.id}, icon("list"), h("span", "Every phase and plan, in order"), h("small", count(r.phases.length, "phase") + " · " + count(r.plans, "plan") + " · " + count(r.steps, "step") + " by hand"), icon("down")),
+        phases),
+      r.twice && r.twice.length ? h("p.warnline", "Named more than once on the road, counted at the first place: " + r.twice.join(", ")) : null,
+      r.others.length ? h("p.warnline", "Built from this folder but not on the road: ", r.others.map(function (o, n) { return [n ? ", " : "", h("a", {href: "/p/" + o.id}, o.name)]; })) : null);
+  }
+  // the road in view starts where the work stands, unless the reader moved it
+  function aim() {
+    Array.prototype.forEach.call(HOME.roads.querySelectorAll(".r-scroll"), function (s) {
+      var id = s.getAttribute("data-id"), room = s.scrollWidth - s.clientWidth;
+      if (room <= 0) return;
+      s.quiet = true;
+      s.scrollLeft = id in HOME.moved ? Math.min(HOME.moved[id], room) : Math.max(0, Math.min(room, s.land.here * s.scrollWidth - s.clientWidth / 2));
+      s.quiet = false;
+    });
+  }
+  function drawRoads(roads) {
+    var sig = JSON.stringify([roads, Math.floor(Date.now() / 36e5)]);
+    once(HOME.roads, sig, function () { keep(HOME.roads, function () { fill(HOME.roads, roads.map(roadPanel)); }); aim(); });
+    if (!HOME.jumped && roads.length && /^#road-/.test(location.hash)) {
+      HOME.jumped = true;
+      var el = document.getElementById(location.hash.slice(1));
+      if (el) el.scrollIntoView({block: "start"});
+    }
+  }
   function drawHome(list) {
     list = list.slice().sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); });
     HOME.list = list;
@@ -343,8 +626,8 @@
     once($("here"), "home", function () { fill($("here"), h("h1", "Builds")); });
     fill($("facts"), fact("builds", list.length), fact("working", working), fact("spent", cash(spent, vague, "n/a")));
     if (!HOME.body) {
-      HOME.band = h("section.nowband", {"aria-label": "Working now"}); HOME.body = h("div.projects");
-      main.className = "home"; fill(main, h("div.wall", HOME.band, HOME.body));
+      HOME.band = h("section.nowband", {"aria-label": "Working now"}); HOME.body = h("div.projects"); HOME.roads = h("div.roads");
+      main.className = "home"; fill(main, h("div.wall", HOME.band, HOME.roads, HOME.body));
     }
     once(HOME.band, JSON.stringify(list.map(function (p) { return [p.id, p.status, p.passed, p.now && nowText(p.now), p.now && moodOf(p.now.doing, p.now.role), p.status === "running" ? Math.round(spentOf(p) * 10) : restText(p), vagueOf(p)]; })),
       function () { keep(HOME.band, function () { fill(HOME.band, nowBand(list)); }); });
@@ -403,7 +686,9 @@
       lost(!r);
       if (!r || !r.projects) { setTimeout(home, 8000); return; }
       var busy = r.projects.some(function (p) { return p.status === "running"; });
+      HOME.road = r.roads || [];
       safely(function () { drawHome(r.projects); });
+      safely(function () { drawRoads(HOME.road); });
       details(HOME.list, true);
       if (!HOME.left) root.dataset.ready = "home";
       setTimeout(home, busy ? 2000 : 8000);  // the next look never waits for a slow answer about one build
@@ -1192,7 +1477,8 @@
     E.who = h("button.who", {type: "button", "data-f": "who", "aria-label": "About this run", on: {click: function () { if (cursor(P).key) openCard("run"); }}});
     E.cards = h("div.cards", {id: "cards"});
     main.className = "room";
-    fill(main, h("section.map", h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
+    E.crumb = h("div.crumbs", {hidden: true});
+    fill(main, h("section.map", E.crumb, h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
       h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
     $("foryou").addEventListener("click", function () { if (P) everything(); });
     $("m-text").addEventListener("close", function () { if (!$("m-text").open) E.open = null; });
@@ -1207,6 +1493,15 @@
     window.addEventListener("resize", function () { if (P) { E.jump = true; drawFloor(P, cursor(P)); } });
   }
   function draw() { safely(paint); }
+  // where this plan lies on its road, when a road file beside it lays one out
+  function drawCrumb(p) {
+    var r = p.road;
+    once(E.crumb, JSON.stringify(r || null), function () {
+      E.crumb.hidden = !r;
+      if (!r) return;
+      fill(E.crumb, h("a.crumb", {href: "/#road-" + r.id, "data-f": "crumb"}, icon("flag"), h("b", r.title), h("span", "phase " + r.phase + " of " + r.phases + ": " + r.phase_title), h("span", "· plan " + r.leg + " of " + r.legs), h("span", "· see the whole road")));
+    });
+  }
   function paint() {
     if (!P || !E) return;
     if (rp && !rp.seq[rp.i]) { halt(); rp = null; }
@@ -1214,7 +1509,7 @@
     root.dataset.mode = cur.mode;
     E.lamp.className = "lamp" + (said[0] ? " " + said[0] : "");
     fill(E.say, said[1]);
-    drawBar(P, cur); drawTrack(P, cur); drawFloor(P, cur); drawFeed(P, cur); drawDeck(P, cur); drawCards(P, cur);
+    drawCrumb(P); drawBar(P, cur); drawTrack(P, cur); drawFloor(P, cur); drawFeed(P, cur); drawDeck(P, cur); drawCards(P, cur);
   }
   function build() {
     ask("/api/projects/" + PID).then(function (p) {

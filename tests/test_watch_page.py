@@ -192,6 +192,175 @@ def test_a_bar_says_its_milestone_when_pointed_at_and_opens_it_when_clicked(site
     assert "builder pass" in out["sheet"]["body"] and out["block"]["open"] is True
 
 
+@in_a_browser
+def test_the_whole_road_says_where_the_work_stands_and_what_comes_next(site, demo, monkeypatch,
+                                                                       tmp_path):
+    steps = """
+    await until(() => q(".road .r-fig"));
+    const words = e => [...e.querySelectorAll("*")].filter(x => !x.children.length).map(flat).filter(Boolean).join(" ");
+    out.title = flat(q(".road h2"));
+    out.figs = all(".road .r-fig").map(words);
+    out.signs = all(".road .r-sign").map(s => s.className + " " + words(s));
+    out.pebbles = all(".road .r-peb").map(c => c.getAttribute("class"));
+    out.diamonds = all(".road .r-dia").map(c => c.getAttribute("class"));
+    out.bubble = flat(q(".road .r-bubble"));
+    const vb = q(".road .r-svg").viewBox.baseVal.width;
+    out.walks = [parseFloat(q(".road .r-walker").style.left) / 100 * vb, +all(".road .r-peb")[2].getAttribute("cx")];
+    out.cards = words(q(".road .r-cards"));
+    out.folded = q(".road .r-all").open;
+    out.open = all(".road .r-phase details[open] summary b").map(flat);
+    out.rows = all(".road .r-all .r-legrow").map(words);
+    q(".road .r-sign.t-now").focus();
+    q(".road .r-sign.t-now").click();
+    out.phase = sheet();
+    all("#m-text-b .r-legrow")[0].focus();
+    all("#m-text-b .r-legrow")[0].click();
+    out.sheet = sheet();
+    out.links = all("#m-text-b a").map(a => a.getAttribute("href"));
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => { const l = r.roads[0].phases.flatMap(p => p.legs).find(l => l.build);
+      Object.assign(l, {status: "failed", gate: "failed", now: null}); return r; }} : null);
+    await until(() => /final check/.test(q(".road .r-card.r-now").textContent), 30000);
+    out.gate = q(".road .r-card.r-now .r-sub").textContent;
+    const spent = q(".road .r-spent").textContent;
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => { r.roads[0].spent += 1; return r; }} : null);
+    await until(() => q(".road .r-spent").textContent !== spent, 30000);
+    q("#m-text [data-close]").click();
+    await until(() => !q("#m-text").open && focus() !== "BODY", 3000);
+    out.back = focus();
+    all(".road .r-all .r-legrow")[1].click();
+    out.planned = sheet();
+    q("#m-text [data-close]").click();
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => {
+      Object.assign(r.roads[0].phases[1].legs[0], {status: "waiting", waiting: {until: 2000000000, why: "model backend unreachable"}});
+      r.roads[0].title = '<img id="planted" src="x">'; r.roads[0].phases[0].title = '<b id="planted2">';
+      return r; }} : null);
+    await until(() => /asleep/.test(words(q(".road .r-cards"))), 30000);
+    out.asleep = words(q(".road .r-card"));
+    out.hostile = [flat(q(".road h2")), !!d().getElementById("planted") || !!d().getElementById("planted2"),
+      all(".road .r-sign").map(s => s.getAttribute("data-f").split(":").slice(2).join(":"))[0]];
+"""
+    out = drive(monkeypatch, tmp_path / "drive", site, "/", steps, budget=150000)  # waits on the page's own polls
+    assert out["title"] == "Paper planes"
+    assert out["figs"][:3] == ["2 / 3 phase · Booking", "2 / ~8 milestones done · 25%", "0 / 2 plans built"]
+    assert re.fullmatch(r"40 days to \d+ \w{3} \d{4}", out["figs"][3]), out["figs"][3]
+    assert out["signs"] == ["r-sign t-ok r-up Ground work", "r-sign t-now r-down 2 Booking", "r-sign t-later r-up 3 Launch"]
+    assert out["pebbles"] == ["r-peb t-ok"] * 2 + ["r-peb t-warn"] + ["r-peb t-todo"] * 2 + ["r-peb t-plan"] * 3, \
+        "a stone on the road for each milestone, the ones not written yet drawn as guesses"
+    assert out["diamonds"] == ["r-dia t-ok", "r-dia t-ok", "r-dia", "r-dia"], "and a diamond for each step by hand"
+    assert out["bubble"] == "Paused here"
+    assert abs(out["walks"][0] - out["walks"][1]) < 0.5, "the worker stands at the milestone the work stopped at"
+    assert re.fullmatch(r"Now Seats, holds and bookings stopped before the end "
+                        r"Next Payments and refunds about 3 milestones "
+                        r"Due A friend books a flight \d+ \w{3} \d{4}, in 9 days", out["cards"]), out["cards"]
+    assert out["folded"] is False and out["open"] == ["Booking"], "the list is folded, and in it the phase at work is open"
+    assert re.fullmatch(r"Seats, holds and bookings 2 of 5 milestones · \$[\d.]+ you are here", out["rows"][0])
+    assert out["rows"][1] == "Payments and refunds about 3 milestones not written yet"
+    assert out["phase"]["open"] is True and out["phase"]["eye"] == "Paper planes · phase 2 of 3"
+    assert out["phase"]["title"] == "Booking" and "1 of 2 plans" not in out["phase"]["body"]
+    assert "0 of 2 plans built · 2 of about 8 milestones" in out["phase"]["body"]
+    assert out["sheet"]["open"] is True and out["sheet"]["eye"] == "Paper planes · phase 2 of 3 · plan 1 of 2"
+    assert out["sheet"]["title"] == "Seats, holds and bookings" and out["links"] == [f"/p/{PLANES}"]
+    assert out["gate"] == "every milestone passed; the final check over the whole failed"
+    assert "Search for a flight" in out["sheet"]["body"], "what the plan holds, milestone by milestone"
+    assert re.fullmatch(r'rs:paper-planes-demo0001-[0-9a-f]{8}:\["Booking",1\]', out["back"]), "the keyboard is back on the sign"
+    assert "Its plan is not written yet; its size is a guess." in out["planned"]["body"]
+    assert out["hostile"][:2] == ['<img id="planted" src="x">', False], "a road's words are words"
+    assert json.loads(out["hostile"][2]) == ['<b id="planted2">', 1]
+    assert re.fullmatch(r"Now Seats, holds and bookings asleep until \d\d:\d\d, model backend unreachable",
+                        out["asleep"]), "a build that waits says why, not always a usage limit"
+    page = dom(site + f"/p/{PLANES}")
+    crumb = part(page, '<a class="crumb"', "</a>")
+    assert re.search(r'href="/#road-paper-planes-demo0001-[0-9a-f]{8}"', crumb)
+    assert text_of(crumb).strip() == "Paper planes phase 2 of 3: Booking · plan 1 of 2 · see the whole road"
+    assert '<div class="crumbs" hidden=""' in dom(site + f"/p/{TIDE}"), "a build on no road says nothing of one"
+    working(demo, model(1, "bash"))
+    message(demo / PLANES / "03-booking" / "attempt-1", 1, 1, ("bash", {"command": "pytest -q"}))
+    shown = dom(site + "/")
+    busy = text_of(part(shown, '<section class="road"', "</section>"))
+    assert "Now Seats, holds and bookings the builder is on milestone 3 of 5, running the tests" in busy
+    assert "working" in busy.split("Paper planes")[1][:20]
+    assert re.search(r'<span class="r-walker r-busy"[^>]*><span class="r-bubble">Milestone 3 of 5</span>', shown)
+
+
+def test_the_road_signs_never_cover_one_another(monkeypatch, tmp_path, site):
+    steps = """
+    await until(() => q(".road .r-sign"));
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => {
+      const road = r.roads[0], leg = n => ({title: "Plan " + n, file: "", build: null, status: "planned", milestones: 3, passed: 0,
+        about: true, spent: 0, now: null, stones: []});
+      road.phases = Array.from({length: 12}, (_, n) => ({title: n === 4 ? "Data migration and deployment" : "Phase " + (n + 1) + " implementation",
+        due: "", steps: [], legs: [leg(n)]}));
+      Object.assign(road, {here: 4, phase: 4, plans: 12, milestones: 36, passed: 0});
+      return r; }} : null);
+    await until(() => all(".road .r-sign").length === 12, 30000);
+    const covered = () => {
+      const boxes = all(".road .r-plank").map(p => p.getBoundingClientRect()), out = [];
+      boxes.forEach((a, i) => boxes.forEach((b, j) => { if (i < j && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) out.push([i + 1, j + 1]); }));
+      return out;
+    };
+    out.wide = covered();
+    f.style.width = "390px";
+    await until(() => d().documentElement.clientWidth <= 390, 5000);
+    await new Promise(go => setTimeout(go, 300));
+    out.phone = [d().documentElement.clientWidth, covered()];
+"""
+    out = drive(monkeypatch, tmp_path / "drive", site, "/", steps, budget=90000)
+    assert out["wide"] == [] and out["phone"][1] == [] and out["phone"][0] <= 390, out
+
+
+def test_the_road_names_a_plan_left_behind_next_and_a_phase_due_soonest(monkeypatch, tmp_path, site):
+    steps = """
+    await until(() => q(".road .r-sign"));
+    const words = e => [...e.querySelectorAll("*")].filter(x => !x.children.length).map(flat).filter(Boolean).join(" ");
+    const sign = end => all(".road .r-sign").find(s => s.getAttribute("data-f").endsWith(end));
+    sign(':["Launch",1]').focus();
+    const t1 = new Date(Date.now() + 864e5), day = t1.getFullYear() + "-" + String(t1.getMonth() + 1).padStart(2, "0") + "-" + String(t1.getDate()).padStart(2, "0");
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => {
+      const road = r.roads[0], seats = road.phases[1].legs[0];
+      seats.stones.forEach((s, i) => { s.done = i === 1; s.now = false; });
+      road.phases.unshift({title: "Before", due: day, steps: [], legs: [{title: "Skipped", file: "s.toml", build: null, status: "idle",
+        milestones: 2, passed: 0, about: false, spent: 0, now: null, stones: [{id: "s1", title: "S one", done: false, now: false}]}]});
+      road.here += 1; road.phase += 1; road.plans += 1;
+      return r; }} : null);
+    await until(() => q('.road .r-sign[data-f$=":Before"]'), 30000);
+    out.cards = words(q(".road .r-cards"));
+    out.kept = focus();
+    out.pebbles = all(".road .r-peb").map(c => c.getAttribute("class").slice(6));
+    const vb = q(".road .r-svg").viewBox.baseVal.width;
+    out.walks = [parseFloat(q(".road .r-walker").style.left) / 100 * vb, +all(".road .r-peb")[2].getAttribute("cx")];
+    all(".road .r-all .r-legrow")[1].click();
+    out.stones = all("#m-text-b .stones li").map(li => li.className);
+    q("#m-text [data-close]").click();
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => {
+      const road = r.roads[0];  // on top of the change above: the plan left behind has no size, and a phase takes another's name
+      Object.assign(road.phases[0].legs[0], {status: "planned", milestones: 0, about: true, stones: []});
+      road.phases[3].title = "Booking"; road.unsized = 1; road.twice = ["a.toml"];
+      return r; }} : null);
+    await until(() => sign(':["Booking",2]'), 30000);
+    all(".road .r-sign")[3].focus();
+    out.figure = words(all(".road .r-fig")[1]);
+    out.unsizedPhase = [words(all(".road .r-phase summary")[0]), !!all(".road .r-phase")[0].querySelector(".r-bar")];
+    out.twice = all(".road .warnline").map(flat);
+    out.spentBefore = q(".road .r-spent").textContent;
+    tamper(u => /\\/api\\/projects$/.test(u) ? {edit: r => { r.roads[0].spent += 5; return r; }} : null);
+    await until(() => q(".road .r-spent").textContent !== out.spentBefore, 30000);
+    out.twin = focus();
+"""
+    out = drive(monkeypatch, tmp_path / "drive", site, "/", steps, budget=150000)  # four waits on the page's own polls
+    assert re.fullmatch(r"Now Seats, holds and bookings stopped before the end "
+                        r"Next Skipped 2 milestones, none built yet "
+                        r"Due Before \d+ \w{3} \d{4}, tomorrow · the end of the phase", out["cards"]), out["cards"]
+    assert out["kept"].endswith(':["Launch",1]'), "a phase added before it leaves the keyboard on the same sign"
+    assert out["stones"] == ["", "t-ok", "", "", ""], "a milestone is done by its name, not by how many are"
+    assert out["pebbles"][2:7] == ["t-warn", "t-ok", "t-todo", "t-todo", "t-todo"], "and so on the road"
+    assert abs(out["walks"][0] - out["walks"][1]) < 0.5, "where the worker stands at the first not done"
+    assert re.fullmatch(r"2 / \? milestones done · 1 plan not sized yet", out["figure"]), out["figure"]
+    assert "0 of 1 plan built · 1 plan not sized yet" in out["unsizedPhase"][0] and out["unsizedPhase"][1] is False, \
+        "a phase with a plan of no size has no full bar"
+    assert out["twice"] == ["Named more than once on the road, counted at the first place: a.toml"]
+    assert out["twin"].endswith(':["Booking",2]'), "of two phases of one name, the keyboard stays on the one it was on"
+
+
 # ---------------------------------------------------------------- one build
 
 @in_a_browser

@@ -758,7 +758,7 @@ def the_usual_kinds(demo: Path, run: Path) -> dict[str, set[str]]:
 
 
 # the places where the page is ready for "not known"
-MAYBE = (".final", ".end", ".end.cost", ".end.turns", ".end.error", ".start.window", ".start.soft",
+MAYBE = (".final", ".gate", ".end", ".end.cost", ".end.turns", ".end.error", ".start.window", ".start.soft",
          ".start.hard", ".start.max_steps", ".totals.window", ".totals.cost", ".turns[].cost",
          ".runs[].cost",
          ".runs[].turns", ".runs[].passed")
@@ -2101,7 +2101,8 @@ def test_a_run_nobody_could_price_has_no_cost_where_zero_would_be_a_lie(demo):
     assert agent["cost_unknown"] is True
     assert agent["totals"]["cost"] is None and agent["totals"]["cost_known"] == 0.25
     listed = next(p for p in data.projects(demo) if p["id"] == PLANES)
-    assert listed["going"] == 0.25
+    assert listed["going"] == 0.25 and listed["cost_unknown"] is True, "a run going and unpriced"
+    assert data.listing(demo)["roads"][0]["vague"] is True, "and the road's spend is not exact"
     log(run, {"t": 9, "type": "run_end", "stop_reason": "completed", "turns": 2, "cost_usd": None})
     totals = data.run(demo, PLANES, "03-booking", "attempt-1")["totals"]
     assert (totals["cost"], totals["cost_known"], totals["cost_unknown"]) == (None, 0.25, True)
@@ -2188,14 +2189,14 @@ def test_a_served_file_is_read_through_no_link_and_not_past_its_cap(tmp_path, mo
 def test_only_so_many_requests_are_answered_at_once(demo, monkeypatch):
     monkeypatch.setattr(server, "BUSY", 1)
     hold, held = threading.Event(), threading.Event()
-    real = data.projects
+    real = data.listing
 
     def slow(base):
         held.set()
         hold.wait(10)
         return real(base)
 
-    monkeypatch.setattr(data, "projects", slow)
+    monkeypatch.setattr(data, "listing", slow)
     with serving(demo) as url:
         first: list[int] = []
         t = threading.Thread(target=lambda: first.append(ask(url + "/api/projects")))

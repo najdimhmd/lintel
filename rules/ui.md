@@ -402,3 +402,21 @@ together, with the tool that checks the result. Build from it.
 - A check of every class name against the whole stylesheet is run by script before a name is used; a rename by
   pattern is checked the same way afterwards (`.back`, `.wall`, `.run` each collided once more).
 - Both themes are looked at before a scene is called done: a tint mixed for dark turns to mud on white.
+- Work long enough to span many builds is shown whole in one picture: how many phases and which one now, milestones
+  done out of the total (a guess for parts not planned yet, marked as one), where the work stands, what comes next and
+  the next date due. The owner's words before it existed: "I can't tell how many phases or milestones my project has,
+  or track it from A to Z". A strip of cells was sent back as "very sharp, not friendly"; draw it as a place (a road
+  with signposts, stones, the worker standing where the work is) and fold the full list under it, the part at work
+  open inside.
+- A drawing sized to its box grows with a short subject: three phases came out three times too large. Spread a short
+  subject across a minimum width instead of scaling it up, and let a long one scroll sideways inside its own box,
+  opened where the work stands.
+- A total with a part of unknown size is a question ("2 / ?", "1 plan not sized yet"), never an exact fraction or a
+  full bar.
+- The keyboard is kept by a part's name (its file, else its title, with a count added to a repeated one), never by its
+  place in a list: one added before it moves an index onto a different part.
+- A page that reads many files each time it is asked keeps what it read by fingerprint (device, inode, size, both
+  change times) and spends a fixed budget of bytes per look, always reading at least one more, so a later look
+  reaches what an earlier one could not and nothing is starved. A list cut short by a cap says so instead of
+  looking finished where it was cut.
+- A server already running keeps its old code: restart it before judging a picture of a change to the server side.

@@ -23,6 +23,9 @@ and a reviewer from outside reads the tests before and the code after.
 
 - A plan is about a dozen milestones at most. Chain plans in one repository for a bigger build: one run per
   repository at a time, strictly in order.
+- Lay the chain out in a `roadmap.toml` beside the plans from the first plan on: every phase, the plans written
+  and the ones not written yet with a guessed size, and the steps done by hand with their dates. Without it the
+  watch page shows each plan as a build of its own, and the owner cannot tell how far along the whole is.
 - Each spec ends with what later plans build, and the goal tells builders not to start on it.
 - A plan that builds less than the research behind it recommended says so in a "left out" list, one line each.
 - Give the plan a `notes_file` that builders keep for each other. Cap its length generously and say that a true
@@ -31,6 +34,13 @@ and a reviewer from outside reads the tests before and the code after.
   Check with `--dry-run` that no rules are cut.
 - Give builders a folder that holds only the data they may see. Data held back to judge them is unreadable while
   builds run.
+- Where the contract says what earlier code did, read the line that does it and say that: "the shortest text of
+  the number" was in fact that text written out as a plain decimal, and a build to the wrong sentence passes.
+- A promise that holds "however it is written" names the spellings it covers and is tested with one outside them:
+  a whole number written with a decimal point is the same value and may still be different data to old code.
+- A later spec that restates an earlier rule keeps the earlier rule's exceptions. Before handing it over, search the
+  earlier specs and protected tests for the same subject: a sentence saying every line takes something from its
+  original contradicted a kept test in which a line going the other way is valued afresh.
 
 ## Tests that judge
 
@@ -44,6 +54,9 @@ and a reviewer from outside reads the tests before and the code after.
   milestone's rule already turns green is named in its task, which says to run it first and build nothing for it.
 - Run every new test on today's code and read why it fails. One that fails for a reason other than "not built
   yet" is wrong; so is one that already passes, unless it is a control.
+- A test that passes today on purpose, to keep a coming fix from going wrong, is proven another way: plant the
+  wrong version it guards against, see the earlier tests still pass and this one fail, and keep the planted
+  version beside the plan. A reviewer's suggested test is often of this kind; run it before counting it as red.
 - A test can fail today for the right reason and still be one no build can pass. A test of the judge itself is
   run once against a stand-in for the thing to be built, so it is seen passing before the plan starts.
 - Check every worked figure with exact arithmetic. Builders cannot repair a protected test, so a wrong expected
