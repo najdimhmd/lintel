@@ -1,6 +1,6 @@
 [project]
 name = "lintel-harness"
-version = "0.1.1"
+version = "0.1.2"
 description = "Modular coding-agent harness: planning, action space and tiered context management (arXiv 2609.20804)"
 requires-python = ">=3.11"
 readme = "README.md"

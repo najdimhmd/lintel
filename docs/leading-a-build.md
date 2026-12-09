@@ -19,6 +19,29 @@ leaving it out cost a run.
 The builder never grades its own work: the lead writes the judge, the harness's reviewer reads every milestone,
 and a reviewer from outside reads the tests before and the code after.
 
+## Keeping the builder busy
+
+Most of a long build's time is not the builder's. Measured on a 32-milestone build: about 27 hours building and
+15 hours between plans, waiting for the lead; and within a milestone, most of the time waiting for tests.
+
+- Make the tests run in parallel early, each worker with its own throwaway database, and say the command in the
+  goal so the builder runs the suite that way too. On that build the suite went from about four minutes to one,
+  and every done-check, every builder run of the suite and every review's re-run got the same.
+- Write plans ahead, two at a time if you can, and queue them so the next starts when one passes (a short script
+  that runs each plan, makes the next plan's branch, commits its contract and tests, runs `--prove-red`, then
+  builds). An outside review of plan N's code goes into the plan after N+1 rather than holding N+1 back.
+- A plan drafted before others were built goes stale under them. Before it runs: put its files on the current
+  code, run the whole suite with them in, lint them with the current settings, and ask the outside reviewer only
+  whether anything built since contradicts them. That check found a test that required a behaviour a later plan
+  had removed, which no builder could have passed.
+- A builder's test about its own plan's history (no protected file changed since the base commit) must name both
+  ends of that plan. Compared with the working tree, it fails as soon as the next lead adds a contract.
+- Within a milestone on that build, about half the time was tests, most of the rest the model's own calls, and
+  the harness's own work about 2%. A milestone the reviewer sent back cost 25 to 45 minutes more (4 of 13), so
+  the builder now sees the reviewer's list before it finishes. Running the review beside the done-check was
+  tried on paper and dropped: reviewers wrote probe tests into the tree in 47 of 53 reviews, and the check
+  would have run them.
+
 ## The contract and the plan
 
 - A plan is about a dozen milestones at most. Chain plans in one repository for a bigger build: one run per

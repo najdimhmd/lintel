@@ -819,6 +819,115 @@ def fix(text):
             say("", call("write_file", path="a.txt", content=text, overwrite=True)), say("Fixed.")]
 
 
+def test_the_builder_sees_what_the_reviewer_looks_for_and_is_promised_only_a_review_that_comes(
+        tmp_path, repo):
+    import hashlib
+
+    from lintel_harness.project import BUILDER_CHECKS, REVIEW_CHECKS, REVIEW_PROMPT
+
+    assert hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest() == (
+        "c9d8c13e96018bab8eddb408057e8ca8d34e4bc3e62ce8f4ab732501b4468405"), \
+        "the reviewer's prompt is word for word as 0.1.1 had it; change this only on purpose"
+    body = 'notes_file = "docs/NOTES.md"\n' + SOLO
+    owner = [("rules.md#Code Style", "- Comments are terse: one line, always.")]
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"))
+    assert project(tmp_path, plan(tmp_path, body), repo, s, reviewer=True, rules=owner).run() == DONE
+    build, review, fixing = s.tasks
+    assert '{"blocking": [{"where": "path:line"' in review, "the reply's shape survives formatting"
+    for n, c in enumerate(BUILDER_CHECKS, 1):
+        assert f"{n}. {c}" in build and f"{n}. {c}" in review, "the same words at both ends"
+    assert f"7. {REVIEW_CHECKS[-1]}" in review and "ui-audit" not in build, \
+        "the screen check stays with the reviewer; a plan with no screens hears nothing of ours"
+    promise = "not committed until a reviewer who did not write it has read it"
+    assert promise in build
+    assert "breach of the owner's standing rules" in build and "`docs/NOTES.md` that is false" in build
+    assert f"1. {BUILDER_CHECKS[0]}" in fixing, "the fix pass still looks for them"
+    assert promise not in fixing and "breach of the owner's" not in fixing, \
+        "the one review round is used up, so no second review is promised"
+    runs = [("rounds", Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"),
+                               [say(verdict())]), SOLO, {"reviewer": True, "review_rounds": 2}),
+            ("none", Scripts(write("a.txt", "\n")), SOLO, {}),
+            ("plan off", Scripts(write("a.txt", "\n")), "review = false\n" + SOLO, {"reviewer": True}),
+            ("milestone off", Scripts(write("a.txt", "\n")), SOLO + "review = false\n",
+             {"reviewer": True})]
+    for name, scripts, text, kw in runs:
+        git(repo, "rm", "-q", "a.txt")
+        git(repo, "commit", "-qm", f"before {name}")
+        (tmp_path / name).mkdir()
+        assert project(tmp_path / name, plan(tmp_path / name, text), repo, scripts, **kw).run() == DONE
+        first = scripts.tasks[0]
+        assert f"6. {BUILDER_CHECKS[5]}" in first and "breach of the owner's" not in first
+        assert (promise in first) == (name == "rounds"), f"{name}: a review is promised only where one comes"
+        if name == "rounds":
+            assert promise in scripts.tasks[2], "a second round is left for the fix"
+
+
+def test_the_dry_run_promises_what_the_run_would_do(tmp_path, repo):
+    promise = "not committed until a reviewer who did not write it has read it"
+    limit = ProviderError("usage_limit", "claude -p error: You've hit your limit")
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], [limit])
+    assert project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True).run() == STOPPED
+    saved = tmp_path / "state" / "state.json"
+    older = json.loads(saved.read_text())
+    older["milestones"]["m"].pop("review_rounds")  # as a record from before rounds were counted
+    saved.write_text(json.dumps(older))
+    for rounds, promised in ((1, False), (2, True)):
+        p = project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(), reviewer=True,
+                    review_rounds=rounds)
+        assert p.dry_run() == DONE
+        shown = "\n".join(p.logs)
+        assert "an independent reviewer found the problems below" in shown and BUG["problem"] in shown
+        assert (promise in shown) == promised, f"--review-rounds {rounds}: as the run would decide"
+    git(repo, "reset", "-q", "--hard")  # the stopped run's work, put away for the next case
+    git(repo, "clean", "-fdq")
+    (tmp_path / "c").mkdir()
+    c = plan(tmp_path / "c", SOLO.replace("retries = 0", "retries = 0\ncheckpoint = true"))
+    assert project(tmp_path / "c", c, repo, Scripts(write("a.txt", "a\n"))).run() == AWAITING_REVIEW
+    q = project(tmp_path / "c", c, repo, Scripts(), reviewer=True)
+    assert q.dry_run() == DONE and any("m passed and waits at its checkpoint" in x for x in q.logs)
+    assert not any("prompt for the next milestone" in x for x in q.logs), "no builder runs for it"
+
+
+def test_a_promised_review_is_never_skipped_into_a_commit(tmp_path, repo):
+    promise = "not committed until a reviewer who did not write it has read it"
+    (tmp_path / "budget").mkdir()
+    s = Scripts(write("a.txt", "\n"))
+    p = project(tmp_path / "budget", plan(tmp_path / "budget", SOLO), repo, s, reviewer=True,
+                max_cost=0.0002)
+    assert p.run() == STOPPED and promise in s.tasks[0] and len(s.tasks) == 1
+    assert "budget is spent before" in p.state["milestones"]["m"]["stopped_because"]
+    assert subjects(repo) == ["start"], "the budget covered the builder, not the review"
+    git(repo, "reset", "-q", "--hard")
+    git(repo, "clean", "-fdq")
+    (tmp_path / "short").mkdir()
+    short = SOLO + "max_steps = 2\n"
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"))
+    p = project(tmp_path / "short", plan(tmp_path / "short", short), repo, s, reviewer=True,
+                review_rounds=2)
+    assert p.run() == FAILED and promise in s.tasks[2] and len(s.tasks) == 3
+    assert p.state["milestones"]["m"]["attempts"][-1]["stop_reason"] != "completed"
+    assert subjects(repo) == ["start"], "a fix that passes its check but did not finish is not committed"
+    for rounds in (1, 2):
+        git(repo, "reset", "-q", "--hard")
+        git(repo, "clean", "-fdq")
+        where = tmp_path / f"old-{rounds}"
+        where.mkdir()
+        limit = ProviderError("usage_limit", "claude -p error: You've hit your limit")
+        s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], [limit])
+        assert project(where, plan(where, SOLO), repo, s, reviewer=True).run() == STOPPED
+        saved = where / "state" / "state.json"
+        older = json.loads(saved.read_text())
+        older["milestones"]["m"].pop("review_rounds")  # as a record from before rounds were counted
+        saved.write_text(json.dumps(older))
+        again = Scripts(fix("hello\n"), [say(verdict())])
+        r = project(where, plan(where, SOLO), repo, again, reviewer=True, review_rounds=rounds)
+        assert r.run() == DONE and (promise in again.tasks[0]) == (rounds == 2)
+        reviews = r.state["milestones"]["m"]["reviews"]
+        assert len(reviews) == rounds, "a review runs after the fix exactly when one was promised"
+        git(repo, "rm", "-q", "a.txt")
+        git(repo, "commit", "-qm", f"after old-{rounds}")
+
+
 def test_a_second_review_round_checks_the_fix_itself(tmp_path, repo):
     fix1, fix2 = fix("helo\n"), fix("hello\n")
     both = [BUG, {**BUG, "problem": "a.txt has no newline at its end"}]

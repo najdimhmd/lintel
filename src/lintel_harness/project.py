@@ -145,6 +145,38 @@ WORKING_RULES = [
     "a process that does not use it.",
 ]
 
+# what the reviewer looks for, in order; the builder is shown the same list before it finishes
+REVIEW_CHECKS = [
+    "Something the task or the goal asks for that the code does not do, or does only in the exact "
+    "shape the check looks at.",
+    "Stubs, placeholders and \"not implemented\" paths left behind, including ones from earlier "
+    "milestones that this milestone's work should now have replaced.",
+    "Wrong results. Run the code with inputs the check never uses: other dates, empty data, bad "
+    "input, options in a different order, a larger or dirtier dataset.",
+    "Silent failure: a missing input turned into a default, a swallowed error, a failed or cut-off "
+    "call to another service reported as success, a network call with no timeout.",
+    "Logic written a second time instead of reused, where the two copies can disagree.",
+    "Security and privacy problems.",
+    "For a screen: whether it follows the design direction and rules below (type, colours, "
+    "spacing, phone layout) and, where the project has a UI kit, uses the kit's components "
+    "without restyling them. Run the project's layout audit (in `ui-kit/` or `ui-audit/`) if it "
+    "has one and report what it says. You cannot see the page; say which of those you could not "
+    "check.",
+]
+
+
+BUILDER_CHECKS = REVIEW_CHECKS[:-1]  # the screen check reaches builders as working rules
+
+
+def _review_rounds(rec: dict[str, Any]) -> int:
+    """Reviews that sent this milestone back; an interrupted or clean review is not one."""
+    return rec.get("review_rounds", 1 if rec.get("review_findings") else 0)
+
+
+def _numbered(items: list[str]) -> str:
+    return "\n".join(f"{n}. {c}" for n, c in enumerate(items, 1))
+
+
 REVIEW_PROMPT = """You are reviewing work another engineer has just finished, before it is \
 committed. You did not write it. Find real defects. Do not fix anything: every change you make to \
 the repository is thrown away when you finish.
@@ -160,20 +192,7 @@ What changed (see it all with `git diff --cached {base}`):
 {stat}
 
 Look for these, in this order:
-1. Something the task or the goal asks for that the code does not do, or does only in the exact \
-shape the check looks at.
-2. Stubs, placeholders and "not implemented" paths left behind, including ones from earlier \
-milestones that this milestone's work should now have replaced.
-3. Wrong results. Run the code with inputs the check never uses: other dates, empty data, bad \
-input, options in a different order, a larger or dirtier dataset.
-4. Silent failure: a missing input turned into a default, a swallowed error, a failed or cut-off \
-call to another service reported as success, a network call with no timeout.
-5. Logic written a second time instead of reused, where the two copies can disagree.
-6. Security and privacy problems.
-7. For a screen: whether it follows the design direction and rules below (type, colours, \
-spacing, phone layout) and, where the project has a UI kit, uses the kit's components without \
-restyling them. Run the project's layout audit (in `ui-kit/` or `ui-audit/`) if it has one and \
-report what it says. You cannot see the page; say which of those you could not check.
+""" + _numbered(REVIEW_CHECKS).replace("{", "{{").replace("}", "}}") + """
 
 Confirm a defect by running something where that is cheap. Report only what you ran or can point \
 to exactly. Leave out style, naming and anything you merely would have done differently.
@@ -827,7 +846,8 @@ def compose_review_prompt(plan: Plan, m: Milestone, index: int, base: str, stat:
 
 def compose_prompt(plan: Plan, m: Milestone, index: int, state: dict[str, Any],
                    failure: str | None, dirty: bool = True, cut_short: str | None = None,
-                   review: str | None = None, owner_rules: str = "") -> str:
+                   review: str | None = None, owner_rules: str = "",
+                   reviewed: bool = False) -> str:
     parts = ["You are building a project one milestone at a time. The repository's files and "
              "git history are the only memory between milestones."]
     if plan.goal:
@@ -885,6 +905,21 @@ def compose_prompt(plan: Plan, m: Milestone, index: int, state: dict[str, Any],
                      "write here and win over the working rules where the two differ. Parts about "
                      "tools or services you do not have (trackers, chat, pull requests, "
                      "pushing) do not apply to you.\n\n" + owner_rules)
+    look = ("This milestone's work is not committed until a reviewer who did not write it has "
+            "read it. It comes back to you for any of these that leaves the task unmet, a result "
+            "wrong, data at risk or something unsafe; lesser problems are left for a person. Look "
+            "for them in your own work before you finish:"
+            if reviewed else "Before you finish, look for these in your own work:")
+    sent = []
+    if reviewed and owner_rules:
+        sent.append("a breach of the owner's standing rules above")
+    if reviewed and plan.notes_file:
+        sent.append(f"a note in `{plan.notes_file}` that is false, or one removed while still true")
+    parts.append(f"{look}\n{_numbered(BUILDER_CHECKS)}" + (
+        f"\nIt also comes back for {' and for '.join(sent)}." if sent else "")
+        + "\nFix what you find within this milestone's task, confirming it by running something "
+        "where that is cheap. Protected paths stay as they are; a placeholder you leave and "
+        "anything that needs a person to decide go in your summary, as the working rules say.")
     if review:
         parts.append("The done-check passes, but an independent reviewer found the problems below "
                      "in this milestone's work, which is still in the working tree. Fix each "
@@ -1255,9 +1290,16 @@ class Project:
         self.log("  final gate on the finished work: " + ("; ".join(gate) or "none"))
         i = self._next()
         if i is not None:
+            m = self.plan.milestones[i]
+            rec = self.state["milestones"].get(m.id, {})
+            if rec.get("status") == "passed":  # built and committed; only your word is awaited
+                self.log(f"\nnext: {m.id} passed and waits at its checkpoint for your review")
+                return DONE
             self.log("\nprompt for the next milestone:\n")
-            self.log(compose_prompt(self.plan, self.plan.milestones[i], i, self.state, None,
-                                    owner_rules=self.owner_rules))
+            self.log(compose_prompt(self.plan, m, i, self.state, None,
+                                    review=rec.get("review_findings"),
+                                    owner_rules=self.owner_rules,
+                                    reviewed=self._reviewed(m, _review_rounds(rec))))
         return DONE
 
     @contextlib.contextmanager
@@ -1682,8 +1724,7 @@ class Project:
         protect = _glob_rx(self.plan.protect + m.protect)
         failure, cut_short = rec.get("last_failure"), rec.get("cut_short")
         findings = rec.get("review_findings")  # set while the builder is fixing what a review found
-        # reviews that sent this milestone back; an interrupted or clean review is not one
-        rounds = rec.get("review_rounds", 1 if findings else 0)
+        rounds = _review_rounds(rec)
         base_cfg = dataclasses.replace(self.cfg, max_steps=m.max_steps) if m.max_steps else self.cfg
         attempt, tries_left, infra_left = len(rec["attempts"]), m.retries + 1, INFRA_RETRIES
         while tries_left > 0:
@@ -1718,7 +1759,7 @@ class Project:
 
                 dirty = bool(git(self.ws, "status", "--porcelain").stdout.strip())
                 prompt = compose_prompt(self.plan, m, i, self.state, failure, dirty, cut_short,
-                                        findings, self.owner_rules)
+                                        findings, self.owner_rules, self._reviewed(m, rounds))
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
                                 echo=self.echo, end_status=False,
@@ -1802,8 +1843,7 @@ class Project:
             if passed and not unfixed:
                 rec["summary"] = res.final_text
                 rec.pop("cut_short", None)
-                wanted = self.reviewer and (self.plan.review if m.review is None else m.review)
-                if wanted and rounds < self.review_rounds:
+                if self._reviewed(m, rounds):
                     code, findings = self._review(i, m, rec, base, branch, base_cfg)
                     if code is not None:
                         return code
@@ -1853,6 +1893,11 @@ class Project:
             self.log("  the builder's last words: " + " ".join(rec["last_words"].split())[:600])
         return self._stop(m, rec, FAILED, f"failed after {m.retries + 1} attempts; see "
                           f"{self.out / f'{i + 1:02d}-{m.id}'}")
+
+    def _reviewed(self, m: Milestone, rounds: int = 0) -> bool:
+        """Whether work on this milestone that passes its check is reviewed before its commit."""
+        wanted = self.plan.review if m.review is None else m.review
+        return bool(self.reviewer and wanted and rounds < self.review_rounds)
 
     def _preview(self, m: Milestone, rec: dict[str, Any], run_dir: Path) -> str | None:
         """Run the preview command for the person at the checkpoint; returns a reason to stop."""

@@ -251,7 +251,8 @@ before the commit; the rest are kept for a person and printed at checkpoints and
 Whatever the reviewer changes in the tree is thrown away. Nothing is committed without a finished
 review: one that cannot be read is run once more, and a second failure, a backend error or a
 spent budget stops the run with the work kept. A fixing pass that ends early leaves its findings
-open. Every builder prompt carries a short
+open. The builder is shown the reviewer's general checks in the same words, and is told its work
+waits for a review only when it does. Every builder prompt carries a short
 list of working rules, to which a plan can add its own with `rules = [...]`, and each earlier
 milestone's closing summary.
 

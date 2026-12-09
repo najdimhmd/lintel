@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.2 (2026-12-09)
+
+- The builder is shown the reviewer's general checks in the same words (one list; the screen check stays with the
+  reviewer, whose prompt is unchanged), so it can find those defects before a review sends the milestone back.
+  It is told its work is not committed until a reviewer has read it only when that is so: not with
+  `--no-review`, `review = false`, or once `--review-rounds` are used up.
+- A dry run counts review rounds as a run does and carries pending findings into the prompt it shows; a milestone
+  waiting at its checkpoint is shown as waiting, not given a builder prompt.
+- `docs/leading-a-build.md` gives the measured split of a milestone's time, and why the review does not run beside
+  the done-check.
+
 ## 0.1.1 (2026-12-08)
 
 - Tool calls are approved by default (`--approval auto`); the deny-list still applies. `interactive` asks first.
