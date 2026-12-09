@@ -10,8 +10,10 @@ import sys
 import threading
 import uuid
 
-from ..proc import run_bounded
+from ..proc import run_bounded, termpg
 from .base import IGNORED_DIRS, Entry, Environment, ExecResult, Stat, agent_env, is_ignored
+
+TERM_GRACE = 10.0  # seconds a timed-out command has to clean up after SIGTERM
 
 # a small program of its own enters the opened folder and becomes the search: no code runs in a fork
 _STEP_IN = ("import os,sys\nfd=int(sys.argv[1]);os.fchdir(fd);os.close(fd)\n"
@@ -37,7 +39,7 @@ class LocalEnvironment(Environment):
     def _exec(self, command: str, cwd: str | None, timeout: int,
               env: dict[str, str] | None) -> ExecResult:
         r = run_bounded(["/bin/sh", "-c", command], cwd=cwd or self.root, env=env,
-                        timeout=timeout)
+                        timeout=timeout, term=termpg, term_grace=TERM_GRACE)
         return ExecResult(exit_code=-9 if r.timed_out else r.returncode, stdout=r.stdout,
                           stderr=r.stderr, timed_out=r.timed_out)
 

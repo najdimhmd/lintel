@@ -210,6 +210,38 @@ def test_f11_timeout_returns_promptly_despite_a_detached_child(ws: Path):
     os.kill(int(r.stdout.split()[0]), 9)
 
 
+def test_f11_a_timed_out_command_gets_to_clean_up_before_it_is_killed(ws: Path, monkeypatch):
+    from lintel_harness.environments import local
+
+    monkeypatch.setattr(local, "TERM_GRACE", 3.0)
+    env, mark = LocalEnvironment(str(ws)), ws / "cleaned"
+    t0 = time.monotonic()
+    r = env.exec(f"trap 'echo done > {mark}' EXIT; trap 'exit 143' TERM; sleep 30", timeout=1)
+    assert r.timed_out and mark.read_text() == "done\n", "its trap ran"
+    assert time.monotonic() - t0 < 3, "and it did not wait out the grace"
+    t0 = time.monotonic()
+    r = env.exec("trap '' TERM; sleep 30", timeout=1)
+    assert r.timed_out and 3.5 < time.monotonic() - t0 < 10, "one that ignores TERM is killed after the grace"
+
+
+def test_f11_a_child_of_the_shell_gets_to_clean_up_before_it_is_killed(ws: Path, monkeypatch):
+    from lintel_harness.environments import local
+
+    monkeypatch.setattr(local, "TERM_GRACE", 3.0)
+    (ws / "c.py").write_text("import signal, sys, time\n"
+                             "def done(*_):\n"
+                             "    time.sleep(1)\n"
+                             "    open(sys.argv[1], 'w').write('done')\n"
+                             "    sys.exit(0)\n"
+                             "signal.signal(signal.SIGTERM, done)\n"
+                             "time.sleep(30)\n")
+    mark = ws / "cleaned"
+    t0 = time.monotonic()
+    r = LocalEnvironment(str(ws)).exec(f"cd {ws} && {PY} c.py {mark}; echo after", timeout=1)
+    assert r.timed_out and mark.read_text() == "done", "the shell died at once; its child's trap ran"
+    assert time.monotonic() - t0 < 3.5, "and the grace ended when the last of them was gone"
+
+
 def test_f11_huge_output_is_bounded(ws: Path):
     r = LocalEnvironment(str(ws)).exec(f"{PY} -c 'print(\"x\" * 10_000_000)'", timeout=60)
     assert r.exit_code == 0 and len(r.stdout) < 80_000 and "bytes of output dropped" in r.stdout

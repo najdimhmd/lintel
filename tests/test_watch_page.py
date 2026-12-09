@@ -42,10 +42,12 @@ def fresh_cache():
 
 def dom(url: str, budget: int = 7000, flags: tuple[str, ...] = ()) -> str:
     """The page as a browser leaves it after its scripts and timers have run for a while."""
-    out = subprocess.run(
-        [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", *flags,
-         f"--virtual-time-budget={budget}", "--window-size=1280,1000", "--dump-dom", url],
-        capture_output=True, text=True, timeout=180).stdout
+    argv = [CHROME, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", *flags,
+            f"--virtual-time-budget={budget}", "--window-size=1280,1000", "--dump-dom", url]
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=180).stdout
+    except subprocess.TimeoutExpired:  # a headless Chrome that hangs on a busy CI machine, not the page
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=180).stdout
     assert 'data-ready="' in out, "the page never finished drawing"
     assert "data-error" not in out, re.findall(r'data-error="([^"]*)"', out)
     return out

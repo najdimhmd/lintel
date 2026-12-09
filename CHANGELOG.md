@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.3 (2026-12-09)
+
+- Fixed: a review cut off by a crash or a restart left its edits in the working tree (reviewers change code to see
+  whether the tests notice), and the next builder pass started from them. The builder's work is now recorded when
+  a review starts, and the record is let go only once that work is back in the tree. The harness puts it back
+  itself only on the review's own branch and history; otherwise the record stays and the next run looks first.
+  That run asks you to switch back if the branch changed, and to say whether commits made since are yours
+  (`--keep-commits`) before it decides anything. It then compares the tree, new files and files behind an index
+  mark included, with the builder's work plus those commits, file by file and byte for byte. It goes on only when
+  they are the same; otherwise it stops, names the files and gives the commands that put the builder's work back.
+  `--keep-tree` says the changes are yours. A review that ends in an error is put back at once; each review is
+  counted once. Each review holds the builder's work under its own ref in `refs/harness/reviews/` until then, so `git gc`
+  cannot take it, from any worktree. The
+  check sees files outside a sparse checkout, a submodule moved to another commit and a repository made inside the
+  tree, never starts git inside a submodule, and refuses a merge where one side has a file and the other a folder.
+  Names with odd bytes are kept exactly and written so a shell reads them back. A repository made inside a folder
+  the builder tracks is found too. Every git command the harness prints for you to run carries
+  `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, so nothing a reviewer planted runs when you follow it.
+  Your own `diff.submodule` and `color.ui` settings no longer change what the harness reads, and a committed link
+  to a folder is not taken for a repository the agent made.
+- `.git/hooks` is now part of the git settings a run watches: a build step that installs hooks (`pre-commit install`,
+  for example) stops the run until you look and start it again with `--trust-git-config`. `git gc` no longer trips
+  that check (it rewrote `.git/info/refs`, which git never reads).
+- Fixed: a protected file moved out of its protected folder, and edited on the way, was not seen (git reported only
+  the new name), so the move was committed. Both names are now compared, and the file is put back.
+- `docs/leading-a-build.md`: a `final` that only guards what already works passes before any work and is refused
+  by `--prove-red`; put the plan's own new tests in the same command.
+- The browser tests start a headless Chrome that hangs on a busy machine once more before failing.
+- A check that runs past its time limit is sent SIGTERM and given up to 10 seconds, until all it started has ended,
+  before it is killed, so a cleanup trap in it (closing files it opened up, stopping what it started) gets to run.
+  With `--env docker`, and when you stop a run with Ctrl-C, a check is still killed at once.
+
 ## 0.1.2 (2026-12-09)
 
 - The builder is shown the reviewer's general checks in the same words (one list; the screen check stays with the

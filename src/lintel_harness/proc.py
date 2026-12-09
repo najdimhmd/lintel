@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -74,11 +75,30 @@ def killpg(proc: subprocess.Popen) -> None:
         pass
 
 
+def termpg(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def run_bounded(argv: list[str], *, timeout: float, cwd: str | os.PathLike | None = None,
                 env: dict[str, str] | None = None, stdin: bytes | None = None,
                 kill: Callable[[subprocess.Popen], None] = killpg, reap: bool = False,
-                grace: float = 2.0, head: int | None = HEAD, tail: int = TAIL) -> Completed:
-    """Run argv in its own session; kill() on timeout, and also after exit when reap is set."""
+                grace: float = 2.0, head: int | None = HEAD, tail: int = TAIL,
+                term: Callable[[subprocess.Popen], None] | None = None,
+                term_grace: float = 0.0) -> Completed:
+    """Run argv in its own session; on timeout term() and term_grace to clean up, then kill()."""
     out = err = None
     timed_out = draining = False
     proc = subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,
@@ -99,6 +119,13 @@ def run_bounded(argv: list[str], *, timeout: float, cwd: str | os.PathLike | Non
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
+            if term is not None:  # a cleanup trap in the command gets to run before the kill
+                term(proc)
+                end = time.monotonic() + term_grace
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=term_grace)
+                while _group_alive(proc.pid) and time.monotonic() < end:  # its children's traps too
+                    time.sleep(0.05)
             kill(proc)
             try:
                 rc = proc.wait(timeout=grace + 5)

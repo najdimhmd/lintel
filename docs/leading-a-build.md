@@ -119,6 +119,11 @@ Most of a long build's time is not the builder's. Measured on a 32-milestone bui
   final gate runs every done-check again on the finished work; leave `recheck` on. Give the plan `final`
   commands as well: the golden tests, with answers known in advance, over data no builder was shown. Builders
   are told a gate exists and never what it runs. Prove with `--prove-red` that each `final` command fails today.
+  A `final` that only guards what already works (a replay that must keep matching) passes today and is
+  refused; put the plan's own new tests in the same command, so it fails now and the gate holds both.
+- A `final` that opens up data the builders must not see, and closes it after, closes it in a trap on EXIT and
+  TERM: a check that runs too long gets SIGTERM and 10 seconds before the kill. A kill cannot be trapped, so
+  whatever runs the plans closes that data again before and after each one too.
 - The gate judges a commit. Fix a failed gate by hand only with a commit: with uncommitted changes the run is
   refused (exit 4) instead of judging files no commit holds. A `final` command must not commit, switch branch or
   touch git config; one that does fails the gate. Ignored files that were there before are not put back between
@@ -160,6 +165,9 @@ the test or the contract, then run the changed tests on today's code again.
 - When a protected test was wrong, commit the corrected test alone (`git commit --only <path>`; the builder's
   work stays in the tree) and run the same command again with `--keep-commits`. The milestone continues from your
   commit. Without the flag the run refuses and lists the new commits, so one you did not make is seen.
+- After a crash or a restart during a review, the run may stop and name files the reviewer left behind. Put the
+  builder's work back with the command it gives; never pass `--keep-tree` for a change you did not make. On one
+  build the reviewer had replaced a lock call with `pass` when the machine restarted.
 - After the run: confirm the protected files are unchanged since your commit, run the whole suite yourself, run
   the judge on data the builders never saw, then give the whole result to the outside reviewer.
 - The agent has no eyes. For a milestone that changes a screen, put the layout audit in the done-check, give the

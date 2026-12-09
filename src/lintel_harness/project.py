@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 import stat
 import subprocess
@@ -21,7 +22,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,8 @@ from .trajectory import write_new as _write_new
 
 # no hook, no monitor, and no git started inside a repository an agent made in the workspace
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-            "-c", "diff.ignoreSubmodules=dirty"]
+            "-c", "diff.ignoreSubmodules=dirty", "-c", "diff.submodule=short",
+            "-c", "color.ui=false"]
 # said on the command too: a submodule's own `ignore` setting outranks the config, not the option
 NO_SUBMODULES = {"status", "diff", "show"}
 PLAN_KEYS = {"name", "goal", "specs", "protect", "milestone", "milestones", "rules", "review",
@@ -582,23 +584,26 @@ def rules_text(rules: list[tuple[str, str]], limit: int | None = None) -> str:
 
 
 _TRUSTED: dict[str, str] = {}  # workspace -> the git config fingerprint a run began with
+REVIEW_REFS = "refs/harness/reviews/"  # the builder's work while a review runs, one ref each
 QUIET = {"rev-parse", "symbolic-ref"}  # what the fingerprint itself asks: they run no program
-MOVED = ("git config changed under the run (config, config.worktree or info/), so no git "
-         "command is run with it: inspect those files before anything else")
+MOVED = ("git config changed under the run (config, config.worktree, info/ or hooks/), so no "
+         "git command is run with it: inspect those files before anything else")
 
 
-def git(ws: Path, *args: str, check: bool = True,
-        stdin: str | None = None) -> subprocess.CompletedProcess:
+def git(ws: Path, *args: str, check: bool = True, stdin: str | bytes | None = None,
+        env: dict[str, str] | None = None, binary: bool = False) -> subprocess.CompletedProcess:
     held = _TRUSTED.get(str(ws))
     # a filter, a signing program or a diff driver an agent wrote would run as this user
     if held is not None and args[0] not in QUIET and _git_fingerprint(ws) != held:
         raise ProjectError(MOVED)
     if args[0] in NO_SUBMODULES:
         args = (args[0], "--ignore-submodules=dirty", *args[1:])  # a moved commit still shows
-    r = subprocess.run(["git", *GIT_SAFE, *args], cwd=ws, capture_output=True, text=True,
-                       check=False, input=stdin)
+    r = subprocess.run(["git", *GIT_SAFE, *args], cwd=ws, capture_output=True, text=not binary,
+                       check=False, input=stdin, env={**os.environ, **env} if env else None)
     if check and r.returncode != 0:
-        raise ProjectError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
+        said = r.stderr or r.stdout
+        said = said.decode(errors="replace") if binary else said
+        raise ProjectError(f"git {args[0]} failed: {said.strip()}")
     return r
 
 
@@ -615,14 +620,30 @@ def _git_fingerprint(ws: Path) -> str:
     gd, common = _git_dirs(ws)
     files = [common / "config", gd / "config.worktree", *sorted((common / "info").glob("*")),
              *sorted((gd / "info").glob("*"))]
+    files = [p for p in files if p.name != "refs"]  # what git gc writes for dumb http, never read
     for p in dict.fromkeys(files):
         if p.is_file():
             h.update(str(p).encode() + b"\0" + p.read_bytes())
     # every setting in force and the file it came from: an included file is config too
+    hooks = common / "hooks"  # a hook runs as the owner on their next git command
+    for p in sorted(hooks.iterdir()) if hooks.is_dir() else []:
+        try:
+            st = p.lstat()
+            body = (os.fsencode(os.readlink(p)) if stat.S_ISLNK(st.st_mode)
+                    else p.read_bytes() if stat.S_ISREG(st.st_mode) else b"")
+        except OSError as e:  # gone or unreadable: a change all the same, never a crash
+            st, body = None, f"unreadable: {e.errno}".encode()
+        mode = b"%o" % st.st_mode if st else b"-"
+        h.update(b"\0hook\0" + os.fsencode(p.name) + b"\0" + mode + b"\0" + body)
     listed = subprocess.run(["git", "config", "--includes", "--list", "--show-origin", "-z"],
                             cwd=ws, capture_output=True, check=False)
     h.update(b"\0in force\0" + listed.stdout)
     return h.hexdigest()
+
+
+def _git_line(ws: Path) -> str:
+    """The start of a git command for the owner, as guarded as the run's own."""
+    return f"git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C {_quoted(str(ws))}"
 
 
 def _branch(ws: Path) -> str | None:
@@ -705,10 +726,41 @@ def _glob_rx(patterns: list[str]) -> list[re.Pattern[str]]:
 _OWN_SPARSE: dict[str, set[str]] = {}  # workspace -> files a sparse checkout left out at the start
 
 
-def unhide(ws: Path) -> list[str]:
+def _quoted(name: str) -> str:
+    """A path a shell reads back exactly, a space, a line break or an odd byte included."""
+    if name.isprintable() and _utf8(name):
+        return shlex.quote(name)
+    raw = os.fsencode(name)
+    return "$'" + "".join(chr(b) if 32 <= b < 127 and b not in (39, 92) else f"\\x{b:02x}"
+                          for b in raw) + "'"
+
+
+def _utf8(name: str) -> bool:
+    try:
+        name.encode()
+    except UnicodeEncodeError:  # a byte that is not UTF-8, kept by surrogateescape
+        return False
+    return True
+
+
+def _names(paths: list[str]) -> str:
+    """Files as a person can read them back, a space or a comma in a name included."""
+    return ", ".join(_quoted(p) for p in paths[:8]) + (
+        f" and {len(paths) - 8} more" if len(paths) > 8 else "")
+
+
+def _nested(paths: Iterable[str]) -> bool:
+    """Whether one path is a file and also a folder that holds another."""
+    names = set(paths)
+    return any(p[:i] in names for p in names for i, c in enumerate(p) if c == "/")
+
+
+def unhide(ws: Path, env: dict[str, str] | None = None) -> list[str]:
     """Take off the index marks that make git pass over a changed file; the files they were on."""
     sparse = git(ws, "config", "--bool", "core.sparseCheckout", check=False).stdout.strip()
-    entries = [e.partition(" ") for e in git(ws, "ls-files", "-v", "-z").stdout.split("\0")]
+    listed = git(ws, "ls-files", "-v", "-z", env=env, binary=True).stdout
+    entries = [(t.decode(), s_, os.fsdecode(path))
+               for t, s_, path in (e.partition(b" ") for e in listed.split(b"\0") if e)]
     if str(ws) not in _OWN_SPARSE:  # the first look of a run: what is absent now is the owner's
         _OWN_SPARSE[str(ws)] = {path for tag, _, path in entries if sparse == "true"
                                 and tag in ("S", "s") and not os.path.lexists(ws / path)}
@@ -721,17 +773,23 @@ def unhide(ws: Path) -> list[str]:
             marked["--no-assume-unchanged"].append(path)
     for flag, paths in marked.items():
         if paths:
-            git(ws, "update-index", flag, "-z", "--stdin", stdin="\0".join(paths) + "\0")
+            git(ws, "update-index", flag, "-z", "--stdin", env=env, binary=True,
+                stdin=b"\0".join(os.fsencode(x) for x in paths) + b"\0")
     return sorted({p for paths in marked.values() for p in paths})
 
 
 def nested_repos(ws: Path) -> list[str]:
     """Repositories inside the workspace: git started in one would run with its own config."""
-    found = [e.partition("\t")[2] for e in git(ws, "ls-files", "-s", "-z").stdout.split("\0")
-             if e.startswith("160000 ")]
-    others = git(ws, "ls-files", "-o", "--exclude-standard", "-z").stdout.split("\0")
-    found += [e.rstrip("/") for e in others if e.endswith("/")]
-    return sorted({p for p in found if os.path.lexists(ws / p / ".git")})
+    found: set[str] = set()
+    for e in git(ws, "ls-files", "-z", binary=True).stdout.split(b"\0"):
+        parts = os.fsdecode(e).split("/") if e else []  # git walks a tracked folder past its .git
+        found.update("/".join(parts[:k]) for k in range(1, len(parts) + 1))
+    others = git(ws, "ls-files", "-o", "--exclude-standard", "-z", binary=True).stdout.split(b"\0")
+    found.update(os.fsdecode(e.rstrip(b"/")) for e in others if e.endswith(b"/"))
+    links = {p for p in found if os.path.islink(ws / p)}  # a link to a checkout made nothing
+    real = [p for p in found if not any("/".join(p.split("/")[:k]) in links
+                                        for k in range(1, p.count("/") + 2))]
+    return sorted(p for p in real if os.path.lexists(ws / p / ".git"))
 
 
 def made_repos(ws: Path, base: str) -> list[str]:
@@ -753,8 +811,8 @@ def stage(ws: Path) -> None:
 def changed_paths(ws: Path, base: str) -> list[str]:
     unhide(ws)  # a mark an agent set must not keep a protected file out of the comparison
     stage(ws)
-    out = git(ws, "diff", "--cached", "--name-only", "-z", base).stdout
-    return [p for p in out.split("\0") if p]
+    out = git(ws, "diff", "--cached", "--name-only", "--no-renames", "-z", base, binary=True).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def restore_paths(ws: Path, base: str, paths: list[str]) -> None:
@@ -959,10 +1017,11 @@ class Project:
                  commit_template: str = COMMIT_TEMPLATE, kit: Path | None = None,
                  audit: Path | None = None,
                  review_rounds: int = 1, keep_commits: bool = False,
-                 trust_git_config: bool = False):
+                 trust_git_config: bool = False, keep_tree: bool = False):
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
         self._beat_lock = threading.Lock()  # one beat, or one change of who beats, at a time
         self.keep_commits, self.trust_git_config = keep_commits, trust_git_config
+        self.keep_tree = keep_tree  # after a review cut off by a crash: go on from the tree as is
         if review_rounds < 1:
             raise ProjectError("--review-rounds must be at least 1")
         if plan.notes_file:
@@ -1258,8 +1317,8 @@ class Project:
                     raise ProjectError(
                         f"milestone {x} never passed, and the branch has commits on top of where "
                         f"it started ({base[:7]}): --redo would build on them unchecked. If they "
-                        "are "
-                        f"yours, add --keep-commits; otherwise git reset --soft {base[:7]} first")
+                        "are yours, add --keep-commits; otherwise "
+                        f"`{_git_line(self.ws)} reset --soft {base[:7]}` first")
             self.state["milestones"].pop(x, None)
         self.state.pop("final", None)  # what the whole was found to be says nothing of the redo
         self._save()
@@ -1342,8 +1401,8 @@ class Project:
             raise ProjectError(
                 "git config is not what the last run began with: it changed under that run, or "
                 "after a run that did not end cleanly. Look at .git/config, config.worktree, "
-                "info/ and any file they include, and put them back. If the change is your own, "
-                "run again with --trust-git-config")
+                "info/, hooks/ and any file they include, and put them back. If the change is "
+                "your own, run again with --trust-git-config")
         self.state["git_held"] = now  # written down first: a crash or a failed gate keeps it
         _TRUSTED[str(self.ws)] = now
         # what a sparse checkout left out is taken once per set of patterns, not on each resume
@@ -1607,18 +1666,25 @@ class Project:
                 if old.get("verdict") == UNCHECKED:
                     old["verdict"] = "the harness stopped during this attempt's done-check"
                     self._save()
-            running = rec.pop("running", None)
+            running = rec.get("running")
             if not running:
                 continue
-            cost, exact = recorded_cost(Path(running["run_dir"]))
-            self.state["spent_usd"] = self.state["spent_usd"] + (cost or 0.0)
-            if cost is None or not exact:
-                self.state["cost_unknown"] = True
-            rec.setdefault("attempts", []).append({
-                "run_dir": running["run_dir"], "stop_reason": "crashed", "cost_usd": cost,
-                "passed": False, "verdict": "the harness stopped during this attempt"})
-            self.state["dirty_from"] = mid  # a removed milestone's edits then need a clean tree
-            self._save()
+            if running.get("attempt") == "review" and not running.get("undone"):
+                self._after_review(mid, rec, running)  # stops here if the tree needs a look
+            if not running.get("charged"):  # counted when it ended; only its tree was left to see
+                cost, exact = recorded_cost(Path(running["run_dir"]))  # read while the record stays
+                rec.pop("running")
+                self.state["spent_usd"] = self.state["spent_usd"] + (cost or 0.0)
+                if cost is None or not exact:
+                    self.state["cost_unknown"] = True
+                rec.setdefault("attempts", []).append({
+                    "run_dir": running["run_dir"], "stop_reason": "crashed", "cost_usd": cost,
+                    "passed": False, "verdict": "the harness stopped during this attempt"})
+                self.state["dirty_from"] = mid  # a removed milestone's edits then need a clean tree
+            rec.pop("running", None)
+            self._save()  # settled on disk before the ref that kept its tree goes
+            if running.get("ref"):
+                git(self.ws, "update-ref", "-d", running["ref"], check=False)
 
     def _run(self) -> int:
         self._recover()
@@ -1952,34 +2018,45 @@ class Project:
             cap = left if base_cfg.max_cost_usd is None else min(left, base_cfg.max_cost_usd)
             cfg = dataclasses.replace(base_cfg, max_cost_usd=cap)
         fingerprint = _git_fingerprint(self.ws)
-        rec["running"] = {"attempt": "review", "run_dir": str(run_dir)}
+        ref = REVIEW_REFS + secrets.token_hex(16)  # its own: another worktree's review keeps its
+        git(self.ws, "update-ref", ref, tree)  # kept from git gc until it is settled
+        rec["running"] = {"attempt": "review", "run_dir": str(run_dir), "tree": tree, "ref": ref,
+                          "moved": {x: out for x, (want, out, _) in self._submodules(tree).items()
+                                    if out != want}}  # the builder's own moves, by commit
         self._save()
         env = self.env_factory(self.ws)
         from .agent import Agent
 
+        failed = None
         try:
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
             res = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
                         echo=self.echo, end_status=False, approval_callback=self._approve).run(ask)
         except KeyboardInterrupt:
-            return self._stop(m, rec, STOPPED, "interrupted"), None
+            failed = "interrupted"
         except Exception as e:
-            return self._stop(m, rec, STOPPED, f"{type(e).__name__}: {e}"), None
+            failed = f"{type(e).__name__}: {e}"
         finally:
-            env.close()
-        rec.pop("running", None)
+            env.close()  # what the reviewer left running stops before its edits are undone
+        if failed is not None:
+            self._reviewer_undone(rec, tree, base, branch)
+            return self._stop(m, rec, STOPPED, failed), None
+        problem = self._guards(base, branch, fingerprint, "the reviewer")
+        back = self._undo_reviewer(tree, base, branch, rec["running"])
+        if not back:  # kept, counted: the next run looks at the tree before anything is built on it
+            rec["running"]["charged"] = True
+            problem = problem or "the builder's work could not be put back after the review"
         if res.cost_usd is None or not getattr(res, "cost_complete", True):
             self.state["cost_unknown"] = True
         self.state["spent_usd"] = self.state["spent_usd"] + (res.cost_usd or 0.0)
         entry = {"run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
                  "cost_usd": res.cost_usd, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
         rec.setdefault("reviews", []).append(entry)
-        self._save()
-        problem = self._guards(base, branch, fingerprint, "the reviewer")
-        if not self._config_moved():  # with a config the reviewer wrote, git would run its programs
-            git(self.ws, "read-tree", tree)  # whatever the reviewer touched goes back
-            git(self.ws, "checkout-index", "-a", "-f")
-            git(self.ws, "clean", "-fdq")
+        if back:
+            rec.pop("running", None)
+        self._save()  # counted and settled on disk before the ref that guards the tree goes
+        if back:
+            git(self.ws, "update-ref", "-d", ref, check=False)
         if problem:  # every way out below that is not a finished review says so in its record
             entry["unusable"] = "the reviewer broke a rule of the run"
             return self._stop(m, rec, STOPPED, problem), None
@@ -2021,9 +2098,194 @@ class Project:
         self._save()
         return None, (findings_text(blocking) if blocking else None)
 
+    def _undo_reviewer(self, tree: str, base: str, branch: str, running: dict[str, Any]) -> bool:
+        """Put the builder's work back, on its own branch and history only; whether it was."""
+        if self._config_moved() or _branch(self.ws) != branch:  # git would run its programs
+            return False
+        head = _head(self.ws)
+        if head != base and git(self.ws, "merge-base", "--is-ancestor", base, head,
+                                check=False).returncode:
+            return False
+        git(self.ws, "read-tree", tree)
+        git(self.ws, "checkout-index", "-a", "-f")
+        git(self.ws, "clean", "-fdq")
+        return not self._left_by_reviewer(tree, running)  # git clean leaves a repository be
+
+    def _left_by_reviewer(self, tree: str, running: dict[str, Any]) -> list[str]:
+        """Repositories made and submodules moved since the review began, seen from outside."""
+        known = self._files(tree)
+        made = [x for x in nested_repos(self.ws) if not known.get(x, "").startswith("160000 ")]
+        was = running.get("moved") or {}
+        moved = [x for x, (want, out, staged) in self._submodules(tree).items()
+                 if out != was.get(x, want) or staged != want]
+        return sorted(set(made) | set(moved))
+
+    def _reviewer_undone(self, rec: dict[str, Any], tree: str, base: str, branch: str) -> None:
+        """A review that ended in an error: its edits go, and its record stays for its cost."""
+        if self._undo_reviewer(tree, base, branch, rec["running"]):
+            rec["running"]["undone"] = True
+
+    def _tree_now(self) -> str:
+        """The working tree as a tree object, new files included, leaving the index as it is."""
+        index = Path(git(self.ws, "rev-parse", "--git-path", "index").stdout.strip())
+        index = index if index.is_absolute() else self.ws / index
+        with tempfile.TemporaryDirectory() as d:
+            env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+            if index.exists():
+                shutil.copyfile(index, env["GIT_INDEX_FILE"])
+            unhide(self.ws, env)  # a file behind an index mark is looked at like any other
+            sparse = git(self.ws, "config", "--bool", "core.sparseCheckout",
+                         check=False).stdout.strip() == "true"
+            skip = [f":(exclude,literal){x}" for x in nested_repos(self.ws)]  # git never runs there
+            git(self.ws, "add", "-A", *(["--sparse"] if sparse else []), "--", ".", *skip, env=env)
+            return git(self.ws, "write-tree", env=env).stdout.strip()
+
+    def _submodules(self, tree: str) -> dict[str, tuple[str, str, str]]:
+        """Each submodule of a tree: (its commit there, checked out, staged), read from outside."""
+        links = {x: e.split()[2] for x, e in self._files(tree).items() if e.startswith("160000 ")}
+        if not links:
+            return {}
+        staged = {os.fsdecode(e.partition(b"\t")[2]): e.split()[1].decode()
+                  for e in git(self.ws, "ls-files", "-s", "-z", binary=True).stdout.split(b"\0")
+                  if e.startswith(b"160000 ")}
+        found = {}
+        for x, want in links.items():  # git reads its HEAD itself: nothing starts in the submodule
+            said = git(self.ws, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                       "--submodule=short", "--full-index", tree, "--", f":(literal){x}",
+                       binary=True).stdout  # a longer format starts git inside the submodule
+            out = re.search(rb"^\+Subproject commit ([0-9a-f]+)", said, re.M)
+            found[x] = (want, out.group(1).decode() if out else want, staged.get(x, ""))
+        return found
+
+    def _files(self, rev: str) -> dict[str, str]:
+        out = git(self.ws, "ls-tree", "-r", "-z", "--full-tree", rev, binary=True).stdout
+        return {os.fsdecode(e.partition(b"\t")[2]): e.partition(b"\t")[0].decode()
+                for e in out.split(b"\0") if e}
+
+    def _with_commits(self, tree: str, base: str, head: str) -> str | None:
+        """The builder's tree with what commits since its base changed, file by file; None if
+        a file was changed by both."""
+        if head == base:
+            return tree
+        was, now, built = self._files(base), self._files(head), self._files(tree)
+        merged, gone, put = dict(built), [], []
+        for path in sorted(was.keys() | now.keys()):
+            if was.get(path) == now.get(path) or built.get(path) == now.get(path):
+                continue
+            if built.get(path) != was.get(path):
+                return None
+            if path in now:
+                mode, _, sha = now[path].split(" ")
+                put.append(f"{mode} {sha}\t".encode() + os.fsencode(path))
+                merged[path] = now[path]
+            else:
+                gone.append(os.fsencode(path))
+                merged.pop(path, None)
+        if _nested(merged):  # git would drop one of them without a word
+            return None
+        with tempfile.TemporaryDirectory() as d:
+            env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+            git(self.ws, "read-tree", tree, env=env)
+            if gone:
+                git(self.ws, "update-index", "--force-remove", "-z", "--stdin", env=env,
+                    stdin=b"\0".join(gone) + b"\0", binary=True)
+            if put:
+                git(self.ws, "update-index", "-z", "--index-info", env=env,
+                    stdin=b"\0".join(put) + b"\0", binary=True)
+            return git(self.ws, "write-tree", env=env).stdout.strip()
+
+    def _after_review(self, mid: str, rec: dict[str, Any], running: dict[str, Any]) -> None:
+        """A review the process died in may have left edits: go on only from the builder's work."""
+        tree, base, branch = running.get("tree"), rec.get("base"), self.state.get("branch")
+        at = f"milestone {mid}: a review was running when the harness stopped"
+        if branch and _branch(self.ws) != branch:
+            raise ProjectError(f"{at}, on {branch}; switch back to it first")
+        head = _head(self.ws)
+        if base and head != base:
+            if git(self.ws, "merge-base", "--is-ancestor", base, head, check=False).returncode:
+                raise ProjectError(f"{at}, and {base[:7]}, where it began, is no longer in the "
+                                   "branch's history; put the branch back first")
+            if not self.keep_commits:
+                new = git(self.ws, "log", "--format=%h %s", f"{base}..{head}").stdout.splitlines()
+                raise ProjectError(
+                    f"{at}, and the branch has {len(new)} commit(s) since: "
+                    + "; ".join(new[:8]) + (f"; and {len(new) - 8} more" if len(new) > 8 else "")
+                    + ". A reviewer can commit too. If you made them, run again with "
+                    "--keep-commits. If not, remove them with "
+                    f"`{_git_line(self.ws)} reset --soft {base[:7]}` and run again: "
+                    "what they changed is then looked at in the tree")
+        kept = bool(tree) and not git(self.ws, "cat-file", "-e", f"{tree}^{{tree}}",
+                                      check=False).returncode
+        expected = self._with_commits(tree, base, head) if kept and base else None
+        left = added = None
+        if expected:
+            now = self._tree_now()
+            diff = ["diff", "--name-only", "-z", "--no-relative", "--no-renames"]
+            left = [os.fsdecode(x) for x in git(self.ws, *diff, expected, now,
+                                                binary=True).stdout.split(b"\0") if x]
+            added = [os.fsdecode(x) for x in git(self.ws, *diff, "--diff-filter=A", expected,
+                                                 now, binary=True).stdout.split(b"\0") if x]
+            left = sorted(set(left) | set(self._left_by_reviewer(expected, running)))
+        if left and not self.keep_tree:
+            how = self._how_to_put_back(expected, left, added, running)
+            raise ProjectError(f"{at}, and the working tree is not the builder's work in: "
+                               f"{_names(left)}. Reviewers change code to see whether the tests "
+                               f"notice.{how}, then run again; if the changes are yours, run "
+                               "again with --keep-tree")
+        if left is None and not self.keep_tree:
+            why = ("no record of the builder's work was kept by the version that ran it" if not tree
+                   else "the builder's work recorded then is no longer in the repository"
+                   if not kept else "a file was changed both by the builder and by the commits "
+                   "made since, or is a file in one and a folder in the other")
+            raise ProjectError(
+                f"{at}, and its changes cannot be told from the builder's work ({why}). Look at "
+                "`git status` and `git diff`, put back what the reviewer changed, then run again "
+                "with --keep-tree")
+        if left:
+            self.log(f"  {mid}: kept as you asked, after the review that was cut off: "
+                     + _names(left))
+        if head != base:  # taken on as after any stop: _moved keeps them, with --keep-commits
+            rec["left_at"] = base
+
+    def _how_to_put_back(self, expected: str, left: list[str], added: list[str],
+                         running: dict[str, Any]) -> str:
+        """The commands that make the tree the builder's work again, the removals first."""
+        wanted = self._files(expected)
+        subs = [x for x in left if wanted.get(x, "").startswith("160000 ")]
+        back = [x for x in left if x in wanted and x not in subs]
+        gone: set[str] = set()
+        for x in set(nested_repos(self.ws)) & set(left) - set(subs):  # one the reviewer made
+            held = any(w.startswith(x + "/") for w in wanted)  # the builder's folder keeps the rest
+            gone.add(f"{x}/.git" if held else x)
+        for x in added:  # a folder where the builder had a file goes whole, before it comes back
+            parts = x.split("/")
+            gone.add(next(("/".join(parts[:k]) for k in range(1, len(parts))
+                           if "/".join(parts[:k]) in back), x))
+        steps = []
+        if gone:
+            steps.append("`rm -rf -- " + " ".join(_quoted(str(self.ws / x)) for x in sorted(gone))
+                         + "`")
+        if back:  # only these paths: the owner's sparse checkout stays as it is
+            steps.append(f"`{_git_line(self.ws)} --literal-pathspecs checkout "
+                         f"--ignore-skip-worktree-bits {expected} -- "
+                         + " ".join(_quoted(x) for x in back) + "`")
+        now = self._submodules(expected)
+        staged = [x for x in subs if x in now and now[x][2] != now[x][0]]
+        for x in staged:  # the index alone: nothing runs in the submodule
+            steps.append(f"`{_git_line(self.ws)} update-index --cacheinfo "
+                         + _quoted(f"160000,{now[x][0]},{x}") + "`")
+        said = f" Put the builder's work back with {' and '.join(steps)}" if steps else ""
+        had = {x: (running.get("moved") or {}).get(x, now[x][0]) for x in subs if x in now}
+        out = [x for x in had if now[x][1] != had[x]]  # the builder's own move is its work
+        if out:  # git run in a submodule uses its own config and attributes: no command for it
+            at = ", ".join(f"{_quoted(x)} (the builder's work has {had[x]})" for x in out)
+            said += (("; " if steps else " ") + f"a submodule is at another commit: {at}. Git run "
+                     "inside it reads its own config and attributes, which a reviewer can change: "
+                     "look at those first, then put it back to that commit yourself")
+        return said
+
     def _charge(self, rec: dict[str, Any], res: Any, run_dir: Path) -> None:
         """Record the attempt and its cost the moment the agent returns, before any guard."""
-        rec.pop("running", None)
         if res.cost_usd is None or not getattr(res, "cost_complete", True):
             self.state["cost_unknown"] = True
         self.state["spent_usd"] = self.state["spent_usd"] + (res.cost_usd or 0.0)
@@ -2031,12 +2293,13 @@ class Project:
             "run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
             "cost_usd": res.cost_usd, "passed": False, "verdict": UNCHECKED,
             "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        rec.pop("running", None)  # with its charge, never before it
         self._save()
 
     def _guards(self, base: str, branch: str, fingerprint: str, who: str) -> str | None:
         if _git_fingerprint(self.ws) != fingerprint:
-            return (f"{who} changed git config (config, config.worktree or info/); nothing was "
-                    "committed. Inspect them first.")
+            return (f"{who} changed git config (config, config.worktree, info/ or hooks/); "
+                    "nothing was committed. Inspect them first.")
         return self._history(base, branch)
 
     def _history(self, base: str, branch: str) -> str | None:
@@ -2080,12 +2343,14 @@ class Project:
                 f"{listed}. "
                 "If you made them (a corrected test, say), run again with --keep-commits and the "
                 "milestone continues from them. If you did not, a process the agent left running "
-                f"did: remove them (git reset --soft {left[:7]}) and look at what they changed")
+                f"did: remove them (`{_git_line(self.ws)} reset --soft {left[:7]}`) and look at "
+                "what they changed")
         if left != base:
             raise ProjectError(
                 f"milestone {m.id} stopped with the agent's own commits still on the branch "
                 f"({base[:7]}..{left[:7]}), so yours on top cannot be kept apart from them: "
-                f"git reset --soft {base[:7]}, commit your own change alone, and run again")
+                f"`{_git_line(self.ws)} reset --soft {base[:7]}`, commit your own change alone, "
+                "and run again")
         self.log(f"  kept {len(new)} commit(s) made since this milestone stopped ({listed}); "
                  f"continuing from {head[:7]}")
         return head

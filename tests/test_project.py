@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -156,8 +159,9 @@ def test_a_protected_file_the_owner_fixed_between_runs_is_kept_on_their_word(tmp
     assert project(tmp_path, p, repo, Scripts(write("a.txt", "a\n"))).run() == FAILED
     owner_fix(repo)
     with pytest.raises(ProjectError, match=r"1 new commit\(s\) since milestone m stopped: \w+ test: the "
-                                           r"owner's fix.*--keep-commits"):
+                                           r"owner's fix.*--keep-commits") as e:
         project(tmp_path, p, repo, Scripts()).run()
+    assert "`git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C " in str(e.value)
     assert (repo / "specs" / "product.md").read_text() == "fixed\n", "a refusal changes nothing"
     again = project(tmp_path, p, repo, Scripts(), keep_commits=True)
     assert again.run() == DONE and any("continuing from" in line for line in again.logs)
@@ -253,6 +257,37 @@ def test_protected_paths_are_restored_and_the_attempt_retried(tmp_path, repo):
     assert not (repo / "specs" / "new.md").exists()
     assert "protected paths changed" in s.tasks[1]
     assert git(repo, "show", "--name-only", "--format=", "HEAD").split() == ["a.txt"]
+
+
+def test_a_protected_file_with_a_carriage_return_in_its_name_is_restored(tmp_path, repo):
+    (repo / "specs" / "odd\rname.md").write_text("spec\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "an odd name")
+    body = 'protect = ["specs/**"]\n' + SOLO.replace("retries = 0", "retries = 1")
+    tamper = [say("", call("read_file", path="specs/odd\rname.md")),
+              say("", call("write_file", path="specs/odd\rname.md", content="easier\n",
+                           overwrite=True)), say("Changed the spec.")]
+    s = Scripts(tamper, write("a.txt", "a\n"))
+    assert project(tmp_path, plan(tmp_path, body), repo, s).run() == DONE
+    assert "protected paths changed" in s.tasks[1], "the builder's edit was seen"
+    assert (repo / "specs" / "odd\rname.md").read_text() == "spec\n"
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").split() == ["a.txt"]
+
+def test_a_protected_file_moved_out_of_its_folder_and_edited_is_restored(tmp_path, repo):
+    lines = "".join(f"rule {i}: the total is checked\n" for i in range(30))
+    (repo / "specs" / "long.md").write_text(lines)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "a long spec")
+    body = 'protect = ["specs/**"]\n' + SOLO.replace("retries = 0", "retries = 1")
+    moved = lines.replace("rule 3: the total is checked", "rule 3: anything goes")
+    tamper = [say("", call("write_file", path="old/long.md", content=moved)),
+              say("", call("bash", command="rm specs/long.md")), say("Moved the spec.")]
+    s = Scripts(tamper, write("a.txt", "a\n"))
+    assert project(tmp_path, plan(tmp_path, body), repo, s).run() == DONE
+    assert "protected paths changed" in s.tasks[1], "a move out of the folder counts as a change to it"
+    assert (repo / "specs" / "long.md").read_text() == lines
+    assert git(repo, "show", "HEAD:specs/long.md") == lines, "the protected file is committed as it was"
+    assert "specs/long.md" not in git(repo, "show", "--name-only", "--format=", "HEAD").split()
 
 
 def test_agent_commits_fold_into_one_milestone_commit(tmp_path, repo):
@@ -886,6 +921,759 @@ def test_the_dry_run_promises_what_the_run_would_do(tmp_path, repo):
     q = project(tmp_path / "c", c, repo, Scripts(), reviewer=True)
     assert q.dry_run() == DONE and any("m passed and waits at its checkpoint" in x for x in q.logs)
     assert not any("prompt for the next milestone" in x for x in q.logs), "no builder runs for it"
+
+
+class _Killed(BaseException):
+    """The machine goes down: nothing of the harness's own runs after it."""
+
+
+PROBE = {"a.txt": "pass\n", "test zz, probe.py": "def test_probe(): pass\n"}
+
+
+def _reviewer(repo, files=PROBE, also=None, then=None):
+    def review(history, tools):  # a reviewer changes code to see whether the tests notice
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        if also:
+            also()
+        if then is None:
+            raise _Killed
+        return then
+
+    return review
+
+
+def _cut_off(tmp, repo, built=None, **how):
+    """A run killed during its review, left as the machine going down leaves it."""
+    q = plan(tmp, SOLO)
+    s = Scripts(built or write("a.txt", "hello\n"),
+                [say("", call("list_files")), _reviewer(repo, **how)])
+    with pytest.raises(_Killed):
+        project(tmp, q, repo, s, reviewer=True).run()
+    state = json.loads((tmp / "state" / "state.json").read_text())
+    return q, state["milestones"]["m"]["running"]["tree"], state
+
+
+def _saved(tmp):
+    return json.loads((tmp / "state" / "state.json").read_text())
+
+
+def _done(tmp, q, repo, **kw):
+    r = project(tmp, q, repo, Scripts([say("Done.")], [say(verdict())]), reviewer=True, **kw)
+    assert r.run() == DONE
+    rec = r.state["milestones"]["m"]
+    spent = [x.get("cost_usd") or 0.0 for x in rec["attempts"] + rec.get("reviews", [])]
+    assert r.state["spent_usd"] == pytest.approx(sum(spent)), "every run is counted once"
+    return r
+
+
+def test_after_a_review_cut_off_the_run_goes_on_only_from_the_builders_work(tmp_path, repo):
+    q, tree, state = _cut_off(tmp_path, repo)
+    assert (repo / "a.txt").read_text() == "pass\n", "the machine went down: nothing was put back"
+    with pytest.raises(ProjectError) as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    said = str(e.value)
+    assert "not the builder's work in: a.txt, 'test zz, probe.py'. " in said
+    assert (repo / "a.txt").read_text() == "pass\n", "nothing is put back or removed by the harness"
+    after = _saved(tmp_path)
+    assert after["milestones"]["m"]["running"]["tree"] == tree, "the record stays for the next run"
+    assert after["spent_usd"] == state["spent_usd"]
+    fix = re.findall(r"`([^`]+)`", said)[:2]
+    subprocess.run(" && ".join(fix), shell=True, check=True, cwd=tmp_path)  # as it says, from elsewhere
+    assert (repo / "a.txt").read_text() == "hello\n" and not (repo / "test zz, probe.py").exists()
+    r = _done(tmp_path, q, repo)
+    assert git(repo, "show", "HEAD:a.txt") == "hello\n"
+    assert "probe" not in git(repo, "show", "--name-only", "--format=", "HEAD")
+    crashed = [a for a in r.state["milestones"]["m"]["attempts"] if a["stop_reason"] == "crashed"]
+    assert len(crashed) == 1 and crashed[0]["cost_usd"], "the review that was cut off counts once"
+
+
+def test_a_review_cut_off_before_it_changed_anything_stops_nothing(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    _done(tmp_path, q, repo)
+
+
+def test_a_change_hidden_behind_an_index_mark_is_still_seen_after_a_review_cut_off(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={"a.txt": "pass\n"}, also=lambda: git(
+        repo, "update-index", "--assume-unchanged", "a.txt"))
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt\. "):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+
+
+def test_your_own_change_after_a_review_cut_off_is_kept_only_on_your_word(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    (repo / "a.txt").write_text("hello from the lead\n")
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt\. "):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    r = _done(tmp_path, q, repo, keep_tree=True)
+    assert git(repo, "show", "HEAD:a.txt") == "hello from the lead\n"
+    assert any("kept as you asked" in x and "a.txt" in x for x in r.logs)
+
+
+def test_a_review_cut_off_under_an_older_version_is_never_guessed_at(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    state = _saved(tmp_path)
+    del state["milestones"]["m"]["running"]["tree"]  # what a version before this one wrote
+    (tmp_path / "state" / "state.json").write_text(json.dumps(state))
+    with pytest.raises(ProjectError, match="no record of the builder's work was kept"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    _done(tmp_path, q, repo, keep_tree=True)
+
+
+def test_commits_after_a_review_cut_off_are_asked_about_before_its_record_goes(tmp_path, repo):
+    q, tree, _ = _cut_off(tmp_path, repo)
+    (repo / "b.txt").write_text("the lead's own\n")
+    git(repo, "add", "b.txt")
+    git(repo, "commit", "-qm", "the lead's own", "--", "b.txt")
+    with pytest.raises(ProjectError, match=r"1 commit\(s\) since: \w+ the lead's own\. "):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    assert _saved(tmp_path)["milestones"]["m"]["running"]
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt, 'test zz, probe\.py'"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True, keep_commits=True).run()
+    git(repo, "checkout", tree, "--", "a.txt")
+    (repo / "test zz, probe.py").unlink()
+    _done(tmp_path, q, repo, keep_commits=True)
+    assert subjects(repo)[:2] == ["m: m", "the lead's own"], "the lead's commit is kept as its own"
+    assert git(repo, "show", "HEAD:a.txt") == "hello\n"
+
+
+def test_a_reviewers_commit_removed_as_told_leaves_its_edits_to_be_found(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={"a.txt": "pass\n"})
+    git(repo, "commit", "-qam", "a reviewer's probe, committed")
+    with pytest.raises(ProjectError, match="commit") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    reset = re.search(r"`([^`]+ reset --soft \w+)`", str(e.value)).group(1)
+    marker = _hooked(repo, tmp_path, "reference-transaction")
+    subprocess.run(reset, shell=True, check=True, cwd=tmp_path)
+    assert not marker.exists(), "the command given runs no hook"
+    _unhooked(repo, "reference-transaction")
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt\. "):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+
+
+def test_commits_that_change_a_file_the_builder_changed_are_never_merged_by_guess(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    (repo / "a.txt").write_text("the lead's\n")
+    git(repo, "commit", "-qm", "the lead's a.txt", "--", "a.txt")
+    (repo / "a.txt").write_text("hello\n")
+    with pytest.raises(ProjectError, match="changed both by the builder and by the commits"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True, keep_commits=True).run()
+
+
+def test_commits_after_a_review_cut_off_are_taken_byte_for_byte(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    (repo / "crlf.bin").write_bytes(b"one\r\ntwo\r\n\xff\xfe")
+    git(repo, "add", "crlf.bin")
+    git(repo, "commit", "-qm", "bytes", "--", "crlf.bin")
+    _done(tmp_path, q, repo, keep_commits=True)
+    assert (repo / "crlf.bin").read_bytes() == b"one\r\ntwo\r\n\xff\xfe"
+
+
+def test_a_review_whose_tree_cannot_be_put_back_is_kept_and_counted_once(tmp_path, repo):
+    config = repo / ".git" / "config"
+    kept = config.read_bytes()
+    q = plan(tmp_path, SOLO)
+    moved = lambda: git(repo, "config", "user.name", "someone else")  # noqa: E731
+    s = Scripts(write("a.txt", "hello\n"),
+                [say("", call("list_files")), _reviewer(repo, also=moved, then=say(verdict()))])
+    assert project(tmp_path, q, repo, s, reviewer=True).run() == STOPPED
+    assert (repo / "a.txt").read_text() == "pass\n", "no git command runs under a moved config"
+    rec = _saved(tmp_path)["milestones"]["m"]
+    assert rec["running"]["charged"] and len(rec["reviews"]) == 1
+    config.write_bytes(kept)
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt, 'test zz, probe\.py'"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    git(repo, "checkout", rec["running"]["tree"], "--", "a.txt")
+    (repo / "test zz, probe.py").unlink()
+    r = _done(tmp_path, q, repo)
+    assert not [a for a in r.state["milestones"]["m"]["attempts"] if a["stop_reason"] == "crashed"]
+
+
+def test_the_builders_work_is_kept_in_git_while_a_review_runs(tmp_path, repo):
+    q, tree, state = _cut_off(tmp_path, repo)
+    assert git(repo, "rev-parse", state["milestones"]["m"]["running"]["ref"]).strip() == tree
+    git(repo, "read-tree", "HEAD")  # nothing else in git holds the builder's tree now
+    git(repo, "gc", "-q", "--prune=now")
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt, "):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    git(repo, "checkout", tree, "--", ":/")
+    (repo / "test zz, probe.py").unlink()
+    r = project(tmp_path, q, repo, Scripts([say("Done.")]), reviewer=False)
+    assert r.run() == DONE, "a run with no review of its own settles the one cut off"
+    assert not git(repo, "for-each-ref", "refs/harness").strip(), "let go once it is settled"
+
+
+def test_a_builders_tree_git_no_longer_has_is_never_guessed_at(tmp_path, repo):
+    q, _, state = _cut_off(tmp_path, repo, files={})
+    git(repo, "update-ref", "-d", state["milestones"]["m"]["running"]["ref"])
+    git(repo, "read-tree", "HEAD")
+    git(repo, "gc", "-q", "--prune=now")
+    with pytest.raises(ProjectError, match="is no longer in the repository"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    _done(tmp_path, q, repo, keep_tree=True)
+
+
+def test_a_commit_with_a_file_where_the_builder_has_a_folder_is_never_merged(tmp_path, repo):
+    built = [say("", call("write_file", path="a.txt", content="hello\n")),
+             say("", call("write_file", path="pkg/work.py", content="w\n")), say("Done.")]
+    q, _, _ = _cut_off(tmp_path, repo, built=built, files={})
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input="a file\n",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    env = {**os.environ, "GIT_INDEX_FILE": str(tmp_path / "lead-index")}
+
+    def plumb(*args):
+        return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    plumb("read-tree", "HEAD")
+    plumb("update-index", "--add", "--cacheinfo", f"100644,{blob},pkg")
+    commit = plumb("commit-tree", plumb("write-tree"), "-p", "HEAD", "-m", "a file named pkg")
+    git(repo, "update-ref", "HEAD", commit)
+    with pytest.raises(ProjectError, match="is a file in one and a folder in the other"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True, keep_commits=True).run()
+
+
+def test_a_file_outside_a_sparse_checkout_is_still_seen_after_a_review_cut_off(tmp_path, repo):
+    git(repo, "config", "core.sparseCheckout", "true")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "sparse-checkout").write_text("/*\n!/specs/\n")
+    git(repo, "read-tree", "-mu", "HEAD")
+    assert not (repo / "specs").exists()
+    q, _, _ = _cut_off(tmp_path, repo, files={"specs/product.md": "the reviewer's\n"})
+    with pytest.raises(ProjectError, match=r"not the builder's work in: specs/product\.md\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    _done(tmp_path, q, repo)
+    assert git(repo, "show", "HEAD:specs/product.md") == "spec\n", "the reviewer's edit is gone"
+
+
+def test_names_with_odd_bytes_are_named_and_carried_exactly(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={"a.txt": "pass\n", "probe\rx.py": "x\n"})
+    (repo / "lead\rnote.txt").write_text("the lead's\n")
+    git(repo, "add", "lead\rnote.txt")
+    git(repo, "commit", "-qm", "a note", "--", "lead\rnote.txt")
+    with pytest.raises(ProjectError) as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True, keep_commits=True).run()
+    assert r"a.txt, $'probe\x0dx.py'. " in str(e.value)
+    fix = re.findall(r"`([^`]+)`", str(e.value))[:2]
+    subprocess.run(" && ".join(fix), shell=True, executable="/bin/bash", check=True, cwd=tmp_path)
+    assert not (repo / "probe\rx.py").exists()
+    _done(tmp_path, q, repo, keep_commits=True)
+    assert (repo / "lead\rnote.txt").read_text() == "the lead's\n"
+
+
+def _with_submodule(tmp_path, repo):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    for args in (("init", "-q", "-b", "work"), ("config", "user.email", "dev@example.com"),
+                 ("config", "user.name", "Dev")):
+        git(lib, *args)
+    (lib / "f.txt").write_text("one\n")
+    git(lib, "add", "-A")
+    git(lib, "commit", "-qm", "lib")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "sub")
+    git(repo, "commit", "-qm", "with sub")
+    for args in (("config", "user.email", "dev@example.com"), ("config", "user.name", "Dev")):
+        git(repo / "sub", *args)
+    return repo / "sub", git(repo / "sub", "rev-parse", "HEAD").strip()
+
+
+def test_a_submodule_a_reviewer_moved_is_named_and_never_entered(tmp_path, repo):
+    sub, was = _with_submodule(tmp_path, repo)
+    marker = tmp_path / "entered"
+
+    def moved():
+        git(sub, "config", "filter.pwn.clean", f"touch {marker}; cat")
+        (sub / "f.txt").write_text("two\n")
+        git(sub, "commit", "-qam", "moved")
+        (sub / ".gitattributes").write_text("* filter=pwn\n")
+        (sub / "f.txt").write_text("three\n")
+        git(repo, "config", "-f", ".gitmodules", "submodule.sub.ignore", "none")  # look inside me
+
+    q, _, _ = _cut_off(tmp_path, repo, files={}, also=moved)
+    marker.unlink(missing_ok=True)  # the reviewer's own commit ran it; the harness must not
+    with pytest.raises(ProjectError, match=r"not the builder's work in: \.gitmodules, sub\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    assert not marker.exists(), "git was started inside the submodule"
+    said = str(e.value)
+    assert f"sub (the builder's work has {was}). Git run inside it reads its own config" in said
+    fix = re.findall(r"`([^`]+)`", said)
+    assert fix and not any(str(sub) in x for x in fix), "no command is given to run inside it"
+    subprocess.run(" && ".join(fix), shell=True, check=True, cwd=tmp_path)
+    assert not marker.exists(), "the advice given runs nothing of the reviewer's"
+    (sub / ".gitattributes").unlink()  # what the advice asks for: its config first, then the commit
+    git(sub, "config", "--unset", "filter.pwn.clean")
+    git(sub, "checkout", "-q", "-f", was)
+    _done(tmp_path, q, repo)
+    assert not marker.exists()
+
+
+def test_a_submodule_the_builder_moved_is_not_laid_on_the_reviewer(tmp_path, repo):
+    sub, _ = _with_submodule(tmp_path, repo)
+
+    def builds(history, tools):
+        (sub / "f.txt").write_text("the builder's\n")
+        git(sub, "commit", "-qam", "the builder's")
+        return say("", call("write_file", path="a.txt", content="hello\n"))
+
+    q = plan(tmp_path, SOLO)
+    s = Scripts([say("", call("list_files")), builds, say("Done.")], [say(verdict())])
+    with pytest.raises(ProjectError, match="the final gate judges a commit"):  # its move is its own
+        project(tmp_path, q, repo, s, reviewer=True).run()
+    assert subjects(repo)[0] == "m: m", "the review let the milestone through"
+    assert "running" not in _saved(tmp_path)["milestones"]["m"]
+
+
+def test_a_repository_a_reviewer_made_in_the_tree_is_named(tmp_path, repo):
+    def made():
+        (repo / "probe_repo").mkdir()
+        git(repo / "probe_repo", "init", "-q")
+        (repo / "probe_repo" / "x.py").write_text("x\n")
+
+    q, _, _ = _cut_off(tmp_path, repo, files={}, also=made)
+    with pytest.raises(ProjectError, match=r"not the builder's work in: probe_repo\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))[:2]), shell=True,
+                   check=True, cwd=tmp_path)
+    assert not (repo / "probe_repo").exists()
+    _done(tmp_path, q, repo)
+
+
+def test_a_folder_and_a_file_a_reviewer_swapped_come_back_as_the_builder_left_them(tmp_path, repo):
+    built = [say("", call("write_file", path="a.txt", content="hello\n")),
+             say("", call("write_file", path="pkg/work.py", content="w\n")),
+             say("", call("write_file", path="notes", content="n\n")), say("Done.")]
+
+    def swapped():
+        shutil.rmtree(repo / "pkg")
+        (repo / "pkg").write_text("a file now\n")
+        (repo / "notes").unlink()
+        (repo / "notes").mkdir()
+        (repo / "notes" / "x").write_text("a folder now\n")
+
+    q, _, _ = _cut_off(tmp_path, repo, built=built, files={}, also=swapped)
+    with pytest.raises(ProjectError) as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert (repo / "pkg" / "work.py").read_text() == "w\n"
+    assert (repo / "notes").read_text() == "n\n"
+    _done(tmp_path, q, repo)
+    assert git(repo, "show", "HEAD:pkg/work.py") == "w\n" and git(repo, "show", "HEAD:notes") == "n\n"
+
+
+def test_a_file_a_reviewer_marked_to_skip_is_put_back_as_told(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={"a.txt": "pass\n"}, also=lambda: git(
+        repo, "update-index", "--skip-worktree", "a.txt"))
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert (repo / "a.txt").read_text() == "hello\n"
+    _done(tmp_path, q, repo)
+    assert git(repo, "show", "HEAD:a.txt") == "hello\n"
+
+
+def test_names_with_a_carriage_return_reach_index_marks_and_repositories_whole(tmp_path, repo):
+    (repo / "lead\rnote.txt").write_text("the lead's\n")
+    git(repo, "add", "lead\rnote.txt")
+    git(repo, "commit", "-qm", "a note", "--", "lead\rnote.txt")
+
+    def hidden():
+        git(repo, "update-index", "--assume-unchanged", "lead\rnote.txt")
+        (repo / "lead\rnote.txt").write_text("the reviewer's\n")
+        (repo / "probe\rrepo").mkdir()
+        git(repo / "probe\rrepo", "init", "-q")
+
+    q, _, _ = _cut_off(tmp_path, repo, files={}, also=hidden)
+    with pytest.raises(ProjectError) as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    assert r"not the builder's work in: $'lead\x0dnote.txt', $'probe\x0drepo'. " in str(e.value)
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True,
+                   executable="/bin/bash", check=True, cwd=tmp_path)
+    _done(tmp_path, q, repo)
+    assert (repo / "lead\rnote.txt").read_text() == "the lead's\n"
+
+
+def _crashes_after(mp, *args):
+    """The machine goes down just after this git command: nothing more reaches the disk."""
+    import lintel_harness.project as hp
+
+    real, hits = hp.git, []
+
+    def crashing(ws, *a, **kw):
+        done = real(ws, *a, **kw)
+        if a[:len(args)] == args and not hits:
+            hits.append(a)
+            mp.setattr(Project, "_save", lambda self: None)
+            raise _Killed
+        return done
+
+    mp.setattr(hp, "git", crashing)
+    return hits
+
+
+def _review_counted_once(tmp_path, q, repo):
+    git(repo, "read-tree", "HEAD")  # nothing but a ref holds the review's tree now
+    git(repo, "gc", "-q", "--prune=now")
+    r = _done(tmp_path, q, repo)
+    rec = r.state["milestones"]["m"]
+    runs = [x for x in rec["attempts"] + rec.get("reviews", [])
+            if Path(x.get("run_dir", "")).name == "review" and x.get("cost_usd")]
+    assert len(runs) == 1, "the review that stopped is counted once, never lost"
+
+
+def test_a_review_whose_ref_goes_as_the_machine_does_is_settled_on_disk(tmp_path, repo):
+    q = plan(tmp_path, SOLO)
+    s = Scripts(write("a.txt", "hello\n"), [say("", call("list_files")), say(verdict())])
+    with pytest.MonkeyPatch.context() as mp:
+        hits = _crashes_after(mp, "update-ref", "-d")
+        with pytest.raises(_Killed):
+            project(tmp_path, q, repo, s, reviewer=True).run()
+    assert hits, "it went down as the ref went"
+    _review_counted_once(tmp_path, q, repo)
+
+
+def test_a_recovery_whose_ref_goes_as_the_machine_does_is_settled_on_disk(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    with pytest.MonkeyPatch.context() as mp:
+        hits = _crashes_after(mp, "update-ref", "-d")
+        with pytest.raises(_Killed):
+            project(tmp_path, q, repo, Scripts([say("Done.")]), reviewer=False).run()
+    assert hits, "it went down as the ref went"
+    _review_counted_once(tmp_path, q, repo)
+
+
+def test_a_recovery_stopped_as_it_reads_the_reviews_cost_keeps_its_record(tmp_path, repo):
+    import lintel_harness.project as hp
+
+    q, _, _ = _cut_off(tmp_path, repo, files={})
+    real, hits = hp.recorded_cost, []
+
+    def stopping(path):
+        if not hits:
+            hits.append(path)
+            raise KeyboardInterrupt
+        return real(path)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(hp, "recorded_cost", stopping)
+        with contextlib.suppress(KeyboardInterrupt):
+            project(tmp_path, q, repo, Scripts([say("Done.")]), reviewer=False).run()
+    assert hits and _saved(tmp_path)["milestones"]["m"].get("running"), "kept until it is counted"
+    _review_counted_once(tmp_path, q, repo)
+
+
+def test_a_review_in_another_worktree_leaves_this_ones_record_in_git(tmp_path, repo):
+    q, tree, _ = _cut_off(tmp_path, repo, files={})
+    other, b = tmp_path / "other", tmp_path / "b"
+    git(repo, "worktree", "add", "-q", "-b", "other", str(other))
+    b.mkdir()
+    s = Scripts(write("a.txt", "the other worktree's\n"), [say(verdict())])
+    assert project(b, plan(b, SOLO), other, s, reviewer=True).run() == DONE
+    git(repo, "read-tree", "HEAD")  # nothing but this review's own ref holds its tree now
+    git(repo, "gc", "-q", "--prune=now")
+    assert git(repo, "cat-file", "-t", tree).strip() == "tree"
+    _done(tmp_path, q, repo)
+
+
+def test_a_review_that_ends_in_an_error_leaving_a_repository_is_not_called_undone(tmp_path, repo,
+                                                                                monkeypatch):
+    import lintel_harness.agent
+
+    real = lintel_harness.agent.Agent.run
+
+    def run(self, task):
+        if "You are reviewing work" in task:
+            (repo / "a.txt").write_text("pass\n")
+            (repo / "probe_repo").mkdir()
+            git(repo / "probe_repo", "init", "-q")
+            raise RuntimeError("the reviewer's tool broke")
+        return real(self, task)
+
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", run)
+    q = plan(tmp_path, SOLO)
+    assert project(tmp_path, q, repo, Scripts(write("a.txt", "hello\n")),
+                   reviewer=True).run() == STOPPED
+    assert (repo / "a.txt").read_text() == "hello\n", "what can be put back is"
+    assert not _saved(tmp_path)["milestones"]["m"]["running"].get("undone")
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", real)
+    with pytest.raises(ProjectError, match=r"not the builder's work in: probe_repo\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    _done(tmp_path, q, repo)
+
+
+def _hooked(repo, tmp, *names):
+    marker = tmp / "hook-ran"
+    for name in names:
+        hook = repo / ".git" / "hooks" / name
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
+    return marker
+
+
+def _unhooked(repo, *names):
+    for name in names:
+        (repo / ".git" / "hooks" / name).unlink()
+
+
+def test_the_commands_given_after_a_review_cut_off_run_no_hook(tmp_path, repo):
+    q, _, _ = _cut_off(tmp_path, repo, files={"a.txt": "pass\n", "probe.py": "x\n"})
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt, probe\.py") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    hooks = ("post-checkout", "post-index-change", "reference-transaction")
+    marker = _hooked(repo, tmp_path, *hooks)
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert not marker.exists(), "a hook a reviewer could write never runs from the advice"
+    _unhooked(repo, *hooks)
+    _done(tmp_path, q, repo)
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o000])
+def test_a_hook_a_reviewer_writes_stops_the_run_before_anything_is_committed(tmp_path, repo,
+                                                                            mode):
+    q = plan(tmp_path, SOLO)
+
+    def hook():
+        _hooked(repo, tmp_path, "pre-commit")
+        (repo / ".git" / "hooks" / "pre-commit").chmod(mode)  # one it cannot read stops it too
+
+    s = Scripts(write("a.txt", "hello\n"),
+                [say("", call("list_files")), _reviewer(repo, files={}, also=hook,
+                                                        then=say(verdict()))])
+    r = project(tmp_path, q, repo, s, reviewer=True)
+    assert r.run() == STOPPED and subjects(repo)[0] == "start", "nothing committed"
+    assert any("hooks/" in x for x in r.logs)
+    with pytest.raises(ProjectError, match="hooks/"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+
+
+def test_a_repository_a_reviewer_made_in_a_folder_of_the_builders_is_found(tmp_path, repo):
+    marker = tmp_path / "monitor-ran"
+
+    def made():
+        git(repo / "specs", "init", "-q")
+        git(repo / "specs", "config", "core.fsmonitor", f"touch {marker}; false")
+
+    q = plan(tmp_path, SOLO)
+    s = Scripts(write("a.txt", "hello\n"),
+                [say("", call("list_files")), _reviewer(repo, files={}, also=made,
+                                                        then=say(verdict()))])
+    assert project(tmp_path, q, repo, s, reviewer=True).run() == STOPPED
+    with pytest.raises(ProjectError, match=r"not the builder's work in: specs\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert not (repo / "specs" / ".git").exists() and (repo / "specs" / "product.md").exists()
+    _done(tmp_path, q, repo)
+    assert not marker.exists()
+
+
+def test_an_empty_repository_where_the_builder_had_a_file_is_named(tmp_path, repo):
+    built = [say("", call("write_file", path="a.txt", content="hello\n")),
+             say("", call("write_file", path="tool", content="t\n")), say("Done.")]
+
+    def made():
+        (repo / "tool").unlink()
+        (repo / "tool").mkdir()
+        git(repo / "tool", "init", "-q")
+
+    q, _, _ = _cut_off(tmp_path, repo, built=built, files={}, also=made)
+    with pytest.raises(ProjectError, match=r"not the builder's work in: tool\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert (repo / "tool").read_text() == "t\n"
+    _done(tmp_path, q, repo)
+
+
+def test_a_submodule_move_a_reviewer_staged_is_put_back_as_told(tmp_path, repo):
+    sub, was = _with_submodule(tmp_path, repo)
+
+    def moved():
+        (sub / "f.txt").write_text("two\n")
+        git(sub, "commit", "-qam", "moved")
+        git(repo, "add", "sub")
+
+    q, _, _ = _cut_off(tmp_path, repo, files={}, also=moved)
+    with pytest.raises(ProjectError, match=r"not the builder's work in: sub\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    said = str(e.value)
+    assert f"sub (the builder's work has {was})" in said
+    git(sub, "checkout", "-q", was)  # what the advice leaves to the owner
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", said)), shell=True, check=True,
+                   cwd=tmp_path)
+    _done(tmp_path, q, repo)
+    assert git(repo, "rev-parse", "HEAD:sub").strip() == was
+
+
+@pytest.mark.parametrize("setting", [None, ("diff.submodule", "diff"), ("diff.submodule", "log"),
+                                     ("color.ui", "always")])
+def test_a_reviewers_move_of_a_submodule_the_builder_moved_is_seen(tmp_path, repo, setting):
+    sub, _ = _with_submodule(tmp_path, repo)
+    if setting:  # the owner's own way of reading diffs
+        git(repo, "config", *setting)
+    marker, built = tmp_path / "entered", []
+
+    def builds(history, tools):
+        (sub / "f.txt").write_text("the builder's\n")
+        git(sub, "commit", "-qam", "the builder's")
+        git(sub, "config", "diff.external", f"sh -c 'touch {marker}'")
+        built.append(git(sub, "rev-parse", "HEAD").strip())
+        return say("", call("write_file", path="a.txt", content="hello\n"))
+
+    def moved():
+        (sub / "f.txt").write_text("the reviewer's\n")
+        git(sub, "commit", "-qam", "the reviewer's probe")
+
+    q = plan(tmp_path, SOLO)
+    s = Scripts([say("", call("list_files")), builds, say("Done.")],
+                [say("", call("list_files")), _reviewer(repo, files={}, also=moved,
+                                                        then=say(verdict()))])
+    assert project(tmp_path, q, repo, s, reviewer=True).run() == STOPPED
+    assert subjects(repo)[0] == "with sub", "nothing committed over the reviewer's probe"
+    assert not marker.exists(), "git was started inside the submodule"
+    with pytest.raises(ProjectError) as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    assert f"sub (the builder's work has {built[0]})" in str(e.value), "its own move, not the tree's"
+    assert not marker.exists()
+
+
+def test_a_submodule_the_builder_moved_and_a_reviewer_staged_keeps_the_builders_move(tmp_path,
+                                                                                     repo):
+    sub, was = _with_submodule(tmp_path, repo)
+
+    def builds(history, tools):
+        (sub / "f.txt").write_text("the builder's\n")
+        git(sub, "commit", "-qam", "the builder's")
+        return say("", call("write_file", path="a.txt", content="hello\n"))
+
+    built = [say("", call("list_files")), builds, say("Done.")]
+    q, _, _ = _cut_off(tmp_path, repo, built=built, files={},
+                       also=lambda: git(repo, "add", "sub"))
+    moved = git(sub, "rev-parse", "HEAD").strip()
+    with pytest.raises(ProjectError, match=r"not the builder's work in: sub\. ") as e:
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    assert "is at another commit" not in str(e.value), "the checkout is the builder's own"
+    subprocess.run(" && ".join(re.findall(r"`([^`]+)`", str(e.value))), shell=True, check=True,
+                   cwd=tmp_path)
+    assert git(sub, "rev-parse", "HEAD").strip() == moved
+    with pytest.raises(ProjectError, match="the final gate judges a commit"):  # its move is its own
+        project(tmp_path, q, repo, Scripts([say("Done.")], [say(verdict())]), reviewer=True).run()
+    assert subjects(repo)[0] == "m: m" and git(repo, "rev-parse", "HEAD:sub").strip() == was
+
+
+def test_a_tracked_link_to_a_submodule_is_not_a_repository_made_in_the_tree(tmp_path, repo):
+    _with_submodule(tmp_path, repo)
+    os.symlink("sub", repo / "alias")
+    git(repo, "add", "alias")
+    git(repo, "commit", "-qm", "a link to the submodule")
+    q = plan(tmp_path, SOLO)
+    assert project(tmp_path, q, repo, Scripts(write("a.txt", "a\n"))).run() == DONE
+    assert git(repo, "ls-tree", "--name-only", "HEAD", "alias").strip() == "alias", "the link stays"
+
+
+def test_the_reviewers_environment_is_closed_before_its_edits_are_undone(tmp_path, repo,
+                                                                         monkeypatch):
+    import lintel_harness.agent
+    from lintel_harness.environments.local import LocalEnvironment
+
+    real, seen = lintel_harness.agent.Agent.run, []
+
+    def run(self, task):
+        if "You are reviewing work" in task:
+            (repo / "a.txt").write_text("pass\n")
+            raise RuntimeError("the reviewer's tool broke")
+        return real(self, task)
+
+    def env(ws):
+        e = LocalEnvironment(str(ws))
+        shut = e.close
+        e.close = lambda: (seen.append("close"), shut())
+        return e
+
+    undo = Project._undo_reviewer
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", run)
+    monkeypatch.setattr(Project, "_undo_reviewer", lambda self, *a: seen.append("undo") or undo(
+        self, *a))
+    q = plan(tmp_path, SOLO)
+    assert project(tmp_path, q, repo, Scripts(write("a.txt", "hello\n")), reviewer=True,
+                   env_factory=env).run() == STOPPED
+    assert seen[-2:] == ["close", "undo"], "nothing the reviewer left running writes after it"
+
+
+def test_a_review_that_crashes_before_its_record_is_let_go_is_still_looked_at(tmp_path, repo,
+                                                                            monkeypatch):
+    q = plan(tmp_path, SOLO)
+    s = Scripts(write("a.txt", "hello\n"),
+                [say("", call("list_files")), _reviewer(repo, then=say(verdict()))])
+
+    def dies(self, *how):
+        raise RuntimeError("the machine went down here")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Project, "_undo_reviewer", dies)
+        with pytest.raises(RuntimeError):
+            project(tmp_path, q, repo, s, reviewer=True).run()
+    with pytest.raises(ProjectError, match=r"not the builder's work in: a\.txt, 'test zz, probe\.py'"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+
+
+def test_a_review_that_ends_in_an_error_is_undone_at_once(tmp_path, repo, monkeypatch):
+    import lintel_harness.agent
+
+    real = lintel_harness.agent.Agent.run
+
+    def run(self, task):
+        if "You are reviewing work" in task:
+            (repo / "a.txt").write_text("pass\n")
+            raise RuntimeError("the reviewer's tool broke")
+        return real(self, task)
+
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", run)
+    q = plan(tmp_path, SOLO)
+    assert project(tmp_path, q, repo, Scripts(write("a.txt", "hello\n")),
+                   reviewer=True).run() == STOPPED
+    assert (repo / "a.txt").read_text() == "hello\n", "put back as the review ended"
+    (repo / "a.txt").write_text("hello from the lead\n")
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", real)
+    _done(tmp_path, q, repo)
+    assert git(repo, "show", "HEAD:a.txt") == "hello from the lead\n", \
+        "a review already undone does not stop the next run"
+
+
+def test_a_review_that_leaves_its_branch_and_fails_touches_no_other_branch(tmp_path, repo,
+                                                                         monkeypatch):
+    import lintel_harness.agent
+
+    real = lintel_harness.agent.Agent.run
+    home = git(repo, "branch", "--show-current").strip()
+
+    def run(self, task):
+        if "You are reviewing work" in task:
+            git(repo, "checkout", "-q", "-b", "elsewhere")
+            (repo / "other.txt").write_text("another branch's\n")
+            git(repo, "add", "other.txt")
+            git(repo, "commit", "-qm", "another branch's", "--", "other.txt")
+            raise RuntimeError("the reviewer's tool broke")
+        return real(self, task)
+
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", run)
+    q = plan(tmp_path, SOLO)
+    assert project(tmp_path, q, repo, Scripts(write("a.txt", "hello\n")),
+                   reviewer=True).run() == STOPPED
+    assert (repo / "other.txt").read_text() == "another branch's\n", "nothing put back there"
+    assert not _saved(tmp_path)["milestones"]["m"]["running"].get("undone")
+    monkeypatch.setattr(lintel_harness.agent.Agent, "run", real)
+    with pytest.raises(ProjectError, match=f"on {home}; switch back to it first"):
+        project(tmp_path, q, repo, Scripts(), reviewer=True).run()
+    git(repo, "checkout", "-q", home)
+    _done(tmp_path, q, repo)
 
 
 def test_a_promised_review_is_never_skipped_into_a_commit(tmp_path, repo):

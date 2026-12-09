@@ -223,7 +223,8 @@ Guards:
 
 - it refuses `main`/`master` (unless `--allow-main`) and a dirty tree;
 - it stops without committing if the agent or the done-check edits git config (`config`,
-  `config.worktree`, `info/`, found through `git rev-parse`, so linked worktrees count),
+  `config.worktree`, `info/`, `hooks/`, found through `git rev-parse`, so linked worktrees count;
+  a step that installs hooks, such as `pre-commit install`, stops the run the same way),
   rewrites history, or switches branches. After such a stop no git command touches the working
   tree, and the next run refuses to start until the config is put back or you pass
   `--trust-git-config`;
@@ -320,6 +321,12 @@ For a long build left on its own:
   fixed is kept. Without the flag the run refuses and lists the new commits, since a process the
   agent left behind could have made them; `--redo` refuses the same way. A stop folds the agent's
   own commits back into the tree. After a crash nothing on top is kept.
+- When a crash or a restart cuts a review off, the reviewer's edits may still be in the tree
+  (reviewers change code to see whether the tests notice). The next run asks you to switch back if
+  the branch changed and to say whether commits made since are yours (`--keep-commits`). It then
+  compares the tree, new files included, with the builder's work as the review was given it plus
+  those commits. The same: it goes on. Not the same: it stops, names the files and gives the commands
+  that put the builder's work back; `--keep-tree` says the changes are yours.
 - With a `notes_file`, the reviewer is told the file is meant to change, so a rule against committing
   documents is not reported against it at every milestone.
 - `notes_file = "docs/NOTES.md"` in the plan names a file the builders keep for each other. It is

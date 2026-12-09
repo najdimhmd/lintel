@@ -305,7 +305,7 @@ def cmd_project(a: argparse.Namespace) -> int:
                        commit_template=template, kit=Path(kit) if kit else None,
                        audit=Path(audit) if audit else None,
                        review_rounds=a.review_rounds, keep_commits=a.keep_commits,
-                       trust_git_config=a.trust_git_config)
+                       trust_git_config=a.trust_git_config, keep_tree=a.keep_tree)
         if a.notes:
             from .project import review_notes
 
@@ -510,6 +510,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="the commits made on the branch since the run stopped are yours: "
                          "continue the stopped milestone from them (without this, such a run "
                          "refuses to start)")
+    pr.add_argument("--keep-tree", action="store_true",
+                    help="a review was cut off by a crash, and the changes the run found in the "
+                         "working tree are yours: go on from the tree as it is (without this, "
+                         "such a run refuses to start)")
     pr.add_argument("--trust-git-config", action="store_true",
                     help="the change to .git/config, config.worktree or info/ that stopped the "
                          "last run is yours: go on with it (without this, such a run refuses "
