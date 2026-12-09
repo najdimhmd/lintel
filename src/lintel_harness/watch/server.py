@@ -14,17 +14,20 @@ import secrets
 import stat
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..config import shipped
 from . import data
+from .studio import Studio, local_url
 
 STATIC = Path(__file__).resolve().parent / "static"
 KIT = shipped("kit")
 PAGES = {f"/{name}": STATIC / name
-         for name in ("ui.js", "room.js", "room.css", "buddy.css", "theme.js")}
+         for name in ("ui.js", "room.js", "room.css", "buddy.css", "theme.js",
+                      "workspace.js", "workspace.css")}
 KIT_FILE = re.compile(
     r"^/kit/((?:fonts/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(?:css|js|svg|woff2|woff|ttf))$")
 LOCAL = ("127.0.0.1", "localhost", "[::1]")
@@ -46,7 +49,7 @@ def named(host: str, allowed: tuple[str, ...]) -> bool:
     return True
 
 
-CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
        "frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'")
 MAX_FILE = 8_000_000  # of one page file or kit file; none of ours is near it
 BUSY = 16  # requests answered at once; a page asks for two or three
@@ -92,7 +95,8 @@ def _whole(text: str) -> int | None:
 
 
 def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
-                 answers: bool = False) -> type[BaseHTTPRequestHandler]:
+                 answers: bool = False,
+                 studio: Studio | None = None) -> type[BaseHTTPRequestHandler]:
     busy = threading.BoundedSemaphore(BUSY)
     token = secrets.token_urlsafe(24)  # handed to the page itself; an answer must carry it
 
@@ -169,6 +173,9 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 self._send(403, b'{"error":"this page may not answer"}', "application/json")
                 return
             parts = [p for p in unquote(urlsplit(self.path).path).split("/") if p]
+            if parts[:2] == ["api", "workspace"] and studio is not None:
+                self._workspace_post(parts)
+                return
             if len(parts) != 4 or parts[:2] != ["api", "projects"] or parts[3] != "answer":
                 self._send(404, b'{"error":"not found"}', "application/json")
                 return
@@ -190,6 +197,121 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 self._send(409, b'{"error":"that question is no longer asked"}',
                            "application/json")
 
+        def _workspace_post(self, parts: list[str]) -> None:
+            size = _whole(self.headers.get("Content-Length") or "")
+            if size is None or size > 24_000_000:
+                self._send(413, b'{"error":"message exceeds 24 MB"}', "application/json")
+                return
+            try:
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("expected a JSON object")
+                if len(parts) == 2:
+                    result = studio.create(body)
+                elif len(parts) == 4 and parts[3] == "messages":
+                    result = studio.submit(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "stop":
+                    result = studio.cancel(parts[2])
+                elif len(parts) == 4 and parts[3] == "resume":
+                    with studio.lock:
+                        studio.start(parts[2])
+                        result = studio.session(parts[2])
+                elif len(parts) == 4 and parts[3] == "preview":
+                    url = local_url(str(body.get("url", "")))
+                    if urlsplit(url).port == self.server.server_port:
+                        raise ValueError("choose the app's port, not the workspace server's port")
+                    with studio.lock:
+                        result = studio.session(parts[2])
+                        result["preview"] = url
+                        studio.save(result)
+                else:
+                    self._json(None)
+                    return
+                self._json(result)
+            except (ValueError, OSError, TypeError) as error:
+                self._send(400, json.dumps({"error": str(error)}).encode(), "application/json")
+
+        def _workspace_get(self, parts: list[str], query: dict) -> None:
+            if not answers or studio is None:
+                self._send(403, b'{"error":"workspace control is local only"}', "application/json")
+                return
+            try:
+                if len(parts) == 2:
+                    self._json({"sessions": studio.listing(), "token": token,
+                                "skills": studio.skills()})
+                elif len(parts) == 3:
+                    self._json(studio.session(parts[2]))
+                elif len(parts) == 4 and parts[3] == "changes":
+                    self._json(studio.changes(parts[2]))
+                elif len(parts) == 5 and parts[3] == "events":
+                    self._json(studio.events(parts[2], parts[4],
+                                            _whole(query.get("after", [""])[0]) or 0))
+                elif len(parts) == 5 and parts[3] == "stream":
+                    self._stream(parts[2], parts[4], query)
+                elif len(parts) == 5 and parts[3] == "console":
+                    self._json({"text": studio.console(parts[2], parts[4])})
+                elif len(parts) == 5 and parts[3] == "download":
+                    self._download(studio.event_file(parts[2], parts[4]))
+                elif len(parts) == 5 and parts[3] == "attachments":
+                    state = studio.session(parts[2])
+                    asset = next((a for m in state["messages"] for a in m.get("attachments", [])
+                                  if a["file"] == parts[4]), None)
+                    path = studio.folder(parts[2]) / "attachments" / parts[4]
+                    content = _read(path) if asset else None
+                    if content is None:
+                        self._json(None)
+                    else:
+                        self._send(200, content, asset["type"])
+                else:
+                    self._json(None)
+            except (ValueError, OSError) as error:
+                self._send(400, json.dumps({"error": str(error)}).encode(), "application/json")
+
+        def _download(self, path: Path | int) -> None:
+            fd = path if isinstance(path, int) else os.open(
+                path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError("event log is not a regular file")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Disposition", 'attachment; filename="events.jsonl"')
+                self.send_header("Content-Length", str(info.st_size))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                remaining = info.st_size
+                while remaining:
+                    chunk = stream.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+
+        def _stream(self, sid: str, key: str, query: dict) -> None:
+            after = (_whole(self.headers.get("Last-Event-ID") or "")
+                     or _whole(query.get("after", [""])[0]) or 0)
+            first = studio.events(sid, key, after)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            until = time.monotonic() + 25
+            while time.monotonic() < until:
+                value = first if first is not None else studio.events(sid, key, after)
+                first = None
+                after = value["offset"]
+                running = value["status"] in ("queued", "running", "stopping") or value.get("more")
+                name = "activity" if running else "finish"
+                packet = f"id: {after}\nevent: {name}\ndata: {json.dumps(value)}\n\n"
+                self.wfile.write(packet.encode())
+                self.wfile.flush()
+                if name == "finish":
+                    break
+                time.sleep(0.25)
+
         def _foreign(self) -> bool:
             """Whether a browser says another site is behind this request."""
             if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
@@ -206,7 +328,14 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
             url = urlsplit(self.path)
             path, query = unquote(url.path), parse_qs(url.query)
             parts = [p for p in path.split("/") if p]
-            if parts[:2] == ["api", "projects"]:
+            if parts[:2] == ["api", "workspace"]:
+                self._workspace_get(parts, query)
+            elif path in ("/workspace", "/logs"):
+                body = _read(STATIC / "workspace.html")
+                policy = CSP + ("; frame-src 'self' http://localhost:* http://127.0.0.1:* "
+                                "https://localhost:* https://127.0.0.1:* http://[::1]:*")
+                self._send(200, body or b"", "text/html; charset=utf-8", policy)
+            elif parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
                     self._json({"root": str(base), **data.listing(base),
                                 "token": token if answers else None})
@@ -219,6 +348,16 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     after, rev = (query.get(k, [""])[0] for k in ("after", "rev"))
                     self._json(data.run(base, parts[2], parts[4], parts[5], _whole(after) or 0,
                                         _whole(rev)))  # rev: the turns changed since are sent too
+                elif len(parts) == 6 and parts[3] == "events":
+                    self._json(data.raw_events(base, parts[2], parts[4], parts[5],
+                                              _whole(query.get("after", [""])[0]) or 0,
+                                              query.get("generation", [""])[0]))
+                elif len(parts) == 6 and parts[3] == "download":
+                    fd = data.event_fd(base, parts[2], parts[4], parts[5])
+                    if fd is None:
+                        self._json(None)
+                    else:
+                        self._download(fd)
                 else:
                     self._json(None)
             elif path in PAGES:
@@ -239,7 +378,15 @@ def serve(base: Path, host: str = "127.0.0.1", port: int = 8787, dev: bool = Fal
           allowed: tuple[str, ...] = ()) -> ThreadingHTTPServer:
     """A server ready to run; `port` 0 picks a free one."""
     names = tuple(a.strip().lower() for a in allowed if a.strip())
-    handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host))
+    studio = Studio(base)
+    handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host), studio=studio)
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
+    close = server.server_close
+
+    def finish() -> None:
+        studio.close()
+        close()
+
+    server.server_close = finish
     return server

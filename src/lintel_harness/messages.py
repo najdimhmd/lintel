@@ -92,6 +92,7 @@ class History:
     # turn whose tool results carry an extra cache breakpoint (end of the compactable region)
     cache_turn: int | None = None
     next_event_id: int = 1
+    attachments: list[dict] = field(default_factory=list)
 
     def new_event_id(self) -> int:
         eid = self.next_event_id

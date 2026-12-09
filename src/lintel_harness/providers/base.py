@@ -50,8 +50,18 @@ class Usage:
         self.cache_write_1h += other.cache_write_1h
 
     def to_dict(self) -> dict:
-        return {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
-                "cache_read": self.cache_read, "cache_write": self.cache_write}
+        out = {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+               "cache_read": self.cache_read, "cache_write": self.cache_write,
+               "cache_write_1h": self.cache_write_1h}
+        if self.model:
+            out["model"] = self.model
+        if isinstance(self.price, Price):
+            from dataclasses import asdict
+
+            out["rates"] = asdict(self.price)
+        if self.parts:
+            out["requests"] = [p.to_dict() for p in self.parts]
+        return out
 
 
 @dataclass
@@ -139,6 +149,18 @@ class Provider(ABC):
     lost_charges = False  # set once an attempt was billed but its usage never came back
     explicit_price = False  # prices given by the user, kept whatever model name is served
     summary_model: str | None = None  # the model that served the last summary
+    cost_basis = "estimated_api"
+
+    def pricing_record(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        from .pricing import PRICE_SOURCE, PRICE_VERSION
+
+        first_party = "claude" in self.model.lower() and not self.explicit_price
+        return {"basis": self.cost_basis, "model": self.model,
+                "version": PRICE_VERSION if first_party else "configured",
+                "source": PRICE_SOURCE if first_party else None,
+                "rates": asdict(self.price) if self.price is not None else None}
 
     def check_stop(self, usage: Usage | None = None) -> None:
         stop = self.stop_check(usage) if self.stop_check is not None else None

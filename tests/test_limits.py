@@ -757,8 +757,10 @@ def test_each_billed_request_is_priced_on_its_own_tier():
     both.add(one)
     both.add(Usage(60_000, 10))
     assert abs(p.cost(both) - 2 * p.cost(one)) < 1e-12  # 120k merged is still two 60k prompts
-    assert both.to_dict() == {"input_tokens": 120_000, "output_tokens": 20, "cache_read": 0,
-                              "cache_write": 0}
+    saved = both.to_dict()
+    assert {k: saved[k] for k in ("input_tokens", "output_tokens", "cache_read", "cache_write")} == {
+        "input_tokens": 120_000, "output_tokens": 20, "cache_read": 0, "cache_write": 0}
+    assert len(saved["requests"]) == 2 and saved["cache_write_1h"] == 0
 
 
 def test_explicit_prices_survive_a_served_model_name():

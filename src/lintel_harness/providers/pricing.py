@@ -37,7 +37,10 @@ class Price:
                 + w1 * cw1) / 1_000_000
 
 
-# Anthropic first-party rates (cached 2026-10-06)
+PRICE_VERSION = "anthropic-2026-12-09"
+PRICE_SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
+
+# Anthropic first-party rates, checked on 2026-12-09.
 CLAUDE = {
     "claude-fable-5-1": Price(10.0, 50.0, 0.25),
     "claude-mythos-5-1": Price(10.0, 50.0, 0.25),
@@ -47,7 +50,7 @@ CLAUDE = {
     "claude-opus-4-8": Price(5.0, 25.0),
     "claude-opus-4-7": Price(5.0, 25.0),
     "claude-opus-4-6": Price(5.0, 25.0),
-    "claude-sonnet-5-5": Price(2.0, 10.0, 0.20),
+    "claude-sonnet-5-5": Price(2.0, 10.0, 0.10),
     "claude-sonnet-5": Price(2.0, 10.0),
     "claude-sonnet-4-6": Price(3.0, 15.0),
     "claude-haiku-5-5": Price(0.10, 0.50, long_threshold=100_000, long_input=0.50,

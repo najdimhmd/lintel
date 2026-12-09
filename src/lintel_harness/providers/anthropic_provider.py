@@ -142,7 +142,10 @@ class AnthropicProvider(Provider):
         return blocks or [{"type": "text", "text": "(no output)"}]
 
     def render(self, history: History) -> list[dict]:
+        from ..media import image_blocks
+
         msgs: list[dict] = [{"role": "user", "content": [{"type": "text", "text": history.task}]}]
+        msgs[0]["content"].extend(image_blocks(history.attachments))
         if history.summary:
             msgs.append({"role": "user",
                          "content": [{"type": "text", "text": history.summary.wrapped}]})

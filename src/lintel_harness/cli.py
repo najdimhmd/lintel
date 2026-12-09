@@ -160,6 +160,10 @@ def provider_extra(provider: str, no_sessions: bool, fallback: str | None) -> di
 
 
 def add_harness_args(p: argparse.ArgumentParser) -> None:
+    from .skills import CATALOG
+
+    p.add_argument("--skill", action="append", default=[], choices=sorted(CATALOG),
+                   help="load a focused task skill; repeatable")
     p.add_argument("--tier", default="T4", choices=[t.value for t in Tier])
     p.add_argument("--context-window", default=None,
                    help="token budget, e.g. 32k, 128000 (default: 128k; 200k for `project`)")
@@ -186,6 +190,7 @@ def add_limit_args(p: argparse.ArgumentParser) -> None:
 def harness_config(a: argparse.Namespace, window: str = "128k") -> HarnessConfig:
     approval = a.approval or "auto"
     return HarnessConfig(
+        skills=tuple(getattr(a, "skill", ())),
         tier=a.tier, context_window=parse_window(a.context_window or window),
         planning=not a.no_planning,
         action_space=a.action_space, max_steps=a.max_steps, max_output_tokens=a.max_output_tokens,
@@ -231,6 +236,13 @@ def cmd_run(a: argparse.Namespace) -> int:
         print("error: give --task, --task-file, or pipe the task on stdin", file=sys.stderr)
         return 2
     cfg = harness_config(a)
+    from .media import load_attachments
+
+    try:
+        task, attachments = load_attachments(task, getattr(a, "attachment", ()))
+    except (ValueError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     slug = re.sub(r"[^a-z0-9]+", "-", task.lower())[:40].strip("-") or "task"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     if a.run_dir:
@@ -251,7 +263,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     provider = make_provider(model_config(a))
     env = make_env(a, a.workspace)
     try:
-        agent = Agent(provider, env, cfg, run_dir=run_dir, echo=not a.quiet)
+        agent = Agent(provider, env, cfg, run_dir=run_dir, echo=not a.quiet,
+                      attachments=attachments)
         res = agent.run(task)
     finally:
         env.close()
@@ -305,7 +318,8 @@ def cmd_project(a: argparse.Namespace) -> int:
                        commit_template=template, kit=Path(kit) if kit else None,
                        audit=Path(audit) if audit else None,
                        review_rounds=a.review_rounds, keep_commits=a.keep_commits,
-                       trust_git_config=a.trust_git_config, keep_tree=a.keep_tree)
+                       trust_git_config=a.trust_git_config, keep_tree=a.keep_tree,
+                       require_clean_review=not a.allow_unreviewed_fixes)
         if a.notes:
             from .project import review_notes
 
@@ -364,6 +378,8 @@ def cmd_watch(a: argparse.Namespace) -> int:
             return 4
         shown = "127.0.0.1" if a.host in ("127.0.0.1", "localhost") else a.host
         url = f"http://{shown}:{srv.server_address[1]}/"
+        if getattr(a, "workspace_view", False):
+            url += "workspace"
         if a.host not in ("127.0.0.1", "localhost", "::1"):
             print("WARNING: anyone who can reach this address can read every agent's steps, "
                   "commands and file names. There is no sign-in. It answers to an address, and "
@@ -469,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("-w", "--workspace", default=".")
     r.add_argument("-t", "--task")
     r.add_argument("--task-file")
+    r.add_argument("--attachment", action="append", default=[], metavar="FILE",
+                   help="attach a PNG, JPEG, GIF, WebP image or UTF-8 text file; repeatable")
     r.add_argument("--run-dir")
     r.add_argument("--env", default="local", choices=["local", "docker"])
     r.add_argument("--docker-image", default="python:3.12-slim")
@@ -529,9 +547,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="how many times --wait-on-limit may wait before giving up (default 48)")
     pr.add_argument("--no-review", action="store_true",
                     help="skip the independent review of each milestone before it is committed")
-    pr.add_argument("--review-rounds", type=int, default=1, metavar="N",
+    pr.add_argument("--review-rounds", type=int, default=2, metavar="N",
                     help="review a milestone up to N times: with 2, the fix made after the first "
-                         "review is itself reviewed (default 1)")
+                         "review is itself reviewed (default 2); unresolved fixes pause the run")
+    pr.add_argument("--allow-unreviewed-fixes", action="store_true",
+                    help="allow a tested fix to be committed after its review allowance is spent")
     pr.add_argument("--review-model", default=None, metavar="MODEL",
                     help="model for that review (default: the build model)")
     pr.add_argument("--notes", action="store_true",
@@ -567,6 +587,8 @@ def main(argv: list[str] | None = None) -> int:
                    "it the page answers to an address only, so a page on another site cannot "
                    "read it through a name of its own")
     w.add_argument("--open", action="store_true", help="open the page in the browser")
+    w.add_argument("--workspace", dest="workspace_view", action="store_true",
+                   help="open the prompting workspace with attachments, logs, and preview")
     w.add_argument("--demo", action="store_true", help="show a made-up build that plays forever")
     w.add_argument("--dev", action="store_true", help=argparse.SUPPRESS)
     w.set_defaults(fn=cmd_watch)

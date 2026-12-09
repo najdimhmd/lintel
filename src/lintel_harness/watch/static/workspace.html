@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace · Lintel</title>
+<link rel="icon" href="/kit/logo.svg"><link rel="stylesheet" href="/workspace.css">
+<link rel="stylesheet" href="/buddy.css"><script src="/theme.js"></script>
+</head>
+<body>
+<div class="shell">
+ <aside class="sidebar">
+  <a class="brand" href="/workspace"><span class="brand-mark">L</span><strong>Workspace</strong></a>
+  <button id="new-session" class="primary">＋ New conversation</button>
+  <p class="eyebrow">YOUR PROJECTS</p><nav id="sessions" aria-label="Conversations"></nav>
+  <footer><a href="/">All project builds ↗</a><button data-theme-toggle>Light / dark</button></footer>
+ </aside>
+ <main class="main">
+  <header class="topbar"><div><h1 id="title">Your next idea starts here</h1><p id="workspace-path">Choose a workspace to get started.</p></div><span id="connection" role="status">Connecting</span></header>
+  <nav class="tabs" aria-label="Workspace views">
+   <button data-view="workspace" aria-pressed="true">Workspace</button><button data-view="preview" aria-pressed="false">Preview</button>
+   <button data-view="changes" aria-pressed="false">Changes</button><a id="logs-link" href="/logs">Logs ↗</a>
+   <span class="spacer"></span><span id="spend">No usage yet</span>
+  </nav>
+  <div id="notice" role="status" hidden></div>
+  <div class="working-area">
+   <section class="conversation" aria-label="Conversation">
+    <div id="messages"><div class="welcome"><p class="eyebrow">A PLACE TO MAKE THINGS</p><h2>Bring the idea.<br>See the work happen.</h2><p>Keep your conversation, the workshop, and the result together.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
+    <form id="composer">
+     <div id="attachment-list" aria-label="Attached files"></div>
+     <label class="sr-only" for="prompt">Your message</label><textarea id="prompt" rows="3" placeholder="What would you like to build? Paste an image or drop a reference here."></textarea>
+     <div class="composer-tools"><button type="button" id="attach" aria-label="Attach files">＋ Attach</button><button type="button" id="options-button">Run options</button><span class="spacer"></span><button type="button" id="stop" hidden>Stop</button><button type="submit" class="primary" id="send">Send ↑</button></div>
+     <input type="file" id="files" multiple hidden accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.ts,.toml,.yaml,.yml">
+     <p class="composer-hint" id="composer-hint">⌘/Ctrl + Enter to send · Text drafts and attachments are saved in this browser.</p>
+    </form>
+   </section>
+   <section class="right-pane" aria-label="Project activity">
+    <div id="workshop-panel">
+     <div class="panel-heading"><div><p class="eyebrow">THE WORKSHOP</p><h2 id="activity-title">Ready when you are</h2></div><span id="run-status">Idle</span></div>
+     <div id="scene" aria-label="Live tool activity">
+      <button class="station" data-place="board"><span class="station-art">▤</span><strong>Plan</strong><small>Next steps</small></button>
+      <button class="station" data-place="shelf"><span class="station-art">▥</span><strong>Files</strong><small>Read & explore</small></button>
+      <button class="station" data-place="desk"><span class="station-art">⌨</span><strong>Build</strong><small>Write & edit</small></button>
+      <button class="station" data-place="terminal"><span class="station-art">›_</span><strong>Terminal</strong><small>Run commands</small></button>
+      <button class="station" data-place="bench"><span class="station-art">✓</span><strong>Tests</strong><small>Check the work</small></button>
+      <button class="station" data-place="window"><span class="station-art">◎</span><strong>Web</strong><small>Look things up</small></button>
+      <div class="floor-label" aria-hidden="true">LINTEL / WORK IN PROGRESS</div><div id="worker" aria-hidden="true"></div>
+     </div>
+     <div class="activity-caption"><span id="activity-detail">Movement follows recorded tool starts and finishes.</span><span id="parallel"></span></div>
+     <a id="project-link" hidden target="_blank" rel="noopener">Open milestone workshop ↗</a>
+     <div class="panel-heading activity-heading"><h3>Activity</h3><button id="follow" aria-pressed="true">Following live</button></div>
+     <div id="activity" aria-label="Recent recorded events"></div>
+    </div>
+    <div id="preview-panel" hidden>
+     <div class="panel-heading"><h2>Live preview</h2><span id="preview-status">No address selected</span></div>
+     <form id="preview-form"><label for="preview-url">Your app’s local address</label><div class="url-row"><input id="preview-url" placeholder="http://localhost:3000" type="url" required><button class="primary">Open</button></div></form>
+     <div class="preview-tools"><button id="preview-desktop" aria-pressed="true">Desktop</button><button id="preview-mobile" aria-pressed="false">Mobile</button><button id="preview-refresh">Reload</button><button id="preview-copy">Copy URL</button><a id="preview-external" target="_blank" rel="noopener">Open tab ↗</a></div>
+     <p class="hint">Use the address your dev server reports. The embedded app uses its own live reload; opening it does not mean tests passed.</p>
+     <div id="preview-frame-wrap"><iframe id="preview-frame" title="Local application preview" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer"></iframe></div>
+     <p class="hint">If the app prevents embedding, use Open tab.</p>
+    </div>
+    <div id="changes-panel" hidden><div class="panel-heading"><h2>Working tree changes</h2><button id="changes-refresh">Refresh</button></div><p class="hint">Current uncommitted changes in this conversation’s workspace.</p><pre id="changes-output">Choose a conversation first.</pre></div>
+   </section>
+  </div>
+  <section id="logs-panel" hidden>
+   <div class="panel-heading"><h2>Recorded events</h2><a id="back-workspace" href="/workspace">Back to workspace ↗</a></div>
+   <div class="log-tools"><label>Run <select id="log-run"></select></label><label>Filter <input id="log-filter" placeholder="Tool, error, command…"></label><button id="log-copy">Copy visible</button><a id="log-download">Download complete events</a></div>
+   <p class="hint" id="log-scope">Events are keyed by recorded identity. Repeated tool calls remain separate.</p><div id="full-log"></div><button id="more-logs">Show more</button><details><summary>Process console</summary><pre id="console"></pre></details>
+  </section>
+ </main>
+</div>
+<dialog id="new-dialog"><form id="new-form"><p class="eyebrow">NEW CONVERSATION</p><h2>Choose your workspace</h2><label>Project folder<input id="new-path" required placeholder="/path/to/your/project" autocomplete="off"></label><label>Name<input id="new-title" placeholder="A useful name for this conversation"></label><p class="hint">The agent works in this folder. Keep one active conversation per workspace.</p><div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Create conversation</button></div></form></dialog>
+<dialog id="options-dialog"><form id="options-form"><p class="eyebrow">RUN OPTIONS</p><h2>Choose how to work</h2>
+ <div class="option-grid"><label>Provider<select id="provider"><option value="claude-code">Claude subscription</option value="anthropic">Anthropic API</option><option value="openai">OpenAI API</option><option value="openrouter">OpenRouter</option><option value="local">Local endpoint</option><option value="scripted">Offline smoke test</option></select></label><label>Model<input id="model" value="claude-opus-5-5" required></label>
+ <label>Mode<select id="mode"><option value="task">Task</option><option value="project">Project plan</option></select></label><label>Plan file<input id="plan-file" placeholder="plans/next.toml"></label>
+ <label>Budget per run (USD equivalent)<input id="budget" type="number" min="0.01" step="0.01" placeholder="No monetary cap"></label><label>Tool approval<select id="approval"><option value="deny">Deny actions that need approval</option><option value="auto">Automatically approve guarded actions</option></select></label></div>
+ <label>Local model endpoint<input id="endpoint" placeholder="http://localhost:11434/v1"></label><fieldset id="skills"><legend>Optional task guidance</legend></fieldset>
+ <p class="hint">Tasks do not run an independent reviewer. Project mode executes the chosen plan with tests and review; your message is kept in the conversation. Subscription amounts are API-equivalent estimates, not invoices. Budgets stop between requests and can be exceeded by an in-flight request.</p>
+ <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save options</button></div></form></dialog>
+<script src="/ui.js"></script><script src="/workspace.js"></script>
+</body></html>

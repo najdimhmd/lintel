@@ -776,12 +776,14 @@ def test_the_page_puts_run_text_on_screen_as_text_never_as_markup():
 def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
     import urllib.error
     import urllib.request
-    page = (server.STATIC / "index.html").read_text()
-    for path in re.findall(r'(?:src|href)="(/[\w.]+\.(?:js|css))"', page):
-        with urllib.request.urlopen(site + path, timeout=5) as r:
-            assert r.status == 200 and len(r.read()) > 200, path
+    for name in ("index.html", "workspace.html"):
+        page = (server.STATIC / name).read_text()
+        for path in re.findall(r'(?:src|href)="(/[\w.]+\.(?:js|css))"', page):
+            with urllib.request.urlopen(site + path, timeout=5) as r:
+                assert r.status == 200 and len(r.read()) > 200, path
     assert sorted(p.name for p in server.STATIC.iterdir()) == [
-        "buddy.css", "index.html", "room.css", "room.js", "theme.js", "ui.js"]
+        "buddy.css", "index.html", "room.css", "room.js", "theme.js", "ui.js",
+        "workspace.css", "workspace.html", "workspace.js"]
     for old in ("/watch.js", "/stage.js", "/watch.css", "/stage.css"):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(site + old, timeout=5)

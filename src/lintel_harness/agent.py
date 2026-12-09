@@ -20,7 +20,7 @@ from .environments.base import Environment
 from .messages import History, Observation, ToolCall, Turn
 from .permissions import ApprovalCallback, PermissionManager
 from .planning import PlanState
-from .providers.base import Provider, ProviderError, Usage
+from .providers.base import Provider, ProviderError, Usage, redact
 from .stuck import StuckDetector
 from .tools import Tool, ToolContext, build_tools, run_tool, truncate
 from .trajectory import RunLogger
@@ -36,8 +36,8 @@ class RunResult:
     final_text: str = ""
     turns: int = 0
     tool_calls: int = 0
-    usage: dict[str, int] = field(default_factory=dict)
-    summary_usage: dict[str, int] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
+    summary_usage: dict[str, Any] = field(default_factory=dict)
     cost_usd: float | None = None
     summary_cost_usd: float | None = None
     peak_prompt_tokens: int = 0
@@ -61,6 +61,7 @@ class RunResult:
     paper_equivalent: bool = True
     # False when a request was cut off mid-flight, so cost_usd is a lower bound
     cost_complete: bool = True
+    pricing: dict[str, Any] = field(default_factory=dict)
 
     @property
     def completed(self) -> bool:
@@ -77,7 +78,8 @@ class Agent:
                  run_dir: str | Path | None = None,
                  approval_callback: ApprovalCallback | None = None, echo: bool = False,
                  stop_check: Callable[[float, bool], str | None] | None = None,
-                 end_status: bool = True):
+                 end_status: bool = True, attachments: list[dict] | None = None):
+        self.attachments = list(attachments or [])
         self.stop_check = stop_check  # an outside budget, given this run's cost before requests
         self.end_status = end_status  # a caller that guards git itself asks for no status here
         self.provider = provider
@@ -109,6 +111,8 @@ class Agent:
         self._cost_partial = False
 
     def system_prompt(self) -> str:
+        from .skills import instructions
+
         bash_only = self.cfg.action_space == ActionSpace.BASH
         parts = [prompts.BASE_SYSTEM_BASH if bash_only else prompts.BASE_SYSTEM_FULL]
         if bash_only:
@@ -116,12 +120,19 @@ class Agent:
         parts.append(prompts.tool_rules([t.name for t in self.tools]))
         if self.cfg.planning:
             parts.append(prompts.PLANNING_SYSTEM)
+        if self.cfg.skills:
+            parts.append(instructions(self.cfg.skills))
         parts.append(f"# Session\nWorkspace root: {self.workspace.root}\n"
                      f"Environment: {self.env.describe()}\nHarness host: {platform.system()}\n"
                      f"Date: {date.today().isoformat()}")
         return "\n\n".join(parts)
 
     def _charge(self, usage: Usage, summary: bool = False, served_by: str | None = None) -> float:
+        usage.parts = usage.requests()
+        for request in usage.parts:
+            request.model = request.model or served_by or self.provider.model
+            if request.price is None:
+                request.price = self.provider._price_for(request.model)
         c, known = self.provider.priced(usage, served_by)
         if not known:
             self._cost_partial = True  # a request served by a model with no known price
@@ -245,6 +256,12 @@ class Agent:
     def _execute(self, calls: list[ToolCall], turn_index: int) -> list[tuple]:
         results: list[tuple | None] = [None] * len(calls)
 
+        def begin(k: int) -> tuple:
+            self.log.event("tool_start", turn=turn_index, name=calls[k].name,
+                           call_id=calls[k].id, index=k,
+                           arguments=json.loads(redact(json.dumps(calls[k].arguments))))
+            return self._run_call(calls[k])
+
         def done(k: int) -> None:  # logged as each ends, so the log says when it did
             content, is_error, meta, dt = results[k]
             self.log.event("tool_result", turn=turn_index, name=calls[k].name,
@@ -260,12 +277,12 @@ class Agent:
                        and self._is_parallel(calls[j])):
                     j += 1
             if j - i == 1:
-                results[i] = self._run_call(calls[i])
+                results[i] = begin(i)
                 done(i)
             else:
                 broke: dict[int, BaseException] = {}
                 with ThreadPoolExecutor(max_workers=j - i) as pool:
-                    going = {pool.submit(self._run_call, calls[k]): k for k in range(i, j)}
+                    going = {pool.submit(begin, k): k for k in range(i, j)}
                     try:
                         for ended in as_completed(going):  # in this thread: the log has one writer
                             try:
@@ -323,7 +340,7 @@ class Agent:
             error=error, error_kind=error_kind, config=self.cfg.to_dict(),
             model=self.provider.model,
             paper_equivalent=self.provider.paper_equivalent,
-            cost_complete=not self._cost_partial)
+            cost_complete=not self._cost_partial, pricing=self.provider.pricing_record())
         self.log.event("run_end", stop_reason=reason, turns=self._turns, cost_usd=res.cost_usd,
                        error=error)
         # warnings known so far go into the saved result, not only the returned one
@@ -352,11 +369,11 @@ class Agent:
         self.ctx.deadline = self._deadline
         self.provider.deadline = self._deadline
         self.provider.stop_check = self._provider_stop
-        h = History(system=self.system_prompt(), task=task)
+        h = History(system=self.system_prompt(), task=task, attachments=self.attachments)
         self.history = h
         self.log.event("run_start", config=self.cfg.to_dict(), model=self.provider.model,
                        provider=self.provider.describe(), env=self.env.describe(),
-                       tools=list(self.tool_map))
+                       tools=list(self.tool_map), pricing=self.provider.pricing_record())
         self.log.write_json("system_prompt.json", {"system": h.system, "tools":
                                                    [t.spec() for t in self.tools]})
         if self.cfg.max_cost_usd is not None and not self.priced:
@@ -392,6 +409,7 @@ class Agent:
                                usable=cfg.usable_window)
                 return self._finish("context_overflow", t0=t0)
             est_raw = self.cm.raw_tokens(h)
+            self.log.event("model_start", turn=step)
             try:
                 resp = self.provider.complete(h, self.tools, max_tokens)
                 call_cost = self._charge(resp.usage, served_by=resp.model)

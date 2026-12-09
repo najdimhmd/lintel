@@ -1017,7 +1017,8 @@ class Project:
                  commit_template: str = COMMIT_TEMPLATE, kit: Path | None = None,
                  audit: Path | None = None,
                  review_rounds: int = 1, keep_commits: bool = False,
-                 trust_git_config: bool = False, keep_tree: bool = False):
+                 trust_git_config: bool = False, keep_tree: bool = False,
+                 require_clean_review: bool = False):
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
         self._beat_lock = threading.Lock()  # one beat, or one change of who beats, at a time
         self.keep_commits, self.trust_git_config = keep_commits, trust_git_config
@@ -1037,6 +1038,7 @@ class Project:
                 raise ProjectError(f"notes_file {plan.notes_file} is under {clash}, which is "
                                    "protected")
         self.review_rounds = review_rounds  # a fix made after a review is reviewed again up to this
+        self.require_clean_review = require_clean_review
         self.mc, self.cfg = mc, cfg
         self.env_factory = env_factory or self._local_env
         self.provider_factory = provider_factory or self._provider
@@ -1792,6 +1794,50 @@ class Project:
         findings = rec.get("review_findings")  # set while the builder is fixing what a review found
         rounds = _review_rounds(rec)
         base_cfg = dataclasses.replace(self.cfg, max_steps=m.max_steps) if m.max_steps else self.cfg
+        if rec.get("pending_review") and self.require_clean_review and self._reviewed(m, 0):
+            if not self._reviewed(m, rounds):
+                return self._stop(m, rec, STOPPED, "the fix is awaiting independent review; "
+                                  "raise --review-rounds to continue")
+            stage(self.ws)
+            same = git(self.ws, "write-tree").stdout.strip() == rec["pending_review"]
+            if same:
+                env = self.env_factory(self.ws)
+                fingerprint = _git_fingerprint(self.ws)
+                try:
+                    with _LowWater(self.ws, tempfile.gettempdir()) as low:
+                        check = env.exec_agent(m.done, timeout=m.timeout)
+                except KeyboardInterrupt:
+                    return self._stop(m, rec, STOPPED, "interrupted during the resumed done-check")
+                finally:
+                    env.close()
+                problem = self._guards(base, branch, fingerprint, "the resumed done-check")
+                if problem:
+                    return self._stop(m, rec, STOPPED, problem)
+                touched = [p for p in changed_paths(self.ws, base)
+                           if p != self.plan.notes_file and any(rx.match(p) for rx in protect)]
+                if touched:
+                    restore_paths(self.ws, base, touched)
+                if touched or made_repos(self.ws, base) or check.exit_code or check.timed_out:
+                    rec.pop("pending_review", None)
+                    rec["last_failure"] = "the resumed done-check failed; inspect and retry"
+                    return self._stop(m, rec, STOPPED, rec["last_failure"])
+                code, findings = self._review(i, m, rec, base, branch, base_cfg)
+                if code is not None:
+                    return code
+                rec.pop("pending_review", None)
+                if not findings:
+                    rec.pop("fix_unreviewed", None)
+                    rec.pop("review_findings", None)
+                    self._save()
+                    if m.preview:
+                        problem = self._preview(m, rec, Path(rec["attempts"][-1]["run_dir"]))
+                        if problem:
+                            return self._stop(m, rec, STOPPED, problem)
+                    return self._commit(i, m, rec, base)
+                rounds += 1
+                rec.update(review_findings=findings, review_rounds=rounds)
+            else:
+                rec.pop("pending_review", None)
         attempt, tries_left, infra_left = len(rec["attempts"]), m.retries + 1, INFRA_RETRIES
         while tries_left > 0:
             attempt += 1
@@ -1925,8 +1971,15 @@ class Project:
                     found = [r for r in rec.get("reviews") or [] if r.get("blocking")]
                     last = found[-1] if found else {}
                     rec["fix_unreviewed"] = n = len(last.get("blocking", []))
+                    if self.require_clean_review and self._reviewed(m, 0):
+                        stage(self.ws)
+                        rec["pending_review"] = git(self.ws, "write-tree").stdout.strip()
+                        return self._stop(m, rec, STOPPED, "tests passed, but the fix is awaiting "
+                                          "independent review; raise --review-rounds or explicitly "
+                                          "use --allow-unreviewed-fixes after inspecting it")
                     self.log(f"  the fix for the last review's {n} finding(s) was checked by the "
                              "done-check only; look at it yourself")
+                rec.pop("pending_review", None)
                 if m.preview:
                     problem = self._preview(m, rec, run_dir)
                     if problem:

@@ -58,6 +58,7 @@ class LimitReached(Exception):
 
 @dataclass
 class HarnessConfig:
+    skills: tuple[str, ...] = ()
     tier: Tier = Tier.T4
     context_window: int = 128_000
     planning: bool = True

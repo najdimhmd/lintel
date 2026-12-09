@@ -6,6 +6,7 @@
   var W = window.HW, $ = W.$, h = W.h, add = W.add, fill = W.fill, icon = W.icon, money = W.money, span = W.span, ago = W.ago, count = W.count;
   var root = document.documentElement, main = $("room");
   var PID = (location.pathname.match(/^\/p\/([^/]+)$/) || [])[1] || null;
+  if (PID && $("standalone-logs")) $("standalone-logs").href = "/logs?project=" + encodeURIComponent(PID);
   var READS = ["read_file", "list_files", "glob_files", "grep_text", "recall_event", "web_fetch"];
   var PLACE = dict({shelf: "file", board: "list", desk: "edit", terminal: "term", bench: "check", window: "globe"});
   var STAGES = [["task", "Task", "task"], ["build", "Build", "build"], ["check", "Check", "check"], ["review", "Review", "eye"], ["save", "Save", "save"], ["you", "You", "you"]];
@@ -1193,7 +1194,7 @@
     var st = runs[cur.key], list = st ? st.list : [], upto = cur.mode === "replay" ? Math.min(cur.t, list.length) : list.length, box = E.feedBox;
     var pinned = F.key !== cur.key || F.mode !== cur.mode || (cur.mode === "replay" && upto < F.n) || box.scrollHeight - box.scrollTop - box.clientHeight < 80;  // scrolled up to read, it stays there
     if (F.key !== cur.key || upto < F.n || (st && (st.gen !== F.gen || st.cut !== F.cut))) { fill(E.feed); F = {key: cur.key, n: 0, gen: st ? st.gen : null, cut: st ? st.cut : 0, els: dict(), fresh: null}; if (cur.mode === "rest") box.scrollTop = 0; }
-    var first = Math.max(0, upto - CAP), from = Math.max(first, F.n - 1), memos = st && st.view ? st.view.moments : [], grew = F.n > 0 || cur.mode === "replay", reach = bound(cur);
+    var first = Math.max(0, upto - CAP), from = st && st.view && F.rev !== st.view.rev ? first : Math.max(first, F.n - 1), memos = st && st.view ? st.view.moments : [], grew = F.n > 0 || cur.mode === "replay", reach = bound(cur);
     for (var i = from; i < upto; i++) {
       var t = i === upto - 1 && reach !== Infinity ? upTo(list[i], reach) : list[i], next = list[i + 1] ? list[i + 1].t : Infinity;
       var el = turnEl(t, i ? [] : memos.filter(function (m) { return m.t < t.t; }), memos.filter(function (m) { return m.t >= t.t && m.t < next; }),
@@ -1205,7 +1206,7 @@
       }
       F.els[t.turn] = el;
     }
-    F.n = upto; F.mode = cur.mode;
+    F.n = upto; F.mode = cur.mode; F.rev = st && st.view ? st.view.rev : null;
     while (E.feed.querySelectorAll("li.turn").length > CAP) { var gone = E.feed.querySelector("li.turn"); delete F.els[gone.getAttribute("data-n")]; gone.remove(); }
     // the last card: why there is nothing, or how the run ended
     var end = st && st.view && st.view.end, fin = null;

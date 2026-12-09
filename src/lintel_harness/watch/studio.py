@@ -1,0 +1,469 @@
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
+from ..skills import CATALOG, select
+
+KEY = re.compile(r"^[a-f0-9]{32}$")
+ACTIVE = {"queued", "running", "stopping"}
+PROVIDERS = {"claude-code", "anthropic", "openai", "openrouter", "local", "scripted"}
+
+
+def read_json(path: Path) -> dict:
+    try:
+        if path.is_symlink() or path.stat().st_size > 8_000_000:
+            return {}
+        value = json.loads(path.read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path: Path, value: dict) -> None:
+    temporary = path.with_suffix(".new")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(value, stream)
+    os.replace(temporary, path)
+
+
+def local_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or parsed.username or parsed.password
+                or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or not parsed.port or not 1 <= parsed.port <= 65535):
+            raise ValueError("use a localhost URL with an explicit port")
+    except (ValueError, TypeError) as error:
+        raise ValueError("use a localhost URL with an explicit port") from error
+    return value
+
+
+class Studio:
+    def __init__(self, base: Path):
+        self.base = base
+        self.root = base.parent / (base.name + "-workspace")
+        self.lock = threading.RLock()
+        self.processes: dict[str, subprocess.Popen] = {}
+        self.workers: set[str] = set()
+        self.closed = False
+
+    def folder(self, sid: str) -> Path:
+        if not isinstance(sid, str) or not KEY.fullmatch(sid):
+            raise ValueError("unknown conversation")
+        path = self.root / sid
+        if path.is_symlink():
+            raise ValueError("unknown conversation")
+        return path
+
+    def session(self, sid: str) -> dict:
+        with self.lock:
+            state = read_json(self.folder(sid) / "session.json")
+            if not state:
+                raise ValueError("conversation not found")
+            if sid not in self.workers and state.get("status") in ACTIVE:
+                if self.detached(state):
+                    state["status"] = "detached"
+                    return state
+                state["status"] = "interrupted"
+                for message in state["messages"]:
+                    if message.get("status") == "running":
+                        message["status"] = "interrupted"
+                self.save(state)
+            return state
+
+    def save(self, state: dict) -> None:
+        state["updated"] = time.time()
+        if len(json.dumps(state).encode()) > 7_500_000:
+            raise ValueError("conversation is full; start a new one")
+        write_json(self.folder(state["id"]) / "session.json", state)
+
+    def listing(self) -> list[dict]:
+        with self.lock:
+            result = []
+            for path in self.root.glob("*/session.json"):
+                if not KEY.fullmatch(path.parent.name) or path.parent.is_symlink():
+                    continue
+                with contextlib.suppress(ValueError):
+                    state = self.session(path.parent.name)
+                    result.append({k: state[k] for k in
+                                   ("id", "title", "workspace", "updated", "status")})
+            return sorted(result, key=lambda s: s["updated"], reverse=True)
+
+    def create(self, body: dict) -> dict:
+        workspace = Path(str(body.get("workspace", ""))).expanduser().resolve()
+        if not str(body.get("workspace", "")).strip() or not workspace.is_dir():
+            raise ValueError("choose an existing workspace folder")
+        sid = uuid.uuid4().hex
+        with self.lock:
+            folder = self.folder(sid)
+            folder.mkdir(parents=True, mode=0o700)
+            state = {"id": sid, "title": str(body.get("title") or workspace.name)[:120],
+                     "workspace": str(workspace), "status": "idle", "messages": [],
+                     "queue": [], "created": time.time(), "preview": ""}
+            self.save(state)
+            return state
+
+    def options(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise ValueError("options must be an object")
+        provider = body.get("provider", "claude-code")
+        model = str(body.get("model") or "claude-opus-5-5").strip()
+        if provider not in PROVIDERS or not model or len(model) > 160 or model.startswith("-"):
+            raise ValueError("choose a supported provider and a model")
+        approval = body.get("approval", "deny")
+        if approval not in {"auto", "deny"}:
+            raise ValueError("choose auto or deny approval for a task")
+        budget = body.get("budget")
+        if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float))
+                                   or not math.isfinite(budget) or budget <= 0):
+            raise ValueError("the budget must be a positive finite number")
+        skills = body.get("skills") or []
+        if not isinstance(skills, list) or any(not isinstance(s, str) for s in skills):
+            raise ValueError("skills must be a list of names")
+        select(skills)
+        mode = body.get("mode", "task")
+        if mode not in {"task", "project"}:
+            raise ValueError("choose task or project mode")
+        endpoint = str(body.get("base_url") or "").strip()
+        if endpoint:
+            local_url(endpoint)
+        if provider == "local" and not endpoint:
+            raise ValueError("the local provider needs an endpoint URL")
+        return {"provider": provider, "model": model, "approval": approval, "budget": budget,
+                "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
+                "base_url": endpoint}
+
+    def submit(self, sid: str, body: dict) -> dict:
+        request = body.get("request_id")
+        if not isinstance(request, str) or not KEY.fullmatch(request):
+            raise ValueError("a message needs a stable request id")
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
+            raise ValueError("write a prompt of at most 100,000 characters")
+        options = self.options(body.get("options") or {})
+        files = body.get("attachments") or []
+        if not isinstance(files, list) or len(files) > MAX_ATTACHMENTS:
+            raise ValueError(f"attach at most {MAX_ATTACHMENTS} files")
+        decoded = []
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("data"), str):
+                raise ValueError("invalid attachment")
+            raw = base64.b64decode(item["data"], validate=True)
+            name = Path(str(item.get("name") or "attachment")).name
+            mime = image_type(raw)
+            if len(raw) > MAX_ATTACHMENT or (not mime and Path(name).suffix.lower()
+                                            not in TEXT_SUFFIXES):
+                raise ValueError("attach images up to 4 MB or UTF-8 text files up to 100 KB")
+            if not mime:
+                if len(raw) > 100_000:
+                    raise ValueError("text attachments must be under 100 KB")
+                raw.decode("utf-8")
+            decoded.append((name, mime, raw))
+        if options["mode"] == "project" and decoded:
+            raise ValueError("attach references in a task first; project runs use their plan file")
+        with self.lock:
+            state = self.session(sid)
+            if any(m.get("id") == request for m in state["messages"]):
+                return state
+            if len(state["queue"]) >= 10 or len(state["messages"]) >= 200:
+                raise ValueError("conversation is full; start a new one")
+            if sum(len(m.get("text", "")) for m in state["messages"]) + len(prompt) > 900_000:
+                raise ValueError("conversation is full; start a new one")
+            self.available(state)
+            workspace = Path(state["workspace"])
+            if options["mode"] == "project":
+                path = (workspace / options["plan"]).resolve()
+                if not path.is_relative_to(workspace) or not path.is_file():
+                    raise ValueError("choose a plan file inside the workspace")
+                from ..project import load_plan
+
+                load_plan(path)
+                options["plan"] = str(path)
+            assets = self.folder(sid) / "attachments"
+            assets.mkdir(exist_ok=True, mode=0o700)
+            attached = []
+            for index, (name, mime, raw) in enumerate(decoded):
+                filename = f"{request}-{index}{Path(name).suffix.lower()}"
+                target = assets / filename
+                with target.open("xb") as stream:
+                    os.chmod(target, 0o600)
+                    stream.write(raw)
+                attached.append({"name": name, "file": filename, "type": mime or "text/plain"})
+            message = {"id": request, "role": "user", "text": prompt, "options": options,
+                       "attachments": attached, "time": time.time(), "status": "queued"}
+            state["messages"].append(message)
+            state["queue"].append(request)
+            self.save(state)
+            self.start(sid)
+            return self.session(sid)
+
+    def available(self, state: dict) -> None:
+        if self.closed:
+            raise ValueError("workspace service is shutting down")
+        if state["id"] in self.workers:
+            return
+        for item in self.listing():
+            other = self.session(item["id"])
+            if other["workspace"] == state["workspace"] and self.detached(other):
+                raise ValueError("a process from an earlier server is still running in this "
+                                 "workspace; wait for it to exit before starting another run")
+        if len(self.workers) >= 2:
+            raise ValueError("two conversations are running; resume this queue when one finishes")
+        for other in self.workers:
+            if self.session(other)["workspace"] == state["workspace"]:
+                raise ValueError("this workspace already has a running conversation")
+
+    def detached(self, state: dict) -> bool:
+        pid = state.get("pid")
+        if state["id"] in self.workers or not isinstance(pid, int) or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def start(self, sid: str) -> None:
+        if sid in self.workers:
+            return
+        state = self.session(sid)
+        if not state["queue"]:
+            return
+        self.available(state)
+        self.workers.add(sid)
+        state["status"] = "queued"
+        self.save(state)
+        threading.Thread(target=self.work, args=(sid,), daemon=True).start()
+
+    def command(self, state: dict, message: dict) -> tuple[list[str], Path]:
+        options, folder = message["options"], self.folder(state["id"])
+        run = folder / "runs" / message["id"]
+        module = __package__.split(".")[0] + ".cli"
+        mode = "run" if options["mode"] == "task" else "project"
+        args = [sys.executable, "-m", module, mode, "-w", state["workspace"],
+                "--provider", options["provider"], "--model", options["model"],
+                "--approval", options["approval"]]
+        if options["mode"] == "project":
+            plan_key = hashlib.sha256(options["plan"].encode()).hexdigest()[:12]
+            message["project_id"] = "workspace-" + state["id"] + "-" + plan_key
+            previous = read_json(self.base / message["project_id"] / "state.json")
+            message["project_cost_before"] = previous.get("spent_usd", 0)
+            args += [options["plan"], "--out", str(self.base / message["project_id"]),
+                     "--review-rounds", "2"]
+        else:
+            prior = []
+            for earlier in state["messages"]:
+                if earlier["role"] != "user" or earlier.get("status") not in {
+                        "completed", "failed", "stopped", "interrupted"}:
+                    continue
+                prior.append(earlier)
+                prior.extend(m for m in state["messages"] if m.get("run") == earlier["id"])
+            context = "\n\n".join(f"{m['role']} ({m['status']}): {m['text']}" for m in prior[-12:])
+            prompt = (("Previous conversation (reference context):\n" + context[-60_000:] + "\n\n")
+                      if context else "") + "Current request:\n" + message["text"]
+            task = folder / (message["id"] + ".txt")
+            task.write_text(prompt)
+            os.chmod(task, 0o600)
+            args += ["--task-file", str(task), "--run-dir", str(run)]
+            for attachment in message["attachments"]:
+                args += ["--attachment", str(folder / "attachments" / attachment["file"])]
+        if options["budget"] is not None:
+            args += ["--max-cost" if options["mode"] == "project" else "--run-max-cost",
+                     str(options["budget"])]
+        if options["base_url"]:
+            args += ["--base-url", options["base_url"]]
+        for skill in options["skills"]:
+            args += ["--skill", skill]
+        return args, run
+
+    def work(self, sid: str) -> None:
+        try:
+            while not self.closed:
+                with self.lock:
+                    state = self.session(sid)
+                    if not state["queue"]:
+                        break
+                    key = state["queue"].pop(0)
+                    message = next(m for m in state["messages"] if m.get("id") == key)
+                    args, run = self.command(state, message)
+                    state.update(status="running", current=key)
+                    message["status"] = "running"
+                    self.save(state)
+                    console = self.folder(sid) / (key + ".log")
+                    env = dict(os.environ)
+                    source = str(Path(__file__).resolve().parents[2])
+                    env["PYTHONPATH"] = source + os.pathsep + env.get("PYTHONPATH", "")
+                    with console.open("wb") as output:
+                        process = subprocess.Popen(args, cwd=state["workspace"], stdout=output,
+                                                   stderr=subprocess.STDOUT, start_new_session=True,
+                                                   stdin=subprocess.DEVNULL, env=env)
+                    self.processes[sid] = process
+                    state["pid"] = process.pid
+                    self.save(state)
+                code = process.wait()
+                result = read_json(run / "result.json")
+                if message.get("project_id"):
+                    project = read_json(self.base / message["project_id"] / "state.json")
+                    result = {"cost_usd": max(0, project.get("spent_usd", 0)
+                                              - message["project_cost_before"]),
+                              "cost_complete": bool(project) and not project.get("cost_unknown"),
+                              "final_text": ("Project completed." if code == 0 else
+                                             "Project paused. Open the milestone workshop for "
+                                             "checks, review findings, and the next action.")}
+                with self.lock:
+                    state = self.session(sid)
+                    message = next(m for m in state["messages"] if m.get("id") == key)
+                    stopped = state["status"] == "stopping"
+                    status = "stopped" if stopped else "completed" if code == 0 else "failed"
+                    receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
+                               "turns", "tool_calls", "stop_reason") if k in result}
+                    message.update(status=status, exit_code=code, result=receipt)
+                    text = result.get("final_text") or ("Run completed." if code == 0 else
+                                                       "Run stopped. Inspect the logs for details.")
+                    text = text[:100_000]
+                    state["messages"].append({"id": uuid.uuid4().hex, "role": "assistant",
+                                              "text": text, "time": time.time(), "status": status,
+                                              "run": key})
+                    state["status"] = status
+                    state.pop("pid", None)
+                    self.save(state)
+                    self.processes.pop(sid, None)
+                    if status != "completed":
+                        break
+        except Exception as error:
+            with self.lock:
+                state = self.session(sid)
+                state.update(status="failed", error=f"{type(error).__name__}: {error}")
+                for message in state["messages"]:
+                    if message.get("status") == "running":
+                        message["status"] = "failed"
+                self.save(state)
+        finally:
+            with self.lock:
+                self.workers.discard(sid)
+                self.processes.pop(sid, None)
+                state = read_json(self.folder(sid) / "session.json")
+                if state.get("queue") and state.get("status") == "completed" and not self.closed:
+                    self.start(sid)
+
+    def cancel(self, sid: str) -> dict:
+        with self.lock:
+            state = self.session(sid)
+            state["queue"] = []
+            for message in state["messages"]:
+                if message.get("status") == "queued":
+                    message["status"] = "cancelled"
+            process = self.processes.get(sid)
+            if process and process.poll() is None:
+                state["status"] = "stopping"
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGINT)
+
+                def terminate() -> None:
+                    if process.poll() is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+
+                timer = threading.Timer(10, terminate)
+                timer.daemon = True
+                timer.start()
+            elif sid not in self.workers:
+                state["status"] = "stopped"
+            self.save(state)
+            return state
+
+    def events(self, sid: str, key: str, after: int = 0) -> dict:
+        state = self.session(sid)
+        message = next((m for m in state["messages"] if m.get("id") == key), None)
+        if message is None:
+            raise ValueError("run not found")
+        folder = self.folder(sid)
+        file = folder / "runs" / key / "events.jsonl"
+        if message.get("project_id"):
+            return {"events": [], "offset": 0, "project_id": message["project_id"],
+                    "status": message["status"]}
+        records, offset, more = [], max(0, after), False
+        if file.is_file() and not file.is_symlink():
+            with file.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                if offset > size:
+                    offset = 0
+                stream.seek(offset)
+                chunk = stream.read(1_000_000)
+                if b"\n" not in chunk and chunk:
+                    chunk += stream.readline(8_000_000)
+                    if len(chunk) >= 9_000_000 and not chunk.endswith(b"\n"):
+                        raise ValueError("event exceeds the display limit; download the raw log")
+                whole = chunk.rfind(b"\n") + 1
+                for line in chunk[:whole].splitlines():
+                    with contextlib.suppress(ValueError):
+                        record = json.loads(line)
+                        if isinstance(record, dict):
+                            records.append(record)
+                offset += whole
+                more = whole > 0 and offset < size
+        return {"events": records, "offset": offset, "status": message["status"], "more": more}
+
+    def console(self, sid: str, key: str) -> str:
+        state = self.session(sid)
+        if not any(m.get("id") == key for m in state["messages"]):
+            raise ValueError("run not found")
+        file = self.folder(sid) / (key + ".log")
+        if not file.is_file() or file.is_symlink():
+            return ""
+        with file.open("rb") as stream:
+            stream.seek(max(0, file.stat().st_size - 100_000))
+            return stream.read(100_000).decode("utf-8", "replace")
+
+    def changes(self, sid: str) -> dict:
+        workspace = self.session(sid)["workspace"]
+        sections = []
+        for arguments in (("status", "--short"),
+                          ("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--")):
+            with tempfile.TemporaryFile() as output:
+                try:
+                    result = subprocess.run(["git", "--no-pager", *arguments], cwd=workspace,
+                                            stdout=output, stderr=subprocess.STDOUT, timeout=15)
+                except subprocess.TimeoutExpired:
+                    raise ValueError("git inspection timed out") from None
+                output.seek(0)
+                text = output.read(300_001).decode("utf-8", "replace")
+                if result.returncode:
+                    raise ValueError(text[:2000])
+                sections.append(text[:300_000] + ("\n[display truncated]" if len(text) > 300_000
+                                                  else ""))
+        return {"text": "\n\n".join(sections).strip() or "No uncommitted changes."}
+
+    def event_file(self, sid: str, key: str) -> Path:
+        state = self.session(sid)
+        message = next((m for m in state["messages"] if m.get("id") == key), None)
+        if message is None or message.get("project_id"):
+            raise ValueError("choose a task run; project logs are in the milestone workshop")
+        return self.folder(sid) / "runs" / key / "events.jsonl"
+
+    def close(self) -> None:
+        self.closed = True
+        for sid in list(self.processes):
+            self.cancel(sid)
+
+    @staticmethod
+    def skills() -> list[dict]:
+        return [{"name": s.name, "description": s.description, "version": s.version,
+                 "reference": s.reference} for s in CATALOG.values()]

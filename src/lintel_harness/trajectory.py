@@ -7,6 +7,7 @@ import os
 import stat
 import threading
 import time
+import uuid
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,9 @@ class RunLogger:
         self.dir = run_dir
         self.echo = echo
         self.write_error: str | None = None  # first failed write; logging never stops the run
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._stream = uuid.uuid4().hex
+        self._seq = 0
         self.t0 = time.time()
         if self.dir is not None:
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -86,8 +89,11 @@ class RunLogger:
                 self.write_error = self.write_error or f"{name}: {e}"
 
     def event(self, kind: str, /, **data: Any) -> None:
-        rec = {"t": round(time.time() - self.t0, 3), "type": kind, **data}
-        self._append("events.jsonl", rec)
+        with self._lock:
+            self._seq += 1
+            rec = {"t": round(time.time() - self.t0, 3), "type": kind, **data,
+                   "id": f"{self._stream}:{self._seq}", "seq": self._seq, "time": time.time()}
+            self._append("events.jsonl", rec)
         if self.echo:
             print(_format_echo(rec), flush=True)
 

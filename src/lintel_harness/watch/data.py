@@ -302,6 +302,9 @@ class _Run:
         self.unpriced = False  # a model call that carried no cost: the sum is then a lower bound
         self.moments: list[dict[str, Any]] = []
         self.moment_count = 0
+        self.active_calls: dict[str, dict[str, Any]] = {}
+        self.precise_activity = False
+        self.seen_events: set[str] = set()
 
     def read(self) -> None:
         for _ in range(ROUNDS):
@@ -355,6 +358,11 @@ class _Run:
         return turn
 
     def _event(self, e: dict[str, Any]) -> None:
+        identity = e.get("id")
+        if isinstance(identity, str):
+            if identity in self.seen_events:
+                return
+            self.seen_events.add(identity)
         kind = e.get("type")
         self.t = max(self.t, _n(e.get("t")) or 0.0)
         if kind in COSTED:
@@ -370,6 +378,7 @@ class _Run:
             planning = cfg.get("planning")
             self.start = {
                 "model": model, "provider": provider,
+                "pricing": e.get("pricing") if isinstance(e.get("pricing"), dict) else {},
                 "window": _n(cfg.get("context_window")), "tier": _s(cfg.get("tier"), 12),
                 "planning": planning if isinstance(planning, bool) else None,
                 "max_steps": _n(cfg.get("max_steps")),
@@ -394,7 +403,15 @@ class _Run:
                 if said:
                     self._said(turn, said)
             self.prompt = _i(e.get("prompt_tokens")) or self.prompt
+        elif kind == "tool_start":
+            self.precise_activity = True
+            key = _s(e.get("call_id"))
+            name = _s(e.get("name"))
+            self.active_calls[key] = {"state": "tool", "what": name,
+                                      "brief": brief(name, e.get("arguments")),
+                                      "place": place(name, e.get("arguments")), "call_id": key}
         elif kind == "tool_result":
+            self.active_calls.pop(_s(e.get("call_id")), None)
             self.tools += 1
             self.errors += bool(e.get("is_error"))
             calls = self._turn(e.get("turn"))["calls"]
@@ -432,6 +449,7 @@ class _Run:
         elif kind == "internal_error":
             self._moment(e, "trouble", _s(e.get("error")) or "Something broke in the harness.")
         elif kind == "run_end":
+            self.active_calls.clear()
             cost = _n(e.get("cost_usd"))
             self.end = {"stop_reason": _s(e.get("stop_reason"), 40), "turns": _n(e.get("turns")),
                         "cost": cost, "error": _s(e.get("error"), 400) or None}
@@ -623,7 +641,9 @@ class _Run:
         last = self.turns[shown[-1]] if shown else None
         if self.end:
             doing = {"state": "done", "what": self.end["stop_reason"] or "finished"}
-        elif last and any("seconds" not in c for c in last["calls"]):
+        elif self.active_calls:
+            doing = next(iter(self.active_calls.values()))
+        elif not self.precise_activity and last and any("seconds" not in c for c in last["calls"]):
             call = next(c for c in last["calls"] if "seconds" not in c)
             doing = {"state": "tool", "what": call["name"], "brief": call["brief"],
                      "place": call["place"]}
@@ -637,6 +657,7 @@ class _Run:
         return {
             "start": dict(self.start), "end": dict(self.end) if self.end else None,
             "plan": list(self.plan), "doing": doing,
+            "active_calls": list(self.active_calls.values()),
             "step": (active or {}).get("active") or (active or {}).get("content") or "",
             "totals": {"cost": None if self.unpriced else round(self.cost, 4),
                        "cost_known": round(self.cost, 4), "cost_unknown": self.unpriced,
@@ -1327,7 +1348,7 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
                                "tries": m["tries"], "round": len(reviews) + (role == "reviewer"),
                                **{k: view[k] for k in ("start", "end", "plan", "doing", "step",
                                                        "totals", "turns", "last_turn",
-                                                       "moments")}})
+                                                       "moments", "active_calls")}})
         elif status == "running" and not live:
             status = "stopped"  # the record says running, but no process is
         for r in reviews:
@@ -1416,6 +1437,33 @@ def run(base: Path, pid: str, stage: str, name: str, after: int = 0,
     if check is not None:
         out["check"] = check
     return out
+
+
+def event_fd(base: Path, pid: str, stage: str, name: str) -> int | None:
+    if _state(base, pid) is None or not all(SAFE.fullmatch(p) for p in (stage, name)):
+        return None
+    return _fd(base / pid / stage / name / "events.jsonl", base)
+
+
+def raw_events(base: Path, pid: str, stage: str, name: str, after: int = 0,
+               generation: str = "") -> dict[str, Any] | None:
+    fd = event_fd(base, pid, stage, name)
+    if fd is None:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        current = f"{info.st_dev}:{info.st_ino}"
+        reset = (generation and generation != current) or after > info.st_size
+        offset = 0 if reset else max(0, after)
+        stream.seek(offset)
+        chunk = stream.read(1_000_000)
+        if chunk and b"\n" not in chunk:
+            chunk += stream.readline(LINE)
+        whole = chunk.rfind(b"\n") + 1
+        events = [e for line in chunk[:whole].splitlines()
+                  if isinstance(e := _loads(line), dict)]
+        return {"events": events, "offset": offset + whole, "generation": current,
+                "reset": bool(reset), "more": whole > 0 and offset + whole < info.st_size}
 
 
 def _named(state: dict[str, Any], stage: str, name: str) -> bool:

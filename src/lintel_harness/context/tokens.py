@@ -48,6 +48,7 @@ class TokenCounter:
 
     def history_raw(self, history: History, tools_json: str) -> float:
         n = self.raw(history.system) + self.raw(tools_json) + self.raw(history.task)
+        n += 4096 * len(history.attachments)
         if history.summary:
             n += self.raw(history.summary.wrapped)
         n += sum(self.turn_raw(t) for t in history.turns)

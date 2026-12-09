@@ -161,6 +161,7 @@ class ClaudeCodeProvider(Provider):
     """Uses the logged-in Claude subscription through `claude -p`."""
 
     paper_equivalent = False  # structured output instead of native tools; no sampling control
+    cost_basis = "subscription_api_equivalent"
 
     def __init__(self, mc: ModelConfig, binary: str | None = None):
         self.mc = mc
@@ -235,7 +236,7 @@ class ClaudeCodeProvider(Provider):
 
     def _run(self, prompt: str, system: str, schema: dict | None, max_turns: int,
              max_tokens: int, model: str | None = None,
-             session: tuple[str, str] | None = None) -> dict:
+             session: tuple[str, str] | None = None, attachments: list[dict] | None = None) -> dict:
         model = model or self.model
         keep = (["--no-session-persistence"] if session is None else
                 ["--session-id" if session[0] == "new" else "--resume", session[1]])
@@ -248,6 +249,13 @@ class ClaudeCodeProvider(Provider):
             args += ["--json-schema", json.dumps(schema)]
         if self.mc.effort:
             args += ["--effort", self.mc.effort]
+        if attachments:
+            from ..media import image_blocks
+
+            args[args.index("--output-format") + 1] = "stream-json"
+            args += ["--input-format", "stream-json", "--verbose"]
+            prompt = json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": prompt}, *image_blocks(attachments)]}}) + "\n"
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)
         timeout = 1800.0
@@ -267,7 +275,12 @@ class ClaudeCodeProvider(Provider):
             (p / f"{os.getpid()}-{id(self)}-{self.calls:04d}.json").write_text(json.dumps(
                 {"argv": args[:3] + args[5:], "stdout": r.stdout, "stderr": r.stderr[-4000:]}))
         try:
-            data = json.loads(r.stdout)
+            if attachments:
+                records = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+                data = next((x for x in reversed(records)
+                             if isinstance(x, dict) and x.get("type") == "result"), None)
+            else:
+                data = json.loads(r.stdout)
             if not isinstance(data, dict):
                 raise json.JSONDecodeError("not a JSON object", r.stdout, 0)
             if session is not None:
@@ -490,7 +503,12 @@ class ClaudeCodeProvider(Provider):
                 self._guarded(lambda: self.check_stop(usage), usage)  # counting the tries so far
             prompt, session, keys = self._prompt(history, nudge)
             try:
-                data = self._run(prompt, system, RESPONSE_SCHEMA, 6, max_tokens, model, session)
+                media = history.attachments if not session or session[0] == "new" else []
+                if media:
+                    data = self._run(prompt, system, RESPONSE_SCHEMA, 6, max_tokens, model, session,
+                                     attachments=media)
+                else:
+                    data = self._run(prompt, system, RESPONSE_SCHEMA, 6, max_tokens, model, session)
             except ProviderError as e:
                 usage.add(e.usage or Usage())
                 self._drop_session()  # a failed call leaves the session in an unknown state

@@ -73,6 +73,11 @@ class OpenAICompatProvider(Provider):
     def render(self, history: History) -> list[dict]:
         msgs: list[dict[str, Any]] = [{"role": "system", "content": history.system},
                                       {"role": "user", "content": history.task}]
+        if history.attachments:
+            msgs[1]["content"] = [{"type": "text", "text": history.task}] + [
+                {"type": "image_url", "image_url": {
+                    "url": f"data:{a['media_type']};base64,{a['data']}"}}
+                for a in history.attachments]
         if history.summary:
             msgs.append({"role": "user", "content": history.summary.wrapped})
         for t in history.turns:
