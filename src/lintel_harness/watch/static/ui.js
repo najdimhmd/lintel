@@ -28,6 +28,7 @@
     you: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.400 3.600-7 8-7s8 2.600 8 7"/>',
     shield: '<path d="M12 3 5 6v6c0 4.500 3 7.500 7 9 4-1.500 7-4.500 7-9V6Z"/>',
     moon: '<path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500Z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',
     back: '<path d="M9 7 4 12l5 5"/><path d="M4 12h11a5 5 0 0 1 0 10h-2"/>',
     box: '<path d="m12 3 8 4.500v9L12 21l-8-4.500v-9Z"/><path d="m4 7.500 8 4.500 8-4.500M12 12v9"/>',
     gear: '<circle cx="12" cy="12" r="3.200"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M5.300 18.700l2.100-2.100M16.600 7.400l2.100-2.100"/>',
@@ -190,13 +191,39 @@
     done: ["ok", "finished"], idle: ["dim", "not started"], waiting: ["warn", "asleep"], yours: ["warn", "your turn"],
     ready: ["info", "written"], planned: ["dim", "not written yet"]};
   function statusPill(s) { var x = STATUS[s] || ["info", s]; return pill(x[0], x[1]); }
+  function navigation() {
+    var header = document.getElementById("app-header");
+    if (!header) return;
+    var path = location.pathname, params = new URLSearchParams(location.search);
+    var project = path.startsWith("/p/") ? decodeURIComponent(path.slice(3)) : params.get("project");
+    var session = params.get("session"), suffix = session ? "?session=" + encodeURIComponent(session) : "";
+    var logPath = "/logs" + (project ? "?project=" + encodeURIComponent(project) : suffix);
+    var nav = h("nav.app-nav", {"aria-label": "Main navigation"});
+    [["Workspace", "/workspace" + suffix, "home", path === "/workspace"],
+      ["Builds", "/", "build", path === "/" || path.startsWith("/p/")],
+      ["Logs", logPath, "list", path === "/logs"]].forEach(function (item) {
+      var link = h("a", {"aria-current": item[3] ? "page" : null}, icon(item[2]), item[0]);
+      link.href = item[1]; link.dataset.nav = item[0].toLowerCase(); add(nav, link);
+    });
+    var themes = h("div.theme-control", {role: "group", "aria-label": "Color theme"});
+    ["dark", "light"].forEach(function (mode) {
+      add(themes, h("button.theme-choice", {type: "button", "data-theme-choice": mode,
+        "aria-pressed": String(document.documentElement.dataset.theme === mode)},
+        icon(mode === "dark" ? "moon" : "sun"), h("span", mode === "dark" ? "Dark" : "Light")));
+    });
+    fill(header, h("a.app-logo", {href: "/workspace", "aria-label": "Lintel workspace"},
+      h("span.app-logo-mark", {"aria-hidden": "true"}, "⌜"), "Lintel"), nav, themes);
+  }
   function theme() {
     document.addEventListener("click", function (e) {
-      var t = e.target.closest && e.target.closest("[data-theme-toggle]");
+      var t = e.target.closest && e.target.closest("[data-theme-choice], [data-theme-toggle]");
       if (!t) return;
-      var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      var next = t.dataset.themeChoice || (document.documentElement.dataset.theme === "light" ? "dark" : "light");
       document.documentElement.dataset.theme = next;
       document.cookie = "room=" + next + "; path=/; max-age=31536000; samesite=lax";
+      document.querySelectorAll("[data-theme-choice]").forEach(function (button) {
+        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === next));
+      });
     });
   }
   // the one dialog: a title, and whatever the caller built from text
@@ -226,5 +253,5 @@
   window.HW = {$: function (id) { return document.getElementById(id); }, icon: icon, h: h, add: add, fill: fill, money: money, span: span, ago: ago, clock: clock,
     count: count, thousands: thousands, nameOf: nameOf, tone: tone, get: get, still: still, set: set, buddy: buddy, art: art, makerBadge: makerBadge, pill: pill,
     statusPill: statusPill, confetti: confetti, SVG: SVG, show: show};
-  theme(); dialogs();
+  navigation(); theme(); dialogs();
 })();

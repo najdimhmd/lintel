@@ -691,8 +691,8 @@ def test_stations_runs_steps_cards_and_the_bar_answer_a_click(site, demo, monkey
     out.linked = snap();
     out.menu = all("#here .menu a").map(a => a.getAttribute("href"));
     const theme = () => d().documentElement.dataset.theme;
-    out.themes = [theme()]; q("[data-theme-toggle]").click(); out.themes.push(theme());
-    q("[data-theme-toggle]").click(); out.themes.push(theme());
+    out.themes = [theme()]; q('[data-theme-choice="light"]').click(); out.themes.push(theme());
+    q('[data-theme-choice="dark"]').click(); out.themes.push(theme());
 """)
     assert out["start"]["mode"] == "rest" and out["start"]["hash"] == ""
     assert "review round 1" in out["station"]["who"] and out["station"]["at"] == "save"
@@ -770,7 +770,7 @@ def test_the_page_puts_run_text_on_screen_as_text_never_as_markup():
     page = (server.STATIC / "index.html").read_text()
     assert "<script>" not in page and "onclick" not in page and "style=" not in page
     assert re.findall(r'<script src="([^"]+)"', page) == ["/theme.js", "/ui.js", "/room.js"]
-    assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', page) == ["/room.css", "/buddy.css"]
+    assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', page) == ["/room.css", "/buddy.css", "/app.css"]
 
 
 def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
@@ -782,7 +782,7 @@ def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
             with urllib.request.urlopen(site + path, timeout=5) as r:
                 assert r.status == 200 and len(r.read()) > 200, path
     assert sorted(p.name for p in server.STATIC.iterdir()) == [
-        "buddy.css", "index.html", "room.css", "room.js", "theme.js", "ui.js",
+        "app.css", "buddy.css", "index.html", "room.css", "room.js", "theme.js", "ui.js",
         "workspace.css", "workspace.html", "workspace.js"]
     for old in ("/watch.js", "/stage.js", "/watch.css", "/stage.css"):
         with pytest.raises(urllib.error.HTTPError):

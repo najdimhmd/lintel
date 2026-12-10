@@ -4,21 +4,23 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Workspace · Lintel</title>
 <link rel="icon" href="/kit/logo.svg"><link rel="stylesheet" href="/workspace.css">
-<link rel="stylesheet" href="/buddy.css"><script src="/theme.js"></script>
+<link rel="stylesheet" href="/buddy.css"><link rel="stylesheet" href="/app.css"><script src="/theme.js"></script>
 </head>
-<body>
+<body class="workspace-page">
+<header class="app-header" id="app-header"></header>
 <div class="shell">
  <aside class="sidebar">
-  <a class="brand" href="/workspace"><span class="brand-mark">L</span><strong>Workspace</strong></a>
+  <div class="sidebar-heading"><h2>Workspace</h2><p>Your conversations and builds</p></div>
   <button id="new-session" class="primary">＋ New conversation</button>
-  <p class="eyebrow">YOUR PROJECTS</p><nav id="sessions" aria-label="Conversations"></nav>
-  <footer><a href="/">All project builds ↗</a><button data-theme-toggle>Light / dark</button></footer>
+  <section class="sidebar-section"><h3>Conversations</h3><nav id="sessions" aria-label="Conversations"></nav></section>
+  <section class="sidebar-section sidebar-builds"><div class="sidebar-section-heading"><h3>Project builds</h3><a href="/" class="view-all">View all</a></div><nav id="project-shortcuts" aria-label="Recent project builds"></nav></section>
+  <footer><span class="local-dot" aria-hidden="true"></span>Local workspace</footer>
  </aside>
  <main class="main">
   <header class="topbar"><div><h1 id="title">Your next idea starts here</h1><p id="workspace-path">Choose a workspace to get started.</p></div><span id="connection" role="status">Connecting</span></header>
   <nav class="tabs" aria-label="Workspace views">
    <button data-view="workspace" aria-pressed="true">Workspace</button><button data-view="preview" aria-pressed="false">Preview</button>
-   <button data-view="changes" aria-pressed="false">Changes</button><a id="logs-link" href="/logs">Logs ↗</a>
+   <button data-view="changes" aria-pressed="false">Changes</button><a id="logs-link" href="/logs">Logs</a>
    <span class="spacer"></span><span id="spend">No usage yet</span>
   </nav>
   <div id="notice" role="status" hidden></div>
@@ -30,7 +32,7 @@
      <label class="sr-only" for="prompt">Your message</label><textarea id="prompt" rows="3" placeholder="What would you like to build? Paste an image or drop a reference here."></textarea>
      <div class="composer-tools"><button type="button" id="attach" aria-label="Attach files">＋ Attach</button><button type="button" id="options-button">Run options</button><span class="spacer"></span><button type="button" id="stop" hidden>Stop</button><button type="submit" class="primary" id="send">Send ↑</button></div>
      <input type="file" id="files" multiple hidden accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.ts,.toml,.yaml,.yml">
-     <p class="composer-hint" id="composer-hint">⌘/Ctrl + Enter to send · Text drafts and attachments are saved in this browser.</p>
+     <p class="composer-hint" id="composer-hint">⌘/Ctrl + Enter to send · Drafts saved on this device</p>
     </form>
    </section>
    <section class="right-pane" aria-label="Project activity">
@@ -62,7 +64,7 @@
    </section>
   </div>
   <section id="logs-panel" hidden>
-   <div class="panel-heading"><h2>Recorded events</h2><a id="back-workspace" href="/workspace">Back to workspace ↗</a></div>
+   <div class="panel-heading"><h2>Recorded events</h2><a id="back-workspace" href="/workspace">Back to workspace</a></div>
    <div class="log-tools"><label>Run <select id="log-run"></select></label><label>Filter <input id="log-filter" placeholder="Tool, error, command…"></label><button id="log-copy">Copy visible</button><a id="log-download">Download complete events</a></div>
    <p class="hint" id="log-scope">Events are keyed by recorded identity. Repeated tool calls remain separate.</p><div id="full-log"></div><button id="more-logs">Show more</button><details><summary>Process console</summary><pre id="console"></pre></details>
   </section>

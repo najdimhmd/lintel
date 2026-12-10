@@ -5,9 +5,10 @@
   const params = new URLSearchParams(location.search);
   const logs = location.pathname === "/logs";
   let projectId = logs ? params.get("project") : null, projectGeneration = "", polling = false;
-  let sid = params.get("session"), state, token, sessions = [], skills = [], draft = [], requestId, stream;
+  let sid = params.get("session"), state, token, sessions = [], projects = [], skills = [], draft = [], requestId, stream;
   let runKey, offset = 0, events = [], identities = new Set(), active = new Map(), phase = "idle";
   let visible = 150, follow = true, busy = false, version = "", selectedView = "workspace", attached = 0;
+  let projectsUpdated = 0, sidebarVersion = "";
   let streamEpoch = 0, lastActivity = Date.now(), lastPlace = "board", options;
   const defaults = {provider: "claude-code", model: "claude-opus-5-5", approval: "deny", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
   try { options = {...defaults, ...JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}")}; } catch (_) { options = {...defaults}; }
@@ -69,11 +70,28 @@
     } finally { attached--; drawAttachments(); await saveDraft(); }
   }
   function sidebar() {
+    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace]), projects.map(item => [item.id, item.name, item.status, item.passed, item.milestones])]);
+    if (signature === sidebarVersion) return;
+    sidebarVersion = signature;
     $("sessions").replaceChildren(...sessions.map(item => {
       const button = el("button", item.title); button.setAttribute("aria-current", String(item.id === sid));
       button.append(el("small", item.status + " · " + item.workspace.split("/").filter(Boolean).pop()));
       button.onclick = handle(() => choose(item.id)); return button;
     }));
+    if (!sessions.length) $("sessions").append(el("p", "No conversations yet", "empty-conversations"));
+    $("project-shortcuts").replaceChildren(...projects.slice(0, 6).map(item => {
+      const link = el("a"); link.href = "/p/" + encodeURIComponent(item.id);
+      link.dataset.running = String(item.status === "running");
+      link.append(el("span", item.name), el("small", item.status + " · " + item.passed + " / " + item.milestones + " milestones"));
+      return link;
+    }));
+    if (!projects.length) $("project-shortcuts").append(el("p", "No project builds yet", "empty-conversations"));
+  }
+  async function refreshProjects() {
+    projectsUpdated = Date.now();
+    const value = await api("/api/projects");
+    projects = (value.projects || []).slice().sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || (b.updated || 0) - (a.updated || 0));
+    sidebar();
   }
   async function choose(id) {
     if (projectId) { location.href = "/logs?session=" + id; return; }
@@ -84,6 +102,8 @@
   function renderSession(next) {
     state = next;
     $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
+    document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
+    document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
     $("stop").hidden = !["running", "queued", "stopping"].includes(next.status);
     $("send").textContent = $("stop").hidden ? "Send ↑" : "Queue ↑";
@@ -327,10 +347,12 @@
     if (!sid && sessions.length && !projectId) sid = sessions[0].id;
     await restoreDraft(); sidebar(); await refresh(); if (!sid) connected(true, "Connected · local");
   }
+  refreshProjects().catch(() => { $("project-shortcuts").replaceChildren(el("p", "Build list unavailable", "empty-conversations")); });
   init().catch(error => { connected(false, "Could not connect"); notice(error.message); });
   setInterval(async () => {
     if (polling) return;
     polling = true;
+    if (Date.now() - projectsUpdated > 20000) refreshProjects().catch(() => {});
     try {
       await refresh(); const list = await api("/api/workspace"); sessions = list.sessions; token = list.token; sidebar();
       const project = state?.messages.find(m => m.id === runKey)?.project_id; if (project) await projectView(project);

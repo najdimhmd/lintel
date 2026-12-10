@@ -1,0 +1,207 @@
+/* Shared colors, typography, navigation, and control sizes for every application view. */
+:root {
+  color-scheme: dark;
+  --bg: #14191c;
+  --bg2: #171e21;
+  --panel: #1b2226;
+  --panel2: #242e33;
+  --line: #334148;
+  --line2: #4a5c62;
+  --ink: #e9eeed;
+  --mut: #a4b3b6;
+  --dim: #9aadae;
+  --acc: #afd9c8;
+  --acc2: var(--acc);
+  --ok: #a9d8b7;
+  --warn: #e6c08b;
+  --bad: #ffac9f;
+  --live: #a1cbd2;
+  --on: #16382d;
+  --brand: var(--acc);
+  --warm: #dbb78b;
+  --grid: #a4b3b60b;
+  --f1: #b39170;
+  --f2: #665044;
+  --f3: #8d7059;
+  --scr: #263a3b;
+  --paper: #e3e7dc;
+  --wall: #263332;
+  --wall2: #1c2928;
+  --plank: #3b3029;
+  --plank2: #302820;
+  --trim: #78624e;
+  --lampl: #dbb78b12;
+  --shadow: 0 16px 40px #0002;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --control-height: 40px;
+  --control-radius: 8px;
+  --header-height: 64px;
+  --text: var(--ink);
+  --muted: var(--mut);
+  --raised: var(--panel2);
+  --accent: var(--acc);
+  --accent-ink: var(--on);
+  --error: var(--bad);
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --bg: #f0f2ef;
+  --bg2: #e9eeea;
+  --panel: #fafbf8;
+  --panel2: #e7ece7;
+  --line: #cdd8d1;
+  --line2: #a8bab0;
+  --ink: #263a38;
+  --mut: #536c66;
+  --dim: #5b706a;
+  --acc: #286b54;
+  --ok: #286b54;
+  --warn: #89602b;
+  --bad: #a52f2f;
+  --live: #2d6d78;
+  --on: #ffffff;
+  --warm: #8c6137;
+  --grid: #263a380b;
+  --f1: #cbb08e;
+  --f2: #8b735f;
+  --f3: #decbad;
+  --scr: #263a3b;
+  --paper: #fafbf8;
+  --wall: #e3ebe3;
+  --wall2: #d5e0d6;
+  --plank: #e4cfaf;
+  --plank2: #d6be9c;
+  --trim: #af9472;
+  --lampl: #dbb78b18;
+  --shadow: 0 16px 40px #263a3810;
+}
+body {background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+button,input,textarea,select {font-family:inherit}
+button,.tool {touch-action:manipulation}
+button:disabled {cursor:not-allowed;opacity:.5}
+:focus-visible {outline:2px solid var(--acc);outline-offset:3px}
+.app-header {position:sticky;inset-block-start:0;z-index:50;display:flex;align-items:center;gap:32px;min-height:var(--header-height);padding:10px 24px;background:var(--panel);border-block-end:1px solid var(--line);flex-shrink:0}
+.app-logo {display:inline-flex;align-items:center;gap:10px;color:var(--ink);font-size:17px;font-weight:650;letter-spacing:-.04em;text-decoration:none;min-height:40px;flex-shrink:0}
+.app-logo:hover {text-decoration:none}
+.app-logo-mark {display:grid;place-items:center;width:30px;height:30px;border:1px solid var(--line2);border-radius:9px;font-size:18px;font-weight:500;color:var(--warm);background:var(--bg)}
+.app-nav {display:flex;align-items:center;gap:4px;min-width:0}
+.app-nav a {display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid transparent;border-radius:var(--control-radius);color:var(--mut);font-size:13px;font-weight:550;text-decoration:none}
+.app-nav a:hover {background:var(--panel2);color:var(--ink);text-decoration:none}
+.app-nav a[aria-current=page] {background:var(--panel2);border-color:var(--line);color:var(--acc)}
+.app-header svg {width:17px;height:17px;flex:none}
+.theme-control {margin-inline-start:auto;display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.theme-control button {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--mut);font-size:12px;line-height:1.3;cursor:pointer}
+.theme-control button:hover {color:var(--ink);background:var(--panel2)}
+.theme-control button[aria-pressed=true] {background:var(--panel2);color:var(--ink);border-color:var(--line);box-shadow:0 1px 3px #0001}
+.tool,.workspace-page button:not(.station):not(.theme-choice),.workspace-page .preview-tools a,.workspace-page .log-tools>a,.workspace-page .dialog-actions button {min-height:var(--control-height);height:auto;padding:8px 12px;border-radius:var(--control-radius);font-size:13px;font-weight:500;line-height:1.4}
+.tool {background:var(--panel);color:var(--mut);border-color:var(--line)}
+.tool:hover,.workspace-page button:not(.primary):not(.station):not(.theme-choice):hover {background:var(--panel2);border-color:var(--line2);color:var(--ink)}
+.workspace-page button.primary {background:var(--acc);color:var(--on);border:1px solid transparent;font-weight:600}
+.workspace-page button.primary:hover {background:color-mix(in srgb,var(--acc) 90%,var(--ink))}
+.workspace-page input:not([type=checkbox]):not([type=file]),.workspace-page select {min-height:var(--control-height);padding:9px 12px;border-radius:var(--control-radius);font-size:13px;line-height:1.5}
+.workspace-page label {font-size:13px}
+.workspace-page {height:auto;overflow:auto;display:block}
+.workspace-page .shell {grid-template-columns:236px minmax(0,1fr);min-height:calc(100dvh - var(--header-height))}
+.workspace-page .sidebar {overflow-y:auto;padding:24px 16px;gap:22px;height:calc(100dvh - var(--header-height));top:var(--header-height)}
+.sidebar-heading h2 {font-size:15px;line-height:1.4;font-weight:600}
+.sidebar-heading p {margin-block-start:4px;color:var(--mut);font-size:12px}
+.sidebar-section {min-height:0}
+.sidebar-section h3 {font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin:0 8px 8px}
+.sidebar-section-heading {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.sidebar-section-heading .view-all {font-size:12px;display:inline-flex;align-items:center;min-height:36px;padding-inline:8px;margin-block-start:-10px}
+.sidebar .sidebar-section nav {display:flex;flex-direction:column;gap:4px;max-height:26vh;overflow:auto}
+.sidebar nav a,.sidebar nav button {display:block;text-align:start;min-width:0;width:100%;padding:10px 12px;border:1px solid transparent;border-radius:8px;background:transparent;text-decoration:none;color:var(--ink);font-size:13px;line-height:1.5}
+.sidebar nav a:hover,.sidebar nav button:hover {text-decoration:none;background:var(--panel2)}
+.sidebar nav a span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sidebar nav a small,.sidebar nav button small {display:block;margin-block-start:3px;font-size:11px;color:var(--mut)}
+.sidebar nav a[data-running=true] {border-color:color-mix(in srgb,var(--acc) 40%,var(--line));background:color-mix(in srgb,var(--acc) 6%,var(--panel))}
+.sidebar .empty-conversations {padding:6px 8px;color:var(--mut);font-size:12px}
+.workspace-page .sidebar footer {margin-block-start:auto;border-block-start:1px solid var(--line);padding:16px 8px 0;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
+.local-dot {width:6px;height:6px;border-radius:50%;background:var(--acc);flex:none}
+.workspace-page .topbar {padding:24px 28px 20px;min-height:88px}
+.workspace-page h1 {font-size:18px;line-height:1.4;font-weight:600}
+.workspace-page .topbar p {font-size:12px;line-height:1.5}
+.workspace-page .tabs {padding:0 28px 16px;gap:6px}
+.workspace-page .tabs button,.workspace-page .tabs a {display:inline-flex;align-items:center;min-height:40px;padding:8px 14px;margin:0;border:1px solid transparent;border-radius:8px;font-size:13px;line-height:1.4;color:var(--mut);text-decoration:none}
+.workspace-page .tabs button[aria-pressed=true] {border-color:var(--line);background:var(--panel2);color:var(--ink)}
+.workspace-page .tabs a:hover {background:var(--panel2);color:var(--ink)}
+.workspace-page .working-area {min-height:calc(100dvh - var(--header-height) - 145px);grid-template-columns:minmax(320px,1fr) minmax(380px,1fr)}
+.workspace-page .conversation,.workspace-page .right-pane {padding:28px}
+.workspace-page #messages {max-height:calc(100dvh - 475px);min-height:200px}
+.workspace-page #composer {padding:16px;border-radius:12px;box-shadow:none;margin-top:20px}
+.workspace-page textarea {font-size:14px;line-height:1.65;min-height:96px;resize:vertical}
+.workspace-page .composer-tools {gap:6px;padding-top:12px;border-top:1px solid var(--line)}
+.workspace-page .composer-tools button:not(.primary) {border:1px solid var(--line);background:var(--panel);color:var(--mut)}
+.workspace-page .composer-hint {font-size:11px;line-height:1.5;margin-top:12px}
+.workspace-page .welcome {padding:32px 4px}
+.workspace-page .welcome h2 {font-size:30px;line-height:1.25;margin:16px 0}
+.workspace-page .welcome p:not(.eyebrow) {font-size:14px;line-height:1.7}
+.workspace-page .message .message-text {font-size:14px;line-height:1.7}
+.workspace-page .message .message-meta {min-height:36px;font-size:12px}
+.workspace-page .message button {min-height:32px;padding:4px 10px;font-size:12px}
+.workspace-page .panel-heading h2 {font-size:18px}
+.workspace-page .panel-heading .eyebrow {font-size:11px;letter-spacing:.08em}
+.workspace-page .activity-heading button {border:1px solid var(--line);font-size:12px;padding:6px 10px;min-height:36px}
+.workspace-page .activity-caption {font-size:12px;line-height:1.6;padding-block:16px}
+.workspace-page .event {font-size:12px;line-height:1.6;padding-block:12px}
+.workspace-page .event time {font-size:11px}
+.workspace-page .preview-tools {gap:8px;font-size:13px}
+.workspace-page .preview-tools a,.workspace-page .log-tools>a {border:1px solid var(--line);text-decoration:none;color:var(--mut);display:inline-flex;align-items:center}
+.workspace-page .preview-tools a:hover,.workspace-page .log-tools>a:hover {background:var(--panel2);color:var(--ink)}
+.workspace-page dialog {border-radius:14px;padding:28px}
+.workspace-page .attachment button {min-width:32px;min-height:32px;padding:4px}
+.builds-page .bar {top:var(--header-height);min-height:64px;padding:12px 24px;gap:12px 20px;background:var(--bg);backdrop-filter:none}
+.builds-page .bar .here h1 {font-size:17px;line-height:1.4}
+.builds-page .bar .tools:has(#foryou[hidden]) {display:none}
+.builds-page .btn,.builds-page .seg button,.builds-page .run {min-height:var(--control-height);border-radius:var(--control-radius);font-size:13px}
+.builds-page .wall {padding-block:28px 40px;gap:24px}
+.builds-page .projects {gap:24px}
+.builds-page .livecard {border-radius:14px;background:var(--panel);box-shadow:none}
+.builds-page .proj {border-radius:14px;box-shadow:none}
+.builds-page .switch summary {min-height:40px;border-radius:8px}
+.builds-page .eyebrow {letter-spacing:.08em;color:var(--mut)}
+.builds-page .pill {height:26px;font-weight:500}
+.builds-page .sheet {border-radius:14px;box-shadow:var(--shadow)}
+@media(max-width:1200px) {
+  .workspace-page .shell {grid-template-columns:208px minmax(0,1fr)}
+  .workspace-page .working-area {grid-template-columns:1fr}
+  .workspace-page .conversation {border-right:0;border-bottom:1px solid var(--line)}
+  .workspace-page #messages {max-height:420px;min-height:140px}
+}
+@media(max-width:700px) {
+  :root {--control-height:44px}
+  .app-header {padding-inline:16px;gap:12px}
+  .app-nav a {padding-inline:10px;min-height:44px}
+  .theme-control button {min-height:38px;padding-inline:8px}
+  .theme-control button span {position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+  .builds-page .bar {padding:12px 16px}
+  .workspace-page .conversation,.workspace-page .right-pane {padding:20px}
+  .workspace-page .topbar {padding:20px}
+  .workspace-page .tabs {padding-inline:20px}
+}
+@media(max-width:600px) {
+  :root {--header-height:112px}
+  .app-header {display:grid;grid-template-columns:1fr auto;gap:6px 12px;padding-block:8px}
+  .app-nav {grid-row:2;grid-column:1 / -1;gap:4px}
+  .app-nav a {flex:1}
+  .theme-control {grid-row:1;grid-column:2}
+  .workspace-page .shell {display:block}
+  .workspace-page .sidebar {height:auto;position:static;display:flex;padding:16px 20px;gap:12px}
+  .sidebar-heading {display:none}
+  .workspace-page .sidebar>.primary {float:none;align-self:flex-start}
+  .sidebar .sidebar-section nav {flex-direction:row;max-height:none;overflow:auto;gap:6px}
+  .sidebar nav a,.sidebar nav button {flex:0 0 180px}
+  .sidebar .sidebar-section h3 {margin-inline:0}
+  .workspace-page .sidebar footer {display:none}
+  .workspace-page .topbar {padding-block:20px 16px}
+  .workspace-page .tabs button,.workspace-page .tabs a {padding-inline:12px}
+  .workspace-page .working-area {display:block}
+  .workspace-page textarea {font-size:16px}
+  .workspace-page .topbar {flex-wrap:wrap}
+  .workspace-page .topbar>div {min-width:0;flex:1 1 180px}
+  .workspace-page #messages {max-height:360px}
+  .workspace-page .welcome {padding:24px 0}
+  .workspace-page .welcome h2 {font-size:28px}
+  .workspace-page .log-tools {gap:12px}
+}

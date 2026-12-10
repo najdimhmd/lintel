@@ -1,11 +1,4 @@
 /* The control room. A build: top bar, the track of milestones, the floor where the workers walk, the feed and a column of cards. */
-:root{color-scheme:dark;--bg:#090b10;--bg2:#0d1017;--panel:#121620;--panel2:#181d2a;--line:#212737;--line2:#323a50;--grid:rgb(255 255 255/.045);
---ink:#e9ecf5;--mut:#a0a9bf;--dim:#6f7890;--acc:#8f7dff;--acc2:#b6abff;--ok:#3ddc97;--warn:#f5b942;--bad:#ff6b6b;--live:#4cc9f0;--brand:#b6abff;--on:#06110c;
---f1:#36426e;--f2:#232c4d;--f3:#4d5b90;--scr:#080d1b;--paper:#eef1f9;--wall:#1d2244;--wall2:#141732;--plank:#3b2a25;--plank2:#2a1e1b;--trim:#5a4130;--lampl:rgb(255 214 150/.11);
---mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Liberation Mono",monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-:root[data-theme=light]{color-scheme:light;--bg:#f4f6fa;--bg2:#edf0f6;--panel:#ffffff;--panel2:#f6f7fb;--line:#dfe3ed;--line2:#c6cddc;--grid:rgb(20 30 60/.07);
---f1:#b7c2e0;--f2:#8794bd;--f3:#dde4f5;--scr:#172037;--paper:#ffffff;--wall:#e6ebf8;--wall2:#d6def2;--plank:#e4cba6;--plank2:#d2b58b;--trim:#b08a5c;--lampl:rgb(255 190 90/.16);
---ink:#141926;--mut:#4a5468;--dim:#77819a;--acc:#5a48d8;--acc2:#5a48d8;--ok:#0d9460;--warn:#a96d09;--bad:#d03f3f;--live:#0b7fb3;--brand:#5a48d8;--on:#ffffff}
 *,*::before,*::after{box-sizing:border-box}
 html{height:100%;-webkit-text-size-adjust:100%}
 body{margin:0;min-height:100%;display:flex;flex-direction:column;background:radial-gradient(900px 520px at 12% -8%,color-mix(in oklab,var(--acc) 15%,transparent),transparent 70%),radial-gradient(900px 520px at 92% -6%,color-mix(in oklab,var(--live) 12%,transparent),transparent 70%),var(--bg);background-attachment:fixed;color:var(--ink);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
@@ -116,7 +109,7 @@ background:radial-gradient(130% 160% at 0 0,color-mix(in oklab,var(--live) 14%,t
 .seg{display:inline-flex;margin-inline-start:auto;padding:3px;border:1px solid var(--line2);border-radius:12px;background:var(--bg2)}
 .seg button{min-width:58px;min-height:40px;padding:0 12px;border-radius:9px;font-size:12.5px;font-weight:600;color:var(--mut);text-align:center;transition:background .15s,color .15s}
 .seg button:hover{color:var(--ink)}
-.seg button[aria-pressed=true]{background:var(--acc);color:#fff}
+.seg button[aria-pressed=true]{background:var(--acc);color:var(--on)}
 /* the store room: figures on the wall, a bay per build, a tower of crates per milestone, one crate per run */
 .store{position:relative;border-radius:18px;border:1px solid var(--line);overflow:clip;
 background:linear-gradient(180deg,transparent calc(100% - 58px),var(--plank) calc(100% - 58px),var(--plank2)),radial-gradient(ellipse 240px 280px at 18% 0,var(--lampl),transparent 70%),radial-gradient(ellipse 240px 280px at 50% 0,var(--lampl),transparent 70%),radial-gradient(ellipse 240px 280px at 82% 0,var(--lampl),transparent 70%),repeating-linear-gradient(90deg,transparent 0 119px,var(--grid) 119px 120px),linear-gradient(180deg,var(--wall2),var(--wall))}
@@ -353,7 +346,7 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 .say .btn{flex:none}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--line2);background:var(--panel);font-weight:600;font-size:13px}
 .btn:hover{border-color:var(--acc)}
-.btn.go{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.go{background:var(--acc);border-color:var(--acc);color:var(--on)}
 .btn svg{width:16px;height:16px}
 .track{overflow-x:auto;padding:8px 0 6px;scrollbar-width:thin}
 .track ol{display:flex;min-width:min-content}
@@ -381,7 +374,7 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 .run.warn{color:var(--warn);border-color:color-mix(in oklab,var(--warn) 45%,transparent)}
 .run.live{color:var(--live);border-color:var(--live);animation:glow 1s ease-in-out infinite alternate}
 .run.todo{opacity:.35}
-.run.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.run.on{background:var(--acc);border-color:var(--acc);color:var(--on)}
 
 /* THE WORKSHOP: furniture along the back wall, one piece per kind of tool; in front a belt that carries the milestone past five machines */
 .floor{position:relative;margin-top:6px;border:1px solid var(--line);border-radius:20px;overflow:clip;--ws:80px;--mw:92px;--pw:124px}
@@ -568,7 +561,7 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 .more{display:inline-flex;align-items:center;min-height:40px;color:var(--acc2);font:600 12.5px var(--sans)}
 .deck{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--line);background:var(--bg2)}
 .deck .tool{height:40px}
-.deck .tool.go{background:var(--acc);border-color:var(--acc);color:#fff}
+.deck .tool.go{background:var(--acc);border-color:var(--acc);color:var(--on)}
 .deck input[type=range]{flex:1 1 120px;min-width:0;height:40px;margin:0;accent-color:var(--acc)}
 .deck .at{flex:1 1 100%;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
 .none{color:var(--dim);font-size:13px}
@@ -634,5 +627,5 @@ background:radial-gradient(circle at 1px 1px,var(--grid) 1px,transparent 0) 0 0/
 pre.asked{white-space:pre-wrap;word-break:break-word;max-height:40vh;overflow:auto;padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:13px}
 #m-text .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 #m-text .acts .tool{height:44px;padding:0 18px}
-#m-text .acts .tool.go{background:var(--acc);border-color:var(--acc);color:#fff}
+#m-text .acts .tool.go{background:var(--acc);border-color:var(--acc);color:var(--on)}
 #m-text .note{min-height:1.2em;color:var(--mut);font-size:13px}
