@@ -204,6 +204,7 @@ def test_a_run_says_it_is_alive_while_it_works_and_not_after(tmp_path, repo):  #
     assert p.run() == DONE, p.logs
     assert seen[0]["said"]["pid"] == os.getpid() and seen[0]["said"]["waiting"] is None
     assert seen[0]["listed"]["status"] == "running" and seen[0]["listed"]["running"] == "first"
+    assert seen[0]["listed"]["now"]["title"] == "First file"
     agent = seen[0]["agents"][0]
     assert (agent["milestone"], agent["role"], agent["phase"], agent["attempt"], agent["tries"]) == (
         "first", "builder", "building", 1, 2)

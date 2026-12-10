@@ -139,6 +139,15 @@
     return el;
   }
   function fill(el) { el.textContent = ""; for (var i = 1; i < arguments.length; i++) add(el, arguments[i]); return el; }
+  function readableName(value) {
+    var text = String(value || "").replace(/[-_]+/g, " ").trim();
+    return text ? text[0].toUpperCase() + text.slice(1) : "Untitled project";
+  }
+  function projectName(project) {
+    var folder = String(project.workspace || "").split("/").filter(Boolean).pop();
+    var name = project.name || "";
+    return readableName(folder && (name === folder || name.startsWith(folder + "-")) ? folder : name);
+  }
   function money(n) { return n === null || n === undefined ? "n/a" : "$" + Number(n).toFixed(n < 10 ? 2 : n < 100 ? 1 : 0); }
   function span(s) {
     s = Math.round(Number(s) || 0);
@@ -252,6 +261,6 @@
 
   window.HW = {$: function (id) { return document.getElementById(id); }, icon: icon, h: h, add: add, fill: fill, money: money, span: span, ago: ago, clock: clock,
     count: count, thousands: thousands, nameOf: nameOf, tone: tone, get: get, still: still, set: set, buddy: buddy, art: art, makerBadge: makerBadge, pill: pill,
-    statusPill: statusPill, confetti: confetti, SVG: SVG, show: show};
+    projectName: projectName, readableName: readableName, statusPill: statusPill, confetti: confetti, SVG: SVG, show: show};
   navigation(); theme(); dialogs();
 })();

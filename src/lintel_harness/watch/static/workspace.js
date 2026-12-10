@@ -82,7 +82,8 @@
     $("project-shortcuts").replaceChildren(...projects.slice(0, 6).map(item => {
       const link = el("a"); link.href = "/p/" + encodeURIComponent(item.id);
       link.dataset.running = String(item.status === "running");
-      link.append(el("span", item.name), el("small", item.status + " · " + item.passed + " / " + item.milestones + " milestones"));
+      link.title = "Build: " + item.name;
+      link.append(el("span", HW.projectName(item)), el("small", item.status + " · " + item.passed + " / " + item.milestones + " milestones"));
       return link;
     }));
     if (!projects.length) $("project-shortcuts").append(el("p", "No project builds yet", "empty-conversations"));

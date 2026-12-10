@@ -981,7 +981,7 @@ def listing(base: Path) -> dict[str, Any]:
             plans[str(at)] = p  # a plan built twice: the copy in a real folder, then the newest
         # from the same read of the state: what is spent and what is still going then agree
         agents = _project(base, got, place=False)["agents"] if p["status"] == "running" else None
-        p["now"] = {k: agents[0][k] for k in ("role", "phase", "index", "doing")} | {
+        p["now"] = {k: agents[0][k] for k in ("role", "phase", "index", "doing", "title")} | {
             "maker": agents[0]["start"].get("maker", "")} if agents else None
         # what the runs still going have cost so far: the state file counts a run only when it ends
         p["going"] = round(sum(_n(a["totals"].get("cost_known")) or 0.0 for a in agents or []

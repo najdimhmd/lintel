@@ -47,7 +47,7 @@
   }
   function doingText(d, phase) {
     if (phase === "checking") return "waiting for the done-check";
-    if (!d || d.state !== "tool") return "asking the model";
+    if (!d || d.state !== "tool") return "planning the next action";
     return verb({name: d.what, place: d.place}).toLowerCase();
   }
   function short(path) { return String(path || "").replace(/^\/(?:Users|home)\/[^/]+\//, "~/"); }
@@ -137,7 +137,18 @@
   var METRIC = dict({cost: ["Cost", "Where the money went"], time: ["Time", "Where the time went"], runs: ["Runs", "How many runs each milestone took"]});
   var TEMP = /^\/(?:private\/)?(?:tmp|var\/folders)\//, IDLE = 600, RANK = ["running", "waiting", "yours", "failed", "stopped"];
   function isTemp(p) { return TEMP.test(p.workspace || ""); }
-  function nowText(n) { return (n.role === "reviewer" ? "reviewer" : "builder") + " on milestone " + n.index + " · " + doingText(n.doing, n.phase); }
+  function nowText(n, total) {
+    var task = n.title || (n.role === "reviewer" ? "Reviewing the work" : "Building the project");
+    if (n.phase === "checking") task = "Running checks · " + task;
+    else if (n.role === "reviewer" && n.title) task = "Reviewing · " + task;
+    return task + " · Step " + n.index + (total ? " of " + total : "");
+  }
+  function estimatedCost(p) {
+    var value = spentOf(p), incomplete = vagueOf(p);
+    var amount = incomplete && !value ? "Unavailable" : money(value || 0);
+    return h("span.cost-estimate", {title: "Recorded API-equivalent estimate, not a subscription invoice. Missing usage is excluded."},
+      "Est. API-equivalent cost: " + amount + (incomplete && value ? " · incomplete" : ""));
+  }
   function beads(p) {
     var box = h("span.beads", {"aria-hidden": "true"});
     for (var i = 0; i < Math.min(p.milestones, 24); i++) {
@@ -150,7 +161,7 @@
     return (p.branch || "no branch") + " · " + ago(p.updated);
   }
   function planRow(p) {
-    return h("a.plan", {href: "/p/" + p.id, "data-id": p.id, "data-f": "p:" + p.id}, h("span.lamp" + (LAMP[p.status] ? "." + LAMP[p.status] : "")), h("span.nm", p.name),
+    return h("a.plan", {href: "/p/" + p.id, "data-id": p.id, "data-f": "p:" + p.id}, h("span.lamp" + (LAMP[p.status] ? "." + LAMP[p.status] : "")), h("span.nm", W.readableName(p.name)),
       h("span.end", W.statusPill(p.status), h("span", p.passed + " of " + p.milestones + " · " + cash(spentOf(p), vagueOf(p)))),
       h("span.sub", beads(p), h("span.txt", p.now ? nowText(p.now) : restText(p))));
   }
@@ -328,8 +339,8 @@
     if (busy.length) return busy.map(function (p) {
       var n = p.now;
       return h("a.livecard" + (p.status === "running" ? "" : ".warn"), {href: "/p/" + p.id, "data-id": p.id, "data-f": "live:" + p.id}, n ? W.buddy(n.maker, n.role, moodOf(n.doing, n.role)) : W.buddy("", "builder", p.status === "running" ? "think" : "sleep"),
-        h("b", p.name), h("span.txt", n ? nowText(n) : p.waiting ? restText(p) : p.status === "yours" ? "built and saved · it waits for your review" : "getting the next milestone ready"),
-        h("span.foot", beads(p), h("span", p.passed + " of " + p.milestones + " · " + cash(spentOf(p), vagueOf(p))), W.statusPill(p.status)),
+        h("b", {title: "Build: " + p.name}, W.projectName(p)), h("span.txt", n ? nowText(n, p.milestones) : p.waiting ? restText(p) : p.status === "yours" ? "built and saved · it waits for your review" : "getting the next milestone ready"),
+        h("span.foot", beads(p), h("span", p.passed + " of " + p.milestones + " complete"), p.status === "running" ? W.pill("live", "In progress") : W.statusPill(p.status), estimatedCost(p)),
         p.status === "running" ? pips(n) : null, h("span.go", p.status === "running" ? "Watch it work" : "Open it", icon("next")));
     });
     var last = list.filter(function (p) { return !isTemp(p); })[0] || list[0];
@@ -869,8 +880,8 @@
     once($("here"), JSON.stringify([p.name, p.status, !!rp, LIST.map(function (x) { return [x.id, x.status, x.name]; })]), function () {
       var open = E.menu && E.menu.open, mine = [], rest = [];
       LIST.forEach(function (x) { ((x.workspace || x.name) === (p.workspace || p.name) ? mine : rest).push(x); });
-      function item(x) { return h("a", {href: "/p/" + x.id, "aria-current": x.id === p.id ? "page" : null}, h("span.lamp" + (LAMP[x.status] ? "." + LAMP[x.status] : "")), h("span.nm", x.name), h("span.sub", x.passed + "/" + x.milestones)); }
-      E.menu = h("details.switch", h("summary", h("h1", p.name), icon("down")),
+      function item(x) { return h("a", {href: "/p/" + x.id, "aria-current": x.id === p.id ? "page" : null}, h("span.lamp" + (LAMP[x.status] ? "." + LAMP[x.status] : "")), h("span.nm", W.readableName(x.name)), h("span.sub", x.passed + "/" + x.milestones)); }
+      E.menu = h("details.switch", h("summary", h("h1", {title: "Build: " + p.name}, W.projectName(p)), icon("down")),
         h("div.menu", h("p.cap", tail(p.workspace) || "this build"), mine.length ? mine.map(item) : item(p), rest.length ? h("p.cap", "Other builds") : null, rest.slice(0, 30).map(item),
           h("a", {href: "/"}, icon("home"), h("span.nm", "All builds"))));
       E.menu.open = !!open;
@@ -1587,7 +1598,7 @@
           rp.seq = fresh;
           if (at) fresh.some(function (x, n) { if (x.key === at.key) rp.i = n; return x.key === at.key; });
         }
-        P = p; document.title = p.name + " · Lintel";
+        P = p; document.title = W.projectName(p) + " · Lintel";
         if (p.asking) TOKEN = p.token || null;
         safely(function () { asked(p); });
         if (was === "running" && p.status === "done") W.confetti();
