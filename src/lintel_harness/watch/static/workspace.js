@@ -858,7 +858,12 @@
     input.dispatchEvent(new Event("input", {bubbles: true}));
     historyIndex = index;
   });
-  $("prompt").onkeydown = event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); } };
+  $("prompt").onkeydown = event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
+        event.shiftKey || event.altKey || event.defaultPrevented) return;
+    event.preventDefault();
+    if (!event.repeat && $("prompt").value.trim()) $("composer").requestSubmit();
+  };
   $("attach").onclick = () => $("files").click(); $("files").onchange = handle(async () => { await addFiles($("files").files); $("files").value = ""; });
   $("prompt").onpaste = handle(async event => { if (event.clipboardData.files.length) { event.preventDefault(); await addFiles(event.clipboardData.files); } });
   $("composer").ondragover = event => { event.preventDefault(); $("composer").classList.add("dragging"); };

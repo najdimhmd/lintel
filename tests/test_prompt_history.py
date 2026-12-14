@@ -25,3 +25,27 @@ def test_prompt_history(monkeypatch, tmp_path, site, demo):  # noqa: F811
         out.ok = text === "Check tests" && !restored && field.value === "draft";
     """)
     assert seen == {"ok": True}
+
+
+@in_a_browser
+def test_enter_sends_once_but_newlines_and_composition_do_not(monkeypatch, tmp_path, site):
+    seen = drive(monkeypatch, tmp_path / "keys", site, "/workspace", """
+        const field = q("#prompt");
+        const sent = [];
+        q("#composer").onsubmit = e => { e.preventDefault(); sent.push(field.value); };
+        function enter(options) {
+          return field.dispatchEvent(new KeyboardEvent("keydown", {
+            key:"Enter", cancelable:true, bubbles:true, ...options
+          }));
+        }
+        enter();
+        field.value = "hello";
+        out.line = enter({shiftKey:true});
+        out.ime = enter({isComposing:true});
+        enter({repeat:true});
+        out.send = enter();
+        enter({ctrlKey:true});
+        enter({metaKey:true});
+        out.sent = sent;
+    """)
+    assert seen == {"line": True, "ime": True, "send": False, "sent": ["hello"] * 3}

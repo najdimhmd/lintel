@@ -35,10 +35,10 @@
     <form id="composer">
      <div id="run-summary" aria-live="polite"></div>
      <div id="attachment-list" aria-label="Attached files"></div>
-     <label class="sr-only" for="prompt">Your message</label><textarea id="prompt" rows="3" placeholder="What would you like to build? Paste an image or drop a reference here."></textarea>
+     <label class="sr-only" for="prompt">Your message</label><textarea id="prompt" aria-describedby="composer-hint" rows="3" placeholder="What would you like to build? Paste an image or drop a reference here."></textarea>
      <div class="composer-tools"><button type="button" id="attach" aria-label="Attach files">＋ Attach</button><button type="button" id="options-button">Run options</button><span class="spacer"></span><button type="button" id="stop" hidden>Stop</button><button type="submit" class="primary" id="send">Send ↑</button></div>
      <input type="file" id="files" multiple hidden accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.ts,.toml,.yaml,.yml">
-     <p class="composer-hint" id="composer-hint">⌘/Ctrl + Enter to send · ↑ in an empty draft recalls prompts · Saved locally</p>
+     <p class="composer-hint" id="composer-hint">Enter to send · Shift+Enter for a new line · ↑ to recall</p>
     </form>
    </section>
    <section class="right-pane" aria-label="Project activity">
