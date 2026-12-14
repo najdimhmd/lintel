@@ -8,6 +8,7 @@ from test_project import BUG, DONE, SOLO, STOPPED, Scripts, fix, plan, project, 
 from lintel_harness.agent import Agent
 from lintel_harness.config import HarnessConfig
 from lintel_harness.environments import LocalEnvironment
+from lintel_harness.project import ProjectError
 from lintel_harness.providers.base import Usage
 from lintel_harness.providers.pricing import Price, lookup
 from lintel_harness.providers.scripted import ScriptedProvider, say
@@ -66,9 +67,12 @@ def test_changed_pending_fix_goes_through_builder_and_checks(tmp_path, repo):  #
     assert project(tmp_path, source, repo, scripts, reviewer=True, review_rounds=1,
                    require_clean_review=True).run() == STOPPED
     (repo / "a.txt").write_text("changed by owner\n")
+    with pytest.raises(ProjectError, match="--keep-tree"):
+        project(tmp_path, source, repo, Scripts(), reviewer=True, review_rounds=2,
+                require_clean_review=True).run()
     again = Scripts(fix("hello\n"), [say(verdict())])
     assert project(tmp_path, source, repo, again, reviewer=True, review_rounds=2,
-                   require_clean_review=True).run() == DONE
+                   require_clean_review=True, keep_tree=True).run() == DONE
     assert len(again.tasks) == 2 and "You are building" in again.tasks[0]
 
 

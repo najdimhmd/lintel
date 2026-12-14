@@ -198,9 +198,24 @@ def test_unpriced_history_does_not_block_a_new_session_or_charge_recovery_twice(
     assert project_result({"id": "f" * 32}, p.state, DONE, "")["cost_usd"] is None
 
 
-def test_review_budget_stop_preserves_tree_and_skips_duplicate_builder(tmp_path, repo):  # noqa: F811
+def test_budget_cutoff_during_build_cannot_skip_to_review(tmp_path, repo):  # noqa: F811
     source = plan(tmp_path, SOLO)
     p = project(tmp_path, source, repo, Scripts(write("a.txt", "a")), session_max_cost=1e-9,
+                reviewer=True, require_clean_review=True)
+    assert p.run() == OVER_BUDGET
+    rec = p.state["milestones"]["m"]
+    assert not rec.get("pending_review") and not rec["attempts"][0]["passed"]
+    assert subjects(repo) == ["start"]
+    scripts = Scripts([say("Checked")], [say(verdict())])
+    resumed = project(tmp_path, source, repo, scripts, session_max_cost=1,
+                      reviewer=True, require_clean_review=True)
+    assert resumed.run() == DONE
+    assert "You are building" in scripts.tasks[0] and "reviewing work" in scripts.tasks[1]
+
+
+def test_review_budget_stop_preserves_tree_and_skips_duplicate_builder(tmp_path, repo):  # noqa: F811
+    source = plan(tmp_path, SOLO)
+    p = project(tmp_path, source, repo, Scripts(write("a.txt", "a")), session_max_cost=0.0002,
                 reviewer=True, require_clean_review=True)
     assert p.run() == OVER_BUDGET
     assert p.state["milestones"]["m"]["pending_review"]

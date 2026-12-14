@@ -452,6 +452,10 @@ def test_a_crashed_attempt_is_recovered_on_resume(tmp_path, repo):
     proj._save()
     (repo / "half.txt").write_text("left by the crashed attempt\n")
     resumed = project(tmp_path, p, repo, Scripts(write("a.txt", "a\n")))
+    with pytest.raises(ProjectError, match="no snapshot"):
+        resumed.run()
+    assert (repo / "half.txt").exists() and subjects(repo) == ["start"]
+    git(repo, "stash", "push", "-u")
     assert resumed.run() == DONE
     attempts = resumed.state["milestones"]["m"]["attempts"]
     assert attempts[0]["stop_reason"] == "crashed" and resumed.state["spent_usd"] >= 0.25
@@ -811,8 +815,9 @@ def test_a_review_sends_real_defects_back_before_the_commit(tmp_path, repo):
     fix = [say("", call("read_file", path="a.txt")),
            say("", call("write_file", path="a.txt", content="hello\n", overwrite=True)),
            say("Fixed the greeting.")]
-    s = Scripts(write("a.txt", "\n"), reviewer, fix)
+    s = Scripts(write("a.txt", "\n"), reviewer, fix, [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO + "checkpoint = true\n"), repo, s, reviewer=True,
+                review_rounds=2, require_clean_review=True,
                 review=lambda text: seen.append(text) or True)
     seen: list[str] = []
     assert p.run() == DONE
@@ -1643,7 +1648,9 @@ def test_a_review_that_ends_in_an_error_is_undone_at_once(tmp_path, repo, monkey
     assert (repo / "a.txt").read_text() == "hello\n", "put back as the review ended"
     (repo / "a.txt").write_text("hello from the lead\n")
     monkeypatch.setattr(lintel_harness.agent.Agent, "run", real)
-    _done(tmp_path, q, repo)
+    with pytest.raises(ProjectError, match="--keep-tree"):
+        _done(tmp_path, q, repo)
+    _done(tmp_path, q, repo, keep_tree=True)
     assert git(repo, "show", "HEAD:a.txt") == "hello from the lead\n", \
         "a review already undone does not stop the next run"
 
@@ -3000,3 +3007,50 @@ def test_a_file_of_our_own_is_written_whole_or_not_at_all(tmp_path, monkeypatch)
     monkeypatch.setattr(mod.os, "write", lambda fd, data: 0)
     with pytest.raises(OSError, match="could not write all of half"):
         mod._write_new(tmp_path / "half", b"{}")
+
+
+@pytest.mark.parametrize("path", ["personal.md", "partial", "README.md"])
+def test_resume_refuses_unrelated_edits_without_staging_them(tmp_path, repo, path):
+    f = plan(tmp_path, SOLO)
+    assert project(tmp_path, f, repo, Scripts(write("partial", "abc"))).run() == FAILED
+    (repo / path).write_text("xyz")
+    before = git(repo, "status", "--porcelain")
+    scripts = Scripts(write("a.txt", "ok"))
+    with pytest.raises(ProjectError, match="differ from the saved work"):
+        project(tmp_path, f, repo, scripts, keep_commits=True).run()
+    assert not scripts.tasks and subjects(repo) == ["start"]
+    assert git(repo, "status", "--porcelain") == before and (repo / path).read_text() == "xyz"
+
+
+@pytest.mark.parametrize("old,new", [("test -f a.txt", "false"), ("Create a.txt.", "New task")])
+def test_changed_passed_milestone_requires_redo(tmp_path, repo, old, new):
+    assert project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(write("a.txt", "ok"))).run() == DONE
+    p = project(tmp_path, plan(tmp_path, SOLO.replace(old, new)), repo, Scripts())
+    for action in (p.run, p.dry_run, p.prove_red):
+        with pytest.raises(ProjectError, match="--redo m"):
+            action()
+    assert p.run(redo="m") == (FAILED if new == "false" else DONE)
+
+
+def test_provider_error_cannot_pass_an_already_green_check(tmp_path, repo):
+    f = plan(tmp_path, SOLO.replace("test -f a.txt", "true"))
+    scripts = Scripts(*[[ProviderError("transient", "down")] for _ in range(3)])
+    p = project(tmp_path, f, repo, scripts, reviewer=True)
+    assert p.run() == STOPPED
+    rec = p.state["milestones"]["m"]
+    assert not rec.get("reviews") and subjects(repo) == ["start"]
+    assert all(a["stop_reason"] == "error" and not a["passed"] for a in rec["attempts"])
+
+
+def test_last_review_can_block_commit_until_more_rounds_allowed(tmp_path, repo):
+    f = plan(tmp_path, SOLO)
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"))
+    p = project(tmp_path, f, repo, s, reviewer=True, require_clean_review=True)
+    assert p.run() == STOPPED and subjects(repo) == ["start"]
+    assert p.state["milestones"]["m"]["review_findings"]
+    assert "sent back and fixed" not in review_notes(p.state)
+    assert p.run() == STOPPED and len(s.tasks) == 3
+    again = Scripts([say(verdict())])
+    assert project(tmp_path, f, repo, again, reviewer=True, review_rounds=2,
+                   require_clean_review=True).run() == DONE
+    assert "You are reviewing work" in again.tasks[0] and subjects(repo)[0] == "m: m"

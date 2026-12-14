@@ -276,8 +276,7 @@ def _run(argv: list[str], cwd: Path | None, env: dict[str, str] | None, stdin: b
 
 
 def _local_env(home: Path) -> dict[str, str]:
-    py = shutil.which("python3")
-    dirs = ([os.path.dirname(py)] if py else []) + ["/usr/local/bin", "/usr/bin", "/bin"]
+    dirs = [os.path.dirname(sys.executable), "/usr/local/bin", "/usr/bin", "/bin"]
     env = {"PATH": os.pathsep.join(dict.fromkeys(dirs)), "HOME": str(home), "TMPDIR": str(home),
            "PYTHONDONTWRITEBYTECODE": "1"}
     for k in ("LANG", "LC_ALL"):
@@ -390,7 +389,7 @@ def verify_snapshot(task: Task, work: Path, scratch: Path, mode: str = "local",
             proc.kill()
     else:
         if command[0] == "python3":
-            command[0] = shutil.which("python3") or "python3"
+            command[0] = sys.executable
         argv, cwd, env, kill = command, work, _local_env(home), killpg
     try:
         rc, out, err, timed_out = _run(argv, cwd, env, (nonce + "\n").encode(),

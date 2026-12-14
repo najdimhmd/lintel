@@ -9,7 +9,7 @@ from test_project import (SOLO, TWO, Scripts, fix, plan, project, repo, subjects
                           write)
 
 from lintel_harness.director import LESSONS, direct, learned_checks, read_lessons
-from lintel_harness.project import DONE, FAILED, STOPPED, load_plan
+from lintel_harness.project import DONE, FAILED, STOPPED, ProjectError, load_plan
 from lintel_harness.providers.base import ProviderError
 from lintel_harness.providers.scripted import call, say
 from lintel_harness.watch import data
@@ -231,11 +231,13 @@ def test_outage_changes_force_new_build(tmp_path, repo, changed):
     assert first.run() == STOPPED
     if changed == "tree":
         (repo / "a.txt").write_text("new contents")
+        with pytest.raises(ProjectError, match="--keep-tree"):
+            project(tmp_path, source, repo, Scripts(), reviewer=True).run()
     if changed == "task":
         source = plan(tmp_path, SOLO.replace("Create", "Now create"))
     scripts = Scripts([say("Checked")], [say(verdict())])
     again = project(tmp_path, source, repo, scripts, reviewer=True,
-                    brief="New requirement" if changed == "brief" else "")
+                    keep_tree=changed == "tree", brief="New requirement" if changed == "brief" else "")
     assert again.run() == DONE
     assert "You are building" in scripts.tasks[0] and "reviewing work" in scripts.tasks[1]
 

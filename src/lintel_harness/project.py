@@ -1080,7 +1080,7 @@ class Project:
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
         self._beat_lock = threading.Lock()  # one beat, or one change of who beats, at a time
         self.keep_commits, self.trust_git_config = keep_commits, trust_git_config
-        self.keep_tree = keep_tree  # after a review cut off by a crash: go on from the tree as is
+        self.keep_tree = keep_tree
         if review_rounds < 1:
             raise ProjectError("--review-rounds must be at least 1")
         if plan.notes_file:
@@ -1383,7 +1383,15 @@ class Project:
         self.state.pop("final", None)  # what the whole was found to be says nothing of the redo
         self._save()
 
+    def _validate_passes(self) -> None:
+        for m in self.plan.milestones:
+            rec = self.state["milestones"].get(m.id, {})
+            if rec.get("status") == "passed" and rec.get("digest") != m.digest():
+                raise ProjectError(f"milestone {m.id} changed since it passed or has no saved "
+                                   f"digest; run with --redo {m.id} to verify it and later work")
+
     def _next(self) -> int | None:
+        self._validate_passes()
         for i, m in enumerate(self.plan.milestones):
             rec = self.state["milestones"].get(m.id, {})
             if rec.get("status") != "passed" or (m.checkpoint and not rec.get("reviewed")):
@@ -1596,6 +1604,7 @@ class Project:
         with self._exclusive():
             self.state = self._load_state()
             self._trust_config()
+            self._validate_passes()
             if git(self.ws, "status", "--porcelain", "--untracked-files=all").stdout.strip():
                 raise ProjectError("--prove-red needs a clean working tree: each check is run on "
                                    "the same starting files, and what a check leaves is removed")
@@ -1825,6 +1834,12 @@ class Project:
         dirty_ok = self.state.get("dirty_from") == self.plan.milestones[start].id
         branch = preflight(self.ws, self.allow_main, dirty_ok)
         self._check_history(branch)
+        if (dirty_ok and not self.keep_tree
+                and git(self.ws, "status", "--porcelain", "-uall").stdout
+                and self.state.get("pending_patch") != self._pending_patch(self._tree_now())):
+            raise ProjectError("uncommitted changes differ from the saved work or no snapshot "
+                               "exists. Inspect and stash unrelated edits before resuming, or "
+                               "use --keep-tree to include the inspected changes.")
         self.state["branch"] = branch
         if self.kit and seed_kit(self.ws, self.kit):
             self.log(f"UI kit copied into {KIT_DIR}/")
@@ -1835,9 +1850,6 @@ class Project:
         for i in range(start, len(self.plan.milestones)):
             m = self.plan.milestones[i]
             rec = self.state["milestones"].setdefault(m.id, {"status": "pending", "attempts": []})
-            if rec.get("status") == "passed" and rec.get("digest") not in (None, m.digest()):
-                self.log(f"[{i + 1}] {m.id}: changed since it passed; not re-run "
-                         f"(use --redo {m.id})")
             if rec.get("status") != "passed":
                 code = self._milestone(i, m, rec, branch)
                 if code != DONE:
@@ -2000,6 +2012,7 @@ class Project:
             fingerprint = _git_fingerprint(self.ws)
             direction = self._direction(m, rec)
             cfg = dataclasses.replace(cfg, skills=direction.skills)
+            self.state.pop("pending_patch", None)
             rec["running"] = {"attempt": attempt, "run_dir": str(run_dir),
                               **direction.record()}
             self.log(f"  strategy: {direction.strategy}, skills: {', '.join(cfg.skills) or 'base'}")
@@ -2079,6 +2092,10 @@ class Project:
                 verdict = f"check exit {check.exit_code}"
             output = "" if check is None else f"{check.stdout}\n{check.stderr}".strip()
             full = not passed and check is not None and low is not None and low.filled(output)
+            incomplete = passed and res.stop_reason != "completed"
+            if res.stop_reason != "completed":
+                passed = False
+                verdict = f"builder ended with {res.stop_reason}; {verdict}"
             if full:
                 verdict = DISK_FULL
             try:
@@ -2099,13 +2116,16 @@ class Project:
             spent = "n/a" if cost is None else f"${cost:.3f}"
             self.log(f"  attempt {attempt}: agent {res.stop_reason} in {res.turns} turns "
                      f"({spent}); {'PASS' if passed else 'FAIL'}: {verdict}")
-            # findings are pending and the builder did not finish: the check cannot clear them
-            unfixed = passed and bool(findings) and res.stop_reason != "completed"
-            if passed and rec.get("warning") and res.stop_reason != "completed" and not unfixed:
+            if res.stop_reason == "budget" and self.max_cost is not None and (
+                    self.state["spent_usd"] >= self.max_cost or self._unknown_spend()):
+                return self._stop(m, rec, OVER_BUDGET, "budget exhausted during the build. "
+                                  "Resume with a new budget to finish the attempt")
+            unfixed = incomplete and bool(findings)
+            if incomplete and rec.get("warning") and not unfixed:
                 return self._stop(m, rec, STOPPED, "the check already passed before work began "
                                   f"and the builder stopped early ({res.stop_reason}). "
                                   "Resume with a check that verifies the requested change")
-            if passed and not unfixed:
+            if passed:
                 rec["summary"] = res.final_text
                 rec.pop("cut_short", None)
                 if self._reviewed(m, rounds):
@@ -2324,6 +2344,7 @@ class Project:
             entry["brief_id"] = self.state["brief_id"]
         rec.setdefault("reviews", []).append(entry)
         if back:
+            self.state["pending_patch"] = self._pending_patch(tree)
             rec.pop("running", None)
         self._save()  # counted and settled on disk before the ref that guards the tree goes
         if back:
@@ -2411,6 +2432,12 @@ class Project:
         """A review that ended in an error: its edits go, and its record stays for its cost."""
         if self._undo_reviewer(tree, base, branch, rec["running"]):
             rec["running"]["undone"] = True
+
+    def _pending_patch(self, tree: str) -> str:
+        # A separate commit between runs must not invalidate an unchanged pending patch.
+        diff = git(self.ws, "diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "-z",
+                   "HEAD", tree, binary=True)
+        return hashlib.sha256(diff.stdout).hexdigest()
 
     def _tree_now(self) -> str:
         """The working tree as a tree object, new files included, leaving the index as it is."""
@@ -2528,6 +2555,8 @@ class Project:
                 f"{at}, and its changes cannot be told from the builder's work ({why}). Look at "
                 "`git status` and `git diff`, put back what the reviewer changed, then run again "
                 "with --keep-tree")
+        accepted = expected if not left and expected else self._tree_now()
+        self.state["pending_patch"] = self._pending_patch(accepted)
         if left:
             self.log(f"  {mid}: kept as you asked, after the review that was cut off: "
                      + _names(left))
@@ -2620,6 +2649,7 @@ class Project:
                    cut_short=None, review_findings=None)
         rec.pop("last_words", None)
         self.state["dirty_from"] = None
+        self.state.pop("pending_patch", None)
         self._save()
         return DONE
 
@@ -2665,8 +2695,15 @@ class Project:
         if not moved:
             self._fold(rec)
         rec["left_at"] = _head(self.ws)
-        if not moved and git(self.ws, "status", "--porcelain", check=False).stdout.strip():
-            self.state["dirty_from"] = m.id
+        self.state.pop("pending_patch", None)
+        if not moved:
+            self.state["dirty_from"] = None
+            if git(self.ws, "status", "--porcelain", "-uall", check=False).stdout:
+                self.state["dirty_from"] = m.id
+                try:
+                    self.state["pending_patch"] = self._pending_patch(self._tree_now())
+                except (OSError, ProjectError) as exc:
+                    self.log(f"  could not snapshot pending changes: {exc}")
         self._save()
         self.log(f"  stopped: {why}")
         if self.state.get("cost_unknown"):
@@ -2680,8 +2717,10 @@ def review_notes(state: dict[str, Any], ids: list[str] | None = None) -> str:
     for mid, rec in state["milestones"].items():
         if ids is not None and mid not in ids:
             continue
+        resolved = rec.get("status") == "passed" and not rec.get("fix_unreviewed")
+        blocking = "sent back and fixed before the commit" if resolved else "blocking findings"
         for r in rec.get("reviews", []):
-            for label, key in (("sent back and fixed before the commit", "blocking"),
+            for label, key in ((blocking, "blocking"),
                                ("left for you", "later")):
                 if r.get(key):
                     out.append(f"[{mid}] {label}:\n{findings_text(r[key])}")
