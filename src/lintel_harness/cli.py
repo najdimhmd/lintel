@@ -6,6 +6,7 @@ import math
 import json
 import os
 import re
+import signal
 import sys
 import time
 import urllib.parse
@@ -832,4 +833,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if os.environ.pop("LINTEL_WORKSPACE_WORKER", "") == "1":
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     sys.exit(main())

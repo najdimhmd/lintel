@@ -674,9 +674,8 @@ class Studio:
                 args += ["--retry-final", message["retry_final"]]
             elif message.get("feedback"):
                 args += ["--feedback-file", str(task)]
-            elif message.get("continuation") and not message.get("replay_brief"):
-                pass
-            elif not message.get("guided") or message["attachments"]:
+            elif ((not message.get("continuation") or message.get("replay_brief"))
+                  and (not message.get("guided") or message["attachments"])):
                 args += ["--brief-file", str(task)]
             if message["attachments"]:
                 names = {a["file"]: a["name"][:255] for a in message["attachments"]}
@@ -748,7 +747,7 @@ class Studio:
                     self.save(state)
                     args, run = self.command(state, message)
                     console = self.folder(sid) / (key + ".log")
-                    env = dict(os.environ)
+                    env = dict(os.environ, LINTEL_WORKSPACE_WORKER="1")
                     source = str(Path(__file__).resolve().parents[2])
                     env["PYTHONPATH"] = source + os.pathsep + env.get("PYTHONPATH", "")
                     with console.open("wb") as output:
@@ -784,6 +783,8 @@ class Studio:
                         status = "paused"
                     if state["status"] == "pausing" and code != 0 and status == "failed":
                         status = "paused"
+                    if state["status"] in {"pausing", "stopping"}:
+                        result["stop_reason"] = status
                     receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
                                "turns", "tool_calls", "stop_reason") if k in result}
                     message.update(status=status, exit_code=code, result=receipt)
@@ -938,7 +939,7 @@ class Studio:
         status = state["status"]
         if status in {"detached", "queued", "stopping"}:
             return None
-        messages = [m for m in state["messages"] if m.get("role") == "user"]
+        messages = [m for m in state["messages"] if m.get("role") == "user" and m.get("id")]
         current = next((m for m in messages if m["id"] == state.get("current")), None)
         if status in {"running", "pausing"}:
             action = "pause" if status == "running" else "pausing"
@@ -1132,8 +1133,16 @@ class Studio:
             previews = list(self.previews.values())
         for preview in previews:
             preview.cancel.set()
-        for sid in list(self.processes):
-            self.cancel(sid)
+        with self.lock:
+            for sid in list(self.processes):
+                state = self.session(sid)
+                if state["status"] in {"pausing", "stopping"}:
+                    continue
+                if not self.control(state):
+                    self.cancel(sid)
+                    continue
+                with contextlib.suppress(ValueError):
+                    self.pause(sid, {"run": state["current"]})
         for preview in previews:
             preview.worker.join(timeout=6)
 

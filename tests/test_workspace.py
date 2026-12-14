@@ -307,7 +307,8 @@ def test_workspace_rename_pin_and_delete(tmp_path):
         studio.close()
 
 
-def test_workspace_pause_preserves_queue_and_resumes_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_workspace_pause_preserves_queue_and_resumes_once(tmp_path, monkeypatch, shutdown):
     import sys
 
     studio = Studio(tmp_path / "projects")
@@ -319,7 +320,9 @@ def test_workspace_pause_preserves_queue_and_resumes_once(tmp_path, monkeypatch)
     def command(state, message):
         args, run = start(state, message)
         if message["id"] == first["request_id"]:
-            args = [sys.executable, "-c", "import time; open('ready','w').close(); time.sleep(60)"]
+            args = [sys.executable, "-c", "import time, signal; "
+                    "signal.signal(signal.SIGINT, signal.default_int_handler); "
+                    "open('ready','w').close(); time.sleep(60)"]
         return args, run
 
     monkeypatch.setattr(studio, "command", command)
@@ -334,8 +337,13 @@ def test_workspace_pause_preserves_queue_and_resumes_once(tmp_path, monkeypatch)
         with pytest.raises(ValueError, match="no longer active"):
             studio.pause(sid, {"run": second["request_id"]})
         body = {"run": first["request_id"], "request_id": uuid.uuid4().hex}
-        assert studio.pause(sid, body)["status"] == "pausing"
+        if shutdown:
+            studio.close()
+        else:
+            assert studio.pause(sid, body)["status"] == "pausing"
         paused = wait_for(studio, sid)
+        if shutdown:
+            studio = Studio(tmp_path / "projects")
         assert paused["status"] == "paused" and paused["queue"] == [second["request_id"]]
         with pytest.raises(ValueError, match="cannot be resumed"):
             studio.resume(sid, {})

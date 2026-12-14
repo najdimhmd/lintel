@@ -451,3 +451,41 @@ def test_guided_resume_after_chat_needs_extra_review_and_keeps_branch(planner, m
     last = studio.resume(sid, body)["messages"][-1]
     assert last["guided"] and last["options"]["review_rounds"] == limit + 1
     assert last["options"]["budget"] == first["options"]["budget"]
+
+
+def test_pause_real_project_at_docker_prompt(planner, tmp_path, monkeypatch):
+    import os
+    import signal
+    import time
+
+    from lintel_harness.watch import data
+
+    monkeypatch.setenv("LINTEL_EXECUTION", "docker")
+    monkeypatch.setenv("LINTEL_ACCESS", "interactive")
+    d = complete(planner, stack="Go")
+    script = tmp_path / "docker"
+    script.write_text("#!/bin/sh\ncase $1 in\ninfo) echo 27.0 ;;\nimage|ps) exit 0 ;;\n"
+                      "*) echo unexpected; exit 2 ;;\nesac\n")
+    script.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    studio = planner.studio
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        sid = start(planner, d)["session"]
+        for _ in range(200):
+            state = studio.session(sid)
+            pid = state["messages"][0].get("project_id")
+            if pid and (data.project(studio.base, pid) or {}).get("asking"):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("No Docker approval appeared")
+        control = studio.project_control(pid)
+        assert control["action"] == "pause"
+        studio.pause(sid, control)
+        paused = wait_for(studio, sid)
+        assert paused["status"] == "paused"
+        assert studio.project_control(pid)["action"] == "resume"
+        assert not data.project(studio.base, pid).get("asking")
+    finally:
+        signal.signal(signal.SIGINT, old)
