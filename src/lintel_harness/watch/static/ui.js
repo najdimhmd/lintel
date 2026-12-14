@@ -13,7 +13,12 @@
 
   var SVG = "http://www.w3.org/2000/svg";
   var ICON = {
-    lintel: '<path d="M4 19V6a1 1 0 0 1 1-1h14v4H8v10Z" fill="currentColor" stroke="none"/><path d="M12 13h7v6h-7Z" fill="currentColor" opacity=".7" stroke="none"/>',
+    find: '<circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/>',
+    display: '<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>',
+    panels: '<rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M9 4v16"/>',
+    layers: '<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',
+    pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+    lintel: '<g stroke="none"><path fill="currentColor" d="M2 5 12 1l10 4-10 4z"/><path fill="currentColor" d="M2 7.5 10.8 11v11L2 18.5z"/><path fill="currentColor" opacity=".62" d="M13.2 11 22 7.5v5.2l-8.8 3.6z"/><path fill="currentColor" opacity=".94" d="M13.2 18.5 22 15v3.5L13.2 22z"/></g>',
     disclose: '<path d="m9 5 7 7-7 7" stroke-width="2.5"/>',
     home: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
@@ -210,31 +215,102 @@
     var session = params.get("session"), suffix = session ? "?session=" + encodeURIComponent(session) : "";
     var logPath = "/logs" + (project ? "?project=" + encodeURIComponent(project) : suffix);
     var nav = h("nav.app-nav", {"aria-label": "Main navigation"});
-    [["Workspace", "/workspace" + suffix, "home", path === "/workspace"],
-      ["Builds", "/", "build", path === "/" || path.startsWith("/p/")],
-      ["Logs", logPath, "list", path === "/logs"]].forEach(function (item) {
+    [["Workspace", "/workspace" + suffix, "panels", path === "/workspace"],
+      ["Builds", "/", "layers", path === "/" || path.startsWith("/p/")],
+      ["Logs", logPath, "pulse", path === "/logs"]].forEach(function (item) {
       var link = h("a", {"aria-current": item[3] ? "page" : null}, icon(item[2]), item[0]);
       link.href = item[1]; link.dataset.nav = item[0].toLowerCase(); add(nav, link);
     });
-    var themes = h("div.theme-control", {role: "group", "aria-label": "Color theme"});
-    ["dark", "light"].forEach(function (mode) {
-      add(themes, h("button.theme-choice", {type: "button", "data-theme-choice": mode,
-        "aria-pressed": String(document.documentElement.dataset.theme === mode)},
-        icon(mode === "dark" ? "moon" : "sun"), h("span", mode === "dark" ? "Dark" : "Light")));
+    var quick = document.getElementById("jump");
+    var label = quick ? "Quick switch" : "Find build";
+    var search = h("button.nav-search", {type:"button", "aria-label":label, "aria-haspopup":"dialog",
+      "aria-keyshortcuts":"Control+k Meta+k", on:{click:function () {
+        if (quick) quick.click(); else findBuild();
+      }}}, icon("find"), h("span", label), h("kbd", /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"));
+    if (!quick) document.addEventListener("keydown", function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" &&
+          !event.isComposing && !document.querySelector("dialog[open]")) {
+        event.preventDefault(); search.click();
+      }
     });
-    fill(header, h("a.app-logo", {href: "/workspace", "aria-label": "Lintel workspace"},
-      h("span.app-logo-mark", {"aria-hidden": "true"}, icon("lintel")), "Lintel"), nav, themes);
+    var themes = h("details.theme-control");
+    var toggle = h("summary", {"aria-label":"Appearance", title:"Appearance"});
+    var menu = h("div.nav-appearance", {role:"group", "aria-label":"Appearance"}, h("strong", "Appearance"));
+    ["light", "dark", "system"].forEach(function (mode) {
+      var name = mode === "system" ? "Use system setting" : mode === "light" ? "Light" : "Dark";
+      add(menu, h("button.theme-choice", {type:"button", "data-theme-choice":mode},
+        icon(mode === "system" ? "display" : mode === "dark" ? "moon" : "sun"), name, icon("ok")));
+    });
+    themes.append(toggle, menu);
+    document.addEventListener("pointerdown", function (e) {
+      if (!themes.contains(e.target)) themes.open = false;
+    });
+    document.addEventListener("focusin", function (e) {
+      if (!themes.contains(e.target)) themes.open = false;
+    });
+    themes.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { themes.open = false; toggle.focus(); e.stopPropagation(); }
+    });
+    fill(header, h("a.app-logo", {href:"/workspace", "aria-label":"Lintel workspace"},
+      icon("lintel"), h("span", "Lintel")), nav, search, themes);
+  }
+  function findBuild() {
+    var query = h("input", {type:"search", placeholder:"Search builds or folders", "aria-label":"Search builds"});
+    var results = h("div.nav-matches", h("p", "Loading builds…"));
+    var dialog = show("Quick switch", "Find a build", query, results);
+    query.focus();
+    query.addEventListener("keydown", function (event) {
+      var first = results.querySelector("a");
+      if (first && event.key === "Enter") { event.preventDefault(); first.click(); }
+      if (first && event.key === "ArrowDown") { event.preventDefault(); first.focus(); }
+    });
+    results.addEventListener("keydown", function (event) {
+      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+      event.preventDefault();
+      var next = event.key === "ArrowDown" ? event.target.nextElementSibling : event.target.previousElementSibling;
+      (next || query).focus();
+    });
+    get("/api/projects").then(function (data) {
+      if (!dialog.open || !query.isConnected) return;
+      if (!data) { fill(results, "Builds unavailable. Try again."); return; }
+      function filter() {
+        var term = query.value.trim().toLowerCase();
+        var found = data.projects.filter(function (p) {
+          return [projectName(p), p.workspace, p.branch, p.id].join(" ").toLowerCase().includes(term);
+        });
+        fill(results, found.length ? found.map(function (p) {
+          var link = h("a", h("span", projectName(p)), statusPill(p.status));
+          link.href = "/p/" + encodeURIComponent(p.id);
+          return link;
+        }) : "No matching builds.");
+      }
+      query.addEventListener("input", filter);
+      filter();
+    });
   }
   function theme() {
-    document.addEventListener("click", function (e) {
-      var t = e.target.closest && e.target.closest("[data-theme-choice], [data-theme-toggle]");
-      if (!t) return;
-      var next = t.dataset.themeChoice || (document.documentElement.dataset.theme === "light" ? "dark" : "light");
-      document.documentElement.dataset.theme = next;
-      document.cookie = "room=" + next + "; path=/; max-age=31536000; samesite=lax";
-      document.querySelectorAll("[data-theme-choice]").forEach(function (button) {
-        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === next));
+    var root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)");
+    var control = document.querySelector(".theme-control");
+    if (!control) return;
+    var toggle = control.querySelector("summary");
+    function apply(mode) {
+      root.dataset.preference = mode;
+      root.dataset.theme = mode === "system" ? (system.matches ? "dark" : "light") : mode;
+      fill(toggle, icon(mode === "system" ? "display" : mode === "light" ? "sun" : "moon"));
+      control.querySelectorAll("button").forEach(function (button) {
+        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === mode));
       });
+    }
+    apply(root.dataset.preference || root.dataset.theme);
+    system.addEventListener("change", function () {
+      if (root.dataset.preference === "system") apply("system");
+    });
+    control.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-theme-choice]");
+      if (!button) return;
+      var mode = button.dataset.themeChoice;
+      document.cookie = "room=" + mode + "; path=/; max-age=31536000; samesite=lax";
+      apply(mode); control.open = false; toggle.focus();
     });
   }
   // the one dialog: a title, and whatever the caller built from text
