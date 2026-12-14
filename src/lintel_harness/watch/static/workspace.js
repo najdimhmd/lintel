@@ -118,6 +118,29 @@
     $("changes-output").textContent = "Select Changes to inspect this conversation.";
     await refresh(); sidebar();
   }
+  const proseTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "s",
+    "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td"]);
+  function messageBody(message) {
+    const plain = () => el("div", message.text, "message-text");
+    if (!message.formatted) return plain();
+    const body = el("div", null, "message-text chat-prose");
+    let parent = body;
+    for (const [kind, value, start] of message.formatted) {
+      if (kind === "open" && proseTags.has(value)) {
+        const child = el(value);
+        if (value === "ol" && start != null) child.start = start;
+        parent.append(child); parent = child;
+      } else if (kind === "close" && parent !== body) parent = parent.parentNode;
+      else if (kind === "text") parent.append(value);
+      else if (kind === "code") parent.append(el("code", value));
+      else if (kind === "block") {
+        const pre = el("pre"); pre.append(el("code", value)); parent.append(pre);
+      } else if (kind === "break") parent.append(el("br"));
+      else if (kind === "rule") parent.append(el("hr"));
+      else return plain();
+    }
+    return parent === body ? body : plain();
+  }
   function renderSession(next) {
     state = next;
     $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
@@ -141,7 +164,7 @@
         const box = el("article", null, "message " + message.role), meta = el("div", null, "message-meta");
         const button = el("button", "Copy"); button.onclick = handle(() => copy(message.text));
         meta.append(el("strong", message.role === "user" ? "You" : "Assistant"), el("span", message.status), button);
-        box.append(meta, el("div", message.text, "message-text"));
+        box.append(meta, messageBody(message));
         if (message.project_id) {
           const link = el("a", "Open milestone workshop ↗", "file");
           link.href = "/p/" + encodeURIComponent(message.project_id);
@@ -183,7 +206,7 @@
     if (projectId) { await projectLogs(); return; }
     const id = sid;
     if (id) {
-      const next = await api("/api/workspace/" + id);
+      const next = await api("/api/workspace/" + id + (logs ? "" : "?format=markdown"));
       if (sid !== id) return;
       renderSession(next);
       const pid = next.messages.find(m => m.id === runKey)?.project_id;
