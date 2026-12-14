@@ -11,3 +11,19 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);bo
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
 #scene .art{display:block;width:66px;line-height:0;margin:-6px 0 6px}#scene .art svg{width:100%;height:auto;overflow:visible}#scene .art .w{fill:#b39170}#scene .art .w2{fill:#8d7059}#scene .art .d,#scene .art .kn{fill:#665044}#scene .art .c{fill:#263a3b}#scene .art .pp{fill:#e3e7dc}#scene .art .k,#scene .art .leg{fill:none;stroke:#78624e;stroke-width:3}#scene .art .leg{stroke-width:7}#scene .art .b1{fill:#82ada6}#scene .art .b2{fill:#cc9c8e}#scene .art .b3{fill:#d8c486}#scene .art .b4{fill:#87b991}#scene .art .b5{fill:#a7a1b8}#scene .art .cb{fill:none;stroke:#99aea3;stroke-width:2}#scene .art .ln{fill:#9bada5}#scene .art .tk{fill:none;stroke:#427b61;stroke-width:2;opacity:0}#scene .art .mk{fill:#bc7661}#scene .art .cl{fill:#88bba8}#scene .art .mug{fill:#b9c3b2}#scene .art .steam{fill:none;stroke:#8e9e97;stroke-width:2}#scene .art .led,#scene .art .lamp2{fill:#9bbf9e}#scene .art .gl{fill:#a7cdc333;stroke:#91b7b0;stroke-width:2}#scene .art .lq{fill:#7dad95}#scene .art .bub{fill:#d5eee3}#scene .art .sky{fill:#203333}#scene .art .st{fill:#e5ddbf}#scene .art .pl{fill:#85b3aa}#scene .art .ld{fill:#bdd09c}#scene .art .orb,#scene .art .k2{fill:none;stroke:#c2af8b;stroke-width:2}#scene .art .sat{fill:#deba87}#scene .station.active .art{filter:drop-shadow(0 0 7px #afd9c833)}#scene .station{min-height:126px;padding-bottom:8px}#scene{gap:72px 20px;min-height:420px}#worker .zzz path{stroke:var(--accent)}
 @media(max-width:600px){#scene{gap:66px 12px;min-height:390px}#scene .art{width:55px}#scene .station{min-height:115px}}
+
+/* Keep the state and milestone count visible even when a project name is long. */
+#project-shortcuts a {--state:var(--mut);padding:10px 12px;flex:none}
+#project-shortcuts a[data-state=running] {--state:var(--acc)}
+#project-shortcuts a[data-state=failed] {--state:var(--bad)}
+#project-shortcuts a:is([data-state=yours],[data-state=question]) {--state:var(--warn)}
+#project-shortcuts a[data-state=passed] {--state:var(--ok)}
+#project-shortcuts a>span {font-size:14px;font-weight:600}
+#project-shortcuts .build-meta {display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
+#project-shortcuts strong {color:var(--state);font-weight:550}
+#project-shortcuts progress {display:block;width:100%;height:4px;margin-top:8px;border:none;appearance:none;border-radius:4px;overflow:hidden;background:var(--line)}
+#project-shortcuts progress::-webkit-progress-bar {background:var(--line)}
+#project-shortcuts progress::-webkit-progress-value {background:var(--state)}
+#project-shortcuts progress::-moz-progress-bar {background:var(--state)}
+.workspace-page #composer:focus-within {border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 14%,transparent)}
+.workspace-page .conversation .message .message-text {font-size:15px;line-height:1.6}

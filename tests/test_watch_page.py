@@ -1697,6 +1697,8 @@ def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, mon
     f.height = 720;
     const active = () => all(".station.active").map(b => b.dataset.place);
     await until(() => active().length === 2);
+    const meter = q('#project-shortcuts a[data-state="running"] progress');
+    out.meter = !!meter && meter.max > 0 && meter.value < meter.max && meter.hasAttribute("aria-label");
     out.links = [q("#logs-link").search, q('[data-nav="logs"]').search];
     out.live = [active(), flat(q("#parallel")), flat(q("#activity-detail")), flat(q("#milestone-count"))];
     out.fit = ["#send", "#activity-detail"].every(s => q(s).getBoundingClientRect().bottom <= 720)
@@ -1736,6 +1738,7 @@ def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, mon
     await until(() => active().length === 2);
     out.back = active();
 """)
+    assert out["meter"]
     assert out["links"] == ["?project=" + PLANES] * 2
     assert out["live"] == [["shelf", "bench"], "2 tools", "pytest -q", "2 / 5 milestones passed"]
     assert out["fit"] and out["save"] and out["calls"] == "Active · pytest -q"
