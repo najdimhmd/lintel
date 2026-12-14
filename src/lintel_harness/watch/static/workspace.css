@@ -47,3 +47,4 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);bo
 #project-shortcuts progress::-moz-progress-bar {background:var(--state)}
 .workspace-page #composer:focus-within {border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 14%,transparent)}
 .workspace-page .conversation .message .message-text {font-size:15px;line-height:1.6}
+#project-memory{display:block;width:100%;resize:vertical;margin:6px 0;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;line-height:1.5}

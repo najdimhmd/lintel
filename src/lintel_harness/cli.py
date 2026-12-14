@@ -599,7 +599,20 @@ def main(argv: list[str] | None = None) -> int:
     add_model_args(e)
     e.set_defaults(fn=cmd_eval)
 
+    from .continuity import continuity
     from .parallel import cmd_parallel, cmd_report
+
+    checkpoints = sub.add_parser("checkpoints", help="list or restore passed milestones")
+    checkpoints.add_argument("folder", type=Path, help="project state directory")
+    checkpoints.add_argument("--restore", nargs=2, metavar=("MILESTONE", "NEW_FOLDER"))
+    checkpoints.set_defaults(fn=continuity)
+    handoff = sub.add_parser("handoff", help="resume a project with another provider and model")
+    handoff.add_argument("folder", type=Path, help="project state directory")
+    handoff.add_argument("--provider", required=True)
+    handoff.add_argument("--model", required=True)
+    handoff.add_argument("--budget", type=usd)
+    handoff.add_argument("--dry-run", action="store_true")
+    handoff.set_defaults(fn=continuity)
 
     report = sub.add_parser("morning", help="summarize a batch (defaults to the latest)")
     report.add_argument("batch", nargs="?", type=Path)

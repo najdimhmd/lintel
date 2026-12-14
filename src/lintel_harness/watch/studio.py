@@ -155,6 +155,25 @@ class Studio:
             raise ValueError("conversation is full; start a new one")
         write_json(self.folder(state["id"]) / "session.json", state)
 
+    def memory(self, sid: str, change: dict | None = None) -> str:
+        with self.lock:
+            workspace = self.session(sid)["workspace"]
+            key = hashlib.sha256(workspace.encode()).hexdigest()
+            path = self.root / f"memory-{key}.json"
+            text = read_json(path).get("text", "")
+            if change is not None:
+                if change.get("previous") != text:
+                    raise ValueError("Project memory changed. Reopen Run options to reload it.")
+                text = change.get("text")
+                if not isinstance(text, str) or len(text) > 4000:
+                    raise ValueError("Project memory must be at most 4,000 characters.")
+                if text.strip():
+                    write_json(path, {"text": text})
+                else:
+                    path.unlink(missing_ok=True)
+                    text = ""
+            return text
+
     def listing(self) -> list[dict]:
         with self.lock:
             result = []
@@ -476,7 +495,12 @@ class Studio:
             args += ["--docker-image", options["image"]]
         task = folder / (message["id"] + ".txt")
         prompt = message["text"]
+        memory = self.memory(state["id"])
         if options["mode"] == "project":
+            if memory:
+                notes = folder / (message["id"] + "-memory.md")
+                notes.write_text(memory)
+                args += ["--rules", str(notes)]
             plan_key = hashlib.sha256(options["plan"].encode()).hexdigest()[:12]
             message["project_id"] = "workspace-" + state["id"] + "-" + plan_key
             args += [options["plan"], "--out", str(self.base / message["project_id"]),
@@ -509,6 +533,8 @@ class Studio:
             context = "\n\n".join(f"{m['role']} ({m['status']}): {m['text']}" for m in prior[-12:])
             prompt = (("Previous conversation (reference context):\n" + context[-60_000:] + "\n\n")
                       if context else "") + "Current request:\n" + message["text"]
+            if memory:
+                prompt = "Project memory (owner notes):\n" + memory + "\n\n" + prompt
             args += ["--task-file", str(task), "--run-dir", str(run)]
             if options["approval"] == "interactive":
                 args += ["--approval-dir", str(folder)]

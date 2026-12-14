@@ -788,6 +788,12 @@ function RunOptions() {
             Local model endpoint
             <input id="endpoint" placeholder="http://localhost:11434/v1" />
           </label>
+          <label id="memory-label">
+            Project memory
+            <textarea id="project-memory" rows={3} maxLength={4000}
+              placeholder="Decisions and preferences for every chat in this folder" />
+            <span className="hint">Included in future runs. Clear to forget.</span>
+          </label>
           <details id="guidance">
             <summary>
               Optional guidance <span id="skill-count"></span>
