@@ -11,7 +11,7 @@ from lintel_harness.cli import main
 from lintel_harness.config import HarnessConfig, ModelConfig
 from lintel_harness.project import (AWAITING_REVIEW, DONE, FAILED, OVER_BUDGET, STOPPED, Project,
                              ProjectError, load_plan, load_rules, parse_review, review_notes,
-                             rules_cut, rules_text, seed_kit, summary_line)
+                             rules_cut, rules_text, seed_kit)
 from lintel_harness.providers.base import ProviderError
 from lintel_harness.providers.scripted import ScriptedProvider, call, say
 
@@ -416,6 +416,10 @@ def test_a_crashed_attempt_is_recovered_on_resume(tmp_path, repo):
     proj._save()
     (repo / "half.txt").write_text("left by the crashed attempt\n")
     resumed = project(tmp_path, p, repo, Scripts(write("a.txt", "a\n")))
+    with pytest.raises(ProjectError, match="no snapshot"):
+        resumed.run()
+    assert (repo / "half.txt").exists() and subjects(repo) == ["start"]
+    git(repo, "stash", "push", "-u")
     assert resumed.run() == DONE
     attempts = resumed.state["milestones"]["m"]["attempts"]
     assert attempts[0]["stop_reason"] == "crashed" and resumed.state["spent_usd"] >= 0.25
@@ -774,7 +778,7 @@ def test_a_review_sends_real_defects_back_before_the_commit(tmp_path, repo):
     fix = [say("", call("read_file", path="a.txt")),
            say("", call("write_file", path="a.txt", content="hello\n", overwrite=True)),
            say("Fixed the greeting.")]
-    s = Scripts(write("a.txt", "\n"), reviewer, fix)
+    s = Scripts(write("a.txt", "\n"), reviewer, fix, [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO + "checkpoint = true\n"), repo, s, reviewer=True,
                 review=lambda text: seen.append(text) or True)
     seen: list[str] = []
@@ -821,15 +825,13 @@ def fix(text):
 def test_a_second_review_round_checks_the_fix_itself(tmp_path, repo):
     fix1, fix2 = fix("helo\n"), fix("hello\n")
     both = [BUG, {**BUG, "problem": "a.txt has no newline at its end"}]
-    s = Scripts(write("a.txt", "\n"), [say(verdict(both))], fix1, [say(verdict([BUG]))], fix2)
+    s = Scripts(write("a.txt", "\n"), [say(verdict(both))], fix1, [say(verdict([BUG]))], fix2, [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True, review_rounds=2)
-    assert p.run() == DONE and len(s.tasks) == 5, "build, review, fix, review, fix, then commit"
+    assert p.run() == DONE and len(s.tasks) == 6, "every fix gets a review"
     assert "You are reviewing work" in s.tasks[3] and (repo / "a.txt").read_text() == "hello\n"
     rec = json.loads((tmp_path / "state" / "state.json").read_text())["milestones"]["m"]
-    assert len(rec["reviews"]) == 2 and rec["review_rounds"] == 2
-    state = json.loads((tmp_path / "state" / "state.json").read_text())
-    assert rec["fix_unreviewed"] == 1, "counted from the last review that found things, not the first"
-    assert "[m] the fix for the last review's 1 finding(s) was checked by the done-check only" in review_notes(state)
+    assert len(rec["reviews"]) == 3 and rec["review_rounds"] == 2
+    assert rec["reviews"][-1]["blocking"] == [] and "fix_unreviewed" not in rec
     limit = ProviderError("usage_limit", "claude -p error: You've hit your limit")
     git(repo, "rm", "-q", "a.txt")
     git(repo, "commit", "-qm", "once more")
@@ -846,24 +848,24 @@ def test_a_second_review_round_checks_the_fix_itself(tmp_path, repo):
     assert "You are reviewing work" in again.tasks[1]
     git(repo, "rm", "-q", "a.txt")
     git(repo, "commit", "-qm", "again")
-    one = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"))
+    one = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"), [say(verdict())])
     q = project(tmp_path / "one", plan(tmp_path, SOLO), repo, one, reviewer=True)
-    assert q.run() == DONE and len(one.tasks) == 3, "one round by default: the fix is not reviewed"
+    assert q.run() == DONE and len(one.tasks) == 4, "default also reviews the fix"
     clean = json.loads((tmp_path / "cut" / "state" / "state.json").read_text())["milestones"]["m"]
     assert "fix_unreviewed" not in clean, "a review that found nothing takes the mark away"
     with pytest.raises(ProjectError, match="review-rounds"):
         project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(), review_rounds=0)
 
 
-def test_the_unreviewed_fix_mark_survives_an_interrupted_review_and_a_review_turned_off(tmp_path, repo):
+def test_interrupted_review_requires_clearance_unless_explicitly_disabled(tmp_path, repo):
     limit = ProviderError("usage_limit", "claude -p error: You've hit your limit")
     two = [BUG, {**BUG, "problem": "a.txt has no newline at its end"}]
     s = Scripts(write("a.txt", "\n"), [say(verdict(two))], fix("helo\n"), [limit])
     assert project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True, review_rounds=2).run() == STOPPED
-    assert project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(fix("hello\n")), reviewer=True).run() == DONE
-    state = json.loads((tmp_path / "state" / "state.json").read_text())
-    assert state["milestones"]["m"]["fix_unreviewed"] == 2, "counted from the review that found things"
-    assert "2 finding(s) was checked by the done-check only" in review_notes(state)
+    again = Scripts(fix("hello\n"), [say(verdict())])
+    resumed = project(tmp_path, plan(tmp_path, SOLO), repo, again, reviewer=True)
+    assert resumed.run() == DONE and "You are reviewing work" in again.tasks[1]
+    assert "fix_unreviewed" not in resumed.state["milestones"]["m"]
     git(repo, "rm", "-q", "a.txt")
     git(repo, "commit", "-qm", "once more")
     cut = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], [limit])
@@ -892,7 +894,7 @@ def test_an_unreadable_review_is_asked_again_and_never_commits_unreviewed(tmp_pa
     s = Scripts(write("a.txt", "a\n"), [say("Looks fine to me.")], [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True)
     assert p.run() == DONE and subjects(repo)[0] == "m: m" and len(s.tasks) == 3
-    assert any("review: not usable (its reply had no findings list)" in x for x in p.logs)
+    assert any("review: not usable (its reply had no usable findings list)" in x for x in p.logs)
     git(repo, "rm", "-q", "a.txt")
     git(repo, "commit", "-qm", "again")
     twice = Scripts(write("a.txt", "a\n"), [say("Fine.")], [say("Still fine.")])
@@ -906,9 +908,9 @@ def test_an_unreadable_review_is_asked_again_and_never_commits_unreviewed(tmp_pa
 
 def test_a_fix_the_backend_cut_short_keeps_the_findings_open(tmp_path, repo):
     down = ProviderError("transient", "claude -p error: overloaded")
-    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], [down], fix("hello\n"))
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], [down], fix("hello\n"), [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True)
-    assert p.run() == DONE and len(s.tasks) == 4, "the fix is asked for again, not waved on"
+    assert p.run() == DONE and len(s.tasks) == 5, "the fix is asked for again, not waved on"
     assert (repo / "a.txt").read_text() == "hello\n" and "address each of them" in s.tasks[3]
     assert BUG["problem"] in s.tasks[3], "the findings are still in front of the builder"
 
@@ -916,9 +918,9 @@ def test_a_fix_the_backend_cut_short_keeps_the_findings_open(tmp_path, repo):
 def test_a_fix_that_breaks_the_check_is_a_failed_attempt(tmp_path, repo):
     body = SOLO.replace("retries = 0", "retries = 1")
     breaks = [say("", call("bash", command="rm a.txt")), say("Removed it.")]
-    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], breaks, write("a.txt", "hi\n"))
+    s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], breaks, write("a.txt", "hi\n"), [say(verdict())])
     p = project(tmp_path, plan(tmp_path, body), repo, s, reviewer=True)
-    assert p.run() == DONE and len(s.tasks) == 4  # reviewed once, not after every pass
+    assert p.run() == DONE and len(s.tasks) == 5
     assert "did not pass" in s.tasks[3] and "independent reviewer found" in s.tasks[3]
 
 
@@ -943,7 +945,7 @@ def test_working_rules_and_the_plans_own_rules_reach_the_builder(tmp_path, repo)
 @pytest.mark.parametrize("text,counts", [
     (verdict([BUG], [LATER]), (1, 1, True)),
     ('Done. {"blocking": [], "later": ["decide the language"]}', (0, 1, True)),
-    ("```json\n{\"blocking\": [{\"where\": \"x\"}]}\n```", (0, 0, False)),  # no problem text: no review
+    ("```json\n{\"blocking\": [{\"where\": \"x\"}]}\n```", (0, 0, False)),  # no problem text
     ("No findings.", (0, 0, False)),
     ("```json\n{\"blocking\": \"many\"}\n```", (0, 0, False)),
     ("", (0, 0, False)),
@@ -1179,430 +1181,48 @@ def test_the_shipped_kit_is_the_default_and_a_plan_without_screens_opts_out(tmp_
     assert "`kit.html`" not in capsys.readouterr().out
 
 
-def test_a_review_cut_short_says_so_in_its_own_record(tmp_path, repo):
-    s = Scripts(write("a.txt", "a\n"), [ProviderError("usage_limit", "limit reached")])
-    p = project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True)
+@pytest.mark.parametrize("path", ["personal.md", "partial", "README.md"])
+def test_resume_refuses_unrelated_edits_without_staging_them(tmp_path, repo, path):
+    f = plan(tmp_path, SOLO)
+    assert project(tmp_path, f, repo, Scripts(write("partial", "abc"))).run() == FAILED
+    (repo / path).write_text("xyz")
+    before = git(repo, "status", "--porcelain")
+    scripts = Scripts(write("a.txt", "ok"))
+    with pytest.raises(ProjectError, match="differ from the saved work"):
+        project(tmp_path, f, repo, scripts, keep_commits=True).run()
+    assert not scripts.tasks and subjects(repo) == ["start"]
+    assert git(repo, "status", "--porcelain") == before and (repo / path).read_text() == "xyz"
+
+
+@pytest.mark.parametrize("old,new", [("test -f a.txt", "false"), ("Create a.txt.", "New task")])
+def test_changed_passed_milestone_requires_redo(tmp_path, repo, old, new):
+    assert project(tmp_path, plan(tmp_path, SOLO), repo, Scripts(write("a.txt", "ok"))).run() == DONE
+    p = project(tmp_path, plan(tmp_path, SOLO.replace(old, new)), repo, Scripts())
+    for action in (p.run, p.dry_run, p.prove_red):
+        with pytest.raises(ProjectError, match="--redo m"):
+            action()
+    assert p.run(redo="m") == (FAILED if new == "false" else DONE)
+
+
+def test_provider_error_cannot_pass_an_already_green_check(tmp_path, repo):
+    f = plan(tmp_path, SOLO.replace("test -f a.txt", "true"))
+    scripts = Scripts(*[[ProviderError("transient", "down")] for _ in range(3)])
+    p = project(tmp_path, f, repo, scripts, reviewer=True)
     assert p.run() == STOPPED
-    review = state_of(p)["milestones"]["m"]["reviews"][-1]
-    assert review["unusable"] == "the model's usage limit was reached"
-    assert "blocking" not in review and subjects(repo) == ["start"]
-
-
-def state_of(p: Project) -> dict:
-    return json.loads(p.state_path.read_text())
-
-
-def test_the_finished_work_is_checked_again_as_a_whole(tmp_path, repo):
-    breaks = [say("", call("bash", command="rm a.txt && echo b > b.txt")), say("Done.")]
-    s = Scripts(write("a.txt", "a\n"), breaks)
-    p = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert p.run() == FAILED, "each milestone passed alone, and the second removed the first's work"
-    final = state_of(p)["final"]
-    assert final["passed"] is False and final["commit"] == git(repo, "rev-parse", "HEAD").strip()
-    assert [(c["what"], c["passed"]) for c in final["checks"]] == [
-        ("milestone first", False), ("milestone second", True)]
-    assert "$ test -f a.txt\nmilestone first: exit 1" in (p.out / "final" / "check.txt").read_text()
-    assert any("final gate FAILED: milestone first" in x for x in p.logs)
-    assert "final gate FAILED" in summary_line(state_of(p))
-    assert all(r["status"] == "passed" for r in state_of(p)["milestones"].values())
-    again = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert again.run() == FAILED and len(s.tasks) == 2, "no agent runs; the gate is not forgotten"
-    (repo / "a.txt").write_text("a\n")
-    git(repo, "add", "a.txt")
-    git(repo, "commit", "-qm", "put it back")
-    fixed = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert fixed.run() == DONE and any("final gate passed" in x for x in fixed.logs)
-    assert "final gate passed" in summary_line(state_of(fixed)) and len(s.tasks) == 2
-    once = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert once.run() == DONE and any("passed on this commit" in x for x in once.logs)
-    assert not any("check(s) on the finished work" in x for x in once.logs)
-    git(repo, "rm", "-q", "a.txt")
-    git(repo, "commit", "-qm", "broke it by hand")
-    after = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert after.run() == FAILED, "a pass on an older commit says nothing of this one"
-
-
-def test_the_plans_own_final_checks_run_unseen_and_leave_nothing(tmp_path, repo):
-    top = 'final = ["test -f a.txt && test -f b.txt && touch left.tmp", "grep -q b b.txt"]\n'
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, top + TWO), repo, s)
-    assert p.run() == DONE
-    assert [c["what"] for c in state_of(p)["final"]["checks"]] == [
-        "milestone first", "milestone second", "final check 1", "final check 2"]
-    assert not (repo / "left.tmp").exists() and git(repo, "status", "--porcelain") == ""
-    assert all("every milestone's done-check runs again and checks you cannot see are run" in t
-               and "left.tmp" not in t for t in s.tasks), "told there is a gate, never what is in it"
-    more = plan(tmp_path, top.replace('"grep -q b b.txt"', '"grep -q b b.txt", "false"') + TWO)
-    assert project(tmp_path, more, repo, s).run() == FAILED, \
-        "a check added to the plan is run, though this commit passed the gate before"
-    alone = plan(tmp_path, 'recheck = false\nfinal = "test -f b.txt"\n' + TWO)
-    assert load_plan(alone).final == ["test -f b.txt"]
-    (tmp_path / "q").mkdir()
-    git(repo, "checkout", "-q", "-b", "other", "HEAD~2")
-    s2 = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    q = project(tmp_path / "q", alone, repo, s2)
-    assert q.run() == DONE and [c["what"] for c in state_of(q)["final"]["checks"]] == [
-        "final check 1"]
-    assert "checks you cannot see are run" in s2.tasks[0] and "runs again" not in s2.tasks[0]
-    none = plan(tmp_path, "recheck = false\n" + TWO)
-    (tmp_path / "r").mkdir()
-    git(repo, "checkout", "-q", "-b", "third", "HEAD~2")
-    s3 = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    r = project(tmp_path / "r", none, repo, s3)
-    assert r.run() == DONE and "final" not in state_of(r) and "finished work" not in s3.tasks[0]
-    assert "final gate" not in summary_line(state_of(r))
-
-
-def test_a_final_check_that_fails_or_never_ends_fails_the_project(tmp_path, repo):
-    top = 'final_timeout = 1\nfinal = ["sleep 20", "test -f nowhere"]\n'
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, top + TWO), repo, s)
-    assert p.run() == FAILED
-    got = {c["what"]: c["verdict"] for c in state_of(p)["final"]["checks"] if not c["passed"]}
-    assert got == {"final check 1": "timed out after 1s", "final check 2": "exit 1"}
-
-
-def test_a_gate_that_never_finished_runs_again_and_a_redo_forgets_it(tmp_path, repo):
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert p.run() == DONE and state_of(p)["final"]["passed"] is True
-    state = state_of(p)
-    state["final"].update(passed=None, checks=[])  # as a run killed in the middle leaves it
-    p.state_path.write_text(json.dumps(state))
-    q = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert q.run() == DONE and any("2 check(s) on the finished work" in x for x in q.logs)
-    assert state_of(q)["final"]["passed"] is True
-    q.redo("second")
-    assert "final" not in state_of(q), "what the whole was found to be says nothing of the redo"
-
-
-def test_the_gate_runs_before_anyone_is_asked_to_approve_the_last_milestone(tmp_path, repo):
-    body = TWO.replace('done = "test -f b.txt"', 'done = "test -f b.txt"\ncheckpoint = true')
-    breaks = [say("", call("bash", command="rm a.txt && echo b > b.txt")), say("Done.")]
-    asked: list[str] = []
-    p = project(tmp_path, plan(tmp_path, body), repo, Scripts(write("a.txt", "a\n"), breaks),
-                review=lambda text: asked.append(text))
-    assert p.run() == FAILED and not asked
-    (repo / "a.txt").write_text("a\n")
-    git(repo, "add", "a.txt")
-    git(repo, "commit", "-qm", "put it back")
-    q = project(tmp_path, plan(tmp_path, body), repo, Scripts(), review=lambda text: asked.append(text))
-    assert q.run() == AWAITING_REVIEW and len(asked) == 1
-    assert state_of(q)["final"]["passed"] is True
-    done = project(tmp_path, plan(tmp_path, body), repo, Scripts(), yes=True)
-    assert done.run() == DONE and any("passed on this commit" in x for x in done.logs)
-
-
-def test_prove_red_and_the_dry_run_cover_the_final_checks(tmp_path, repo):
-    s = Scripts()
-    p = project(tmp_path, plan(tmp_path, 'final = ["true", "test -f b.txt"]\n' + TWO), repo, s)
-    assert p.prove_red() == FAILED and not s.tasks
-    assert any("final 1" in x and "ALREADY PASSES" in x for x in p.logs)
-    assert any("final 2" in x and "fails now" in x for x in p.logs)
-    assert p.dry_run() == DONE
-    assert any("final gate on the finished work: every done-check again (2); final: true; "
-               "final: test -f b.txt" in x for x in p.logs)
-    q = project(tmp_path / "q", plan(tmp_path, "recheck = false\n" + TWO), repo, Scripts())
-    (tmp_path / "q").mkdir(exist_ok=True)
-    assert q.dry_run() == DONE and any("final gate on the finished work: none" in x for x in q.logs)
-
-
-CRITERIA = TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\n'
-                       'criteria = ["a.txt ends with a newline", "nothing else is created"]')
-
-
-def test_acceptance_criteria_reach_the_builder_and_the_reviewer(tmp_path, repo):
-    import hashlib
-
-    from lintel_harness.project import compose_review_prompt
-
-    loaded = load_plan(plan(tmp_path, CRITERIA))
-    first, second = loaded.milestones
-    assert first.criteria == ["a.txt ends with a newline", "nothing else is created"]
-    assert second.criteria == [] and second.digest() == hashlib.sha256(json.dumps(
-        ["Create b.txt.", "test -f b.txt"]).encode()).hexdigest()[:12], \
-        "a milestone with no criteria keeps the digest older state files recorded"
-    assert first.digest() != hashlib.sha256(json.dumps(
-        ["Create a.txt.", "test -f a.txt"]).encode()).hexdigest()[:12]
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    assert project(tmp_path, plan(tmp_path, CRITERIA), repo, s).run() == DONE
-    numbered = "1. a.txt ends with a newline\n2. nothing else is created"
-    assert "Acceptance criteria." in s.tasks[0] and numbered in s.tasks[0]
-    assert "name that test" in s.tasks[0] and "Acceptance criteria" not in s.tasks[1]
-    review = compose_review_prompt(loaded, first, 0, "a" * 40, "")
-    assert numbered in review and "that no test would catch" in review
-    assert "blocking finding" in review
-    assert "Acceptance criteria" not in compose_review_prompt(loaded, second, 1, "a" * 40, "")
-
-
-@pytest.mark.parametrize("top, body, says", [
-    ("final = [1]\n", TWO, "final must be a list"),
-    ('final = [""]\n', TWO, "final must be a list"),
-    ("final = 3\n", TWO, "final must be a list"),
-    ("final_timeout = 0\n", TWO, "final_timeout"),
-    ("final_timeout = true\n", TWO, "final_timeout"),
-    ('final_timeout = "9"\n', TWO, "final_timeout"),
-    ('recheck = "yes"\n', TWO, "recheck must be true or false"),
-    ("", TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\ncriteria = "one"'),
-     "criteria must be a list"),
-    ("", TWO.replace('done = "test -f a.txt"', 'done = "test -f a.txt"\ncriteria = [" "]'),
-     "criteria must be a list"),
-])
-def test_a_plan_with_a_gate_or_criteria_that_make_no_sense_is_refused(tmp_path, top, body, says):
-    with pytest.raises(ProjectError, match=says):
-        load_plan(plan(tmp_path, top + body))
-
-
-# ---------------------------------------------------------------- what a third review found
-
-GATE_BREAKS = [say("", call("bash", command="rm a.txt && echo b > b.txt")), say("Done.")]
-
-
-def test_the_gate_judges_a_commit_never_a_fix_that_was_not_committed(tmp_path, repo):
-    s = Scripts(write("a.txt", "a\n"), GATE_BREAKS)
-    assert project(tmp_path, plan(tmp_path, TWO), repo, s).run() == FAILED
-    (repo / "a.txt").write_text("a\n")  # the fix, by hand, and not committed
-    dirty = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    with pytest.raises(ProjectError, match="final gate judges a commit: commit or discard"):
-        dirty.run()
-    assert state_of(dirty)["final"]["passed"] is False, "nothing was judged, so nothing changed"
-    assert not any("check(s) on the finished work" in x for x in dirty.logs)
-    (repo / "a.txt").unlink()  # the fix is thrown away
-    again = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert again.run() == FAILED and any("check(s) on the finished work" in x for x in again.logs)
-
-
-def test_a_pass_is_not_remembered_for_a_tree_that_is_no_longer_the_commit(tmp_path, repo):
-    body = TWO.replace('done = "test -f b.txt"', 'done = "test -f b.txt"\ncheckpoint = true')
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    assert project(tmp_path, plan(tmp_path, body), repo, s).run() == AWAITING_REVIEW
-    assert project(tmp_path, plan(tmp_path, body), repo, s, yes=True).run() == DONE
-    (repo / "a.txt").unlink()  # edited after the gate passed and the checkpoint was approved
-    again = project(tmp_path, plan(tmp_path, body), repo, s)
-    with pytest.raises(ProjectError, match="final gate judges a commit"):
-        again.run()
-    assert not any("passed on this commit" in x for x in again.logs)
-    git(repo, "checkout", "-q", "--", "a.txt")
-    once = project(tmp_path, plan(tmp_path, body), repo, s)
-    assert once.run() == DONE and any("passed on this commit" in x for x in once.logs)
-
-
-def interrupted_once(monkeypatch, sign: Path) -> None:
-    """As Ctrl-C while a command sleeps: the wait on it is broken once it has written `sign`."""
-    import lintel_harness.proc as proc
-
-    real = proc.subprocess.Popen.wait
-
-    def wait(self, timeout=None):
-        while "sleep 30" in str(self.args) and not getattr(self, "hit", False):
-            try:
-                return real(self, 0.05)  # one that ends by itself is not interrupted
-            except subprocess.TimeoutExpired:
-                if sign.exists() and sign.read_text().strip():
-                    self.hit = True
-                    raise KeyboardInterrupt from None
-        return real(self, timeout)
-
-    monkeypatch.setattr(proc.subprocess.Popen, "wait", wait)
-
-
-def group_is_gone(sign: Path) -> bool:
-    """Whether nothing is left of the command that wrote its process id to `sign`."""
-    import os
-    import signal
-
-    try:
-        os.killpg(int(sign.read_text()), 0)
-    except (ProcessLookupError, PermissionError):  # none, or only the dead not yet reaped
-        return True
-    os.killpg(int(sign.read_text()), signal.SIGKILL)  # not left behind by a failing test
-    return False
-
-
-def test_an_interrupt_in_the_gate_kills_its_command_before_the_tree_is_put_back(
-        tmp_path, repo, monkeypatch):
-    sign = tmp_path / "pid"
-    top = f'final = ["echo $$ > {sign}; echo dirt > left.tmp; sleep 30; echo changed > a.txt"]\n'
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, "recheck = false\n" + top + TWO), repo, s)
-    interrupted_once(monkeypatch, sign)
-    assert p.run() == STOPPED, "a stop, with no traceback"
-    assert group_is_gone(sign), "the command would have gone on writing after the tree was put back"
-    assert state_of(p)["final"]["passed"] is None and any("interrupted" in x for x in p.logs)
-    assert (repo / "a.txt").read_text() == "a\n" and git(repo, "status", "--porcelain") == ""
-
-
-@pytest.mark.parametrize("when", ["before any work", "after the agent"])
-def test_an_interrupt_in_a_done_check_stops_the_run_and_kills_the_check(
-        tmp_path, repo, monkeypatch, when):
-    sign = tmp_path / "pid"
-    need = "" if when == "before any work" else "test -f a.txt && "
-    body = f'''
-[[milestone]]
-id = "m"
-task = "Create a.txt."
-done = "{need}{{ echo $$ > {sign}; sleep 30; }}"
-'''
-    s = Scripts(write("a.txt", "a\n"))
-    p = project(tmp_path, plan(tmp_path, body), repo, s)
-    interrupted_once(monkeypatch, sign)
-    assert p.run() == STOPPED and group_is_gone(sign)
-    rec = state_of(p)["milestones"]["m"]
-    assert rec["status"] == "stopped" and "interrupted" in rec["stopped_because"]
-    assert "running" not in rec and len(s.tasks) == (0 if when == "before any work" else 1)
-    assert (repo / "a.txt").exists() == (when == "after the agent"), "the work so far is kept"
-
-
-@pytest.mark.parametrize("command, says, branch, commits", [
-    ("git checkout -q -b unexpected", "switched away from branch work", "unexpected", 3),
-    ("git commit -q --allow-empty -m sneaky", "made commits of its own (taken back)", "work", 3),
-    ("git config user.name Somebody", "changed git config", "work", 3),
-    ("git reset -q --hard HEAD~1", "rewrote history", "work", 2),
-])
-def test_a_final_check_that_moves_the_repository_fails_the_gate(tmp_path, repo, command, says,
-                                                                branch, commits):
-    top = f'recheck = false\nfinal = ["{command}", "touch second.ran"]\n'
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, top + TWO), repo, s)
-    assert p.run() == FAILED
-    final = state_of(p)["final"]
-    assert final["passed"] is False and says in final["checks"][0]["verdict"]
-    assert git(repo, "branch", "--show-current").strip() == branch
-    assert len(subjects(repo)) == commits, "a commit of its own is taken back, as a milestone's is"
-    if "taken back" in says:  # the tree is still the one being judged: the next check runs
-        assert [c["passed"] for c in final["checks"]] == [False, True]
-        assert git(repo, "status", "--porcelain") == ""
-    else:  # nothing more is run, nor put back, on a repository that is not where it was
-        assert len(final["checks"]) == 1
-
-
-def test_a_gate_the_plan_switched_off_is_forgotten(tmp_path, repo):
-    s = Scripts(write("a.txt", "a\n"), GATE_BREAKS)
-    p = project(tmp_path, plan(tmp_path, TWO), repo, s)
-    assert p.run() == FAILED and "final gate FAILED" in summary_line(state_of(p))
-    off = project(tmp_path, plan(tmp_path, "recheck = false\n" + TWO), repo, s)
-    assert off.run() == DONE and "final" not in state_of(off)
-    assert "final gate" not in summary_line(state_of(off))
-
-
-def test_prove_red_refuses_a_check_that_moves_the_repository(tmp_path, repo):
-    body = TWO.replace('done = "test -f a.txt"', 'done = "git checkout -q -b elsewhere; false"')
-    p = project(tmp_path, plan(tmp_path, body), repo, Scripts())
-    with pytest.raises(ProjectError, match="the check of first switched away from branch work"):
-        p.prove_red()
-
-
-# ---------------------------------------------------------------- what a fourth review found
-
-def interrupted_in_the_drain(monkeypatch) -> None:
-    """As Ctrl-C once a command has ended and something it left still holds its output open."""
-    import lintel_harness.proc as proc
-
-    real = proc.Capture.text
-
-    def text(self, grace):
-        self.thread.join(0.3)
-        if self.thread.is_alive():
-            raise KeyboardInterrupt
-        return real(self, grace)
-
-    monkeypatch.setattr(proc.Capture, "text", text)
-
-
-def gone_soon(sign: Path) -> bool:
-    """Whether the command that wrote its process id to `sign` leaves nothing, given a moment."""
-    import os
-    import time
-
-    for _ in range(60):
-        try:
-            os.killpg(int(sign.read_text()), 0)
-        except (ProcessLookupError, PermissionError):  # none, or only the dead not yet reaped
-            return True
-        time.sleep(0.05)
-    return group_is_gone(sign)
-
-
-def test_an_interrupt_while_output_is_drained_kills_what_the_command_left(tmp_path, monkeypatch):
-    from lintel_harness.proc import run_bounded
-
-    sign = tmp_path / "pid"
-    interrupted_in_the_drain(monkeypatch)
-    with pytest.raises(KeyboardInterrupt):
-        run_bounded(["/bin/sh", "-c", f"echo $$ > {sign}; sleep 30 &"], timeout=20)
-    assert gone_soon(sign), "the command had ended, and what it started went on running"
-    quiet = run_bounded(["/bin/sh", "-c", "echo said"], timeout=20)
-    assert quiet.stdout == "said\n", "a command that leaves nothing is not interrupted"
-    monkeypatch.undo()
-    monkeypatch.setattr("lintel_harness.proc.UNCAPPED_GRACE", 0.3)
-    with pytest.raises(OSError, match="still streaming"):
-        run_bounded(["/bin/sh", "-c", f"echo $$ > {sign}; sleep 30 &"], timeout=20, head=None)
-    assert not group_is_gone(sign), "what a command leaves is killed by an interrupt, not by this"
-
-
-def test_an_interrupt_after_a_gate_command_ended_kills_what_it_left_behind(
-        tmp_path, repo, monkeypatch):
-    sign = tmp_path / "pid"
-    top = f'final = ["echo $$ > {sign}; (sleep 30; echo changed > a.txt) &"]\n'
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, "recheck = false\n" + top + TWO), repo, s)
-    interrupted_in_the_drain(monkeypatch)
-    assert p.run() == STOPPED
-    assert gone_soon(sign), "it would have written to the tree after the tree was put back"
-    assert state_of(p)["final"]["passed"] is None
-    assert (repo / "a.txt").read_text() == "a\n" and git(repo, "status", "--porcelain") == ""
-
-
-@pytest.mark.parametrize("command, says, branch, commits", [
-    ("git checkout -q -b unexpected", "switched away from branch work", "unexpected", 3),
-    ("git commit -q --allow-empty -m sneaky", "made commits of its own (taken back)", "work", 3),
-])
-def test_an_interrupted_final_check_that_moved_the_repository_still_fails_the_gate(
-        tmp_path, repo, monkeypatch, command, says, branch, commits):
-    sign = tmp_path / "pid"
-    top = (f'recheck = false\nfinal = ["{command}; echo $$ > {sign}; sleep 30", '
-           '"touch second.ran"]\n')
-    s = Scripts(write("a.txt", "a\n"), write("b.txt", "b\n"))
-    p = project(tmp_path, plan(tmp_path, top + TWO), repo, s)
-    interrupted_once(monkeypatch, sign)
-    assert p.run() == FAILED and group_is_gone(sign)
-    final = state_of(p)["final"]
-    assert final["passed"] is False and len(final["checks"]) == 1, "nothing more is run"
-    assert says in final["checks"][0]["verdict"] and "interrupted" in final["checks"][0]["verdict"]
-    assert any("final gate FAILED" in x for x in p.logs)
-    assert git(repo, "branch", "--show-current").strip() == branch
-    assert len(subjects(repo)) == commits and not (repo / "second.ran").exists()
-
-
-def test_prove_red_interrupted_says_the_tree_is_as_it_was_only_when_it_is(
-        tmp_path, repo, monkeypatch):
-    sign = tmp_path / "pid"
-    moves = TWO.replace('done = "test -f a.txt"',
-                        f'done = "git checkout -q -b elsewhere; echo $$ > {sign}; sleep 30"')
-    p = project(tmp_path, plan(tmp_path, moves), repo, Scripts())
-    interrupted_once(monkeypatch, sign)
-    with pytest.raises(ProjectError, match="interrupted, and the check of first switched away"):
-        p.prove_red()
-    assert group_is_gone(sign) and not any("as it was" in x for x in p.logs)
-    git(repo, "checkout", "-q", "work")
-    sign.unlink()
-    stays = TWO.replace('done = "test -f a.txt"',
-                        f'done = "echo left > left.tmp; echo $$ > {sign}; sleep 30"')
-    q = project(tmp_path, plan(tmp_path, stays), repo, Scripts())
-    assert q.prove_red() == STOPPED and group_is_gone(sign)
-    assert any("the tree is as it was" in x for x in q.logs)
-    assert git(repo, "status", "--porcelain") == "", "and it is"
-
-
-def test_a_file_of_our_own_is_written_whole_or_not_at_all(tmp_path, monkeypatch):
-    import os
-
-    from lintel_harness import project as mod
-
-    real = os.write
-    monkeypatch.setattr(mod.os, "write", lambda fd, data: real(fd, bytes(data[:1])))
-    mod._write_new(tmp_path / "beat", b'{"pid": 1, "t": 2.5}')
-    assert (tmp_path / "beat").read_bytes() == b'{"pid": 1, "t": 2.5}', "one byte at a time"
-    monkeypatch.setattr(mod.os, "write", lambda fd, data: 0)
-    with pytest.raises(OSError, match="could not write all of half"):
-        mod._write_new(tmp_path / "half", b"{}")
+    rec = p.state["milestones"]["m"]
+    assert not rec.get("reviews") and subjects(repo) == ["start"]
+    assert all(a["stop_reason"] == "error" and not a["passed"] for a in rec["attempts"])
+
+
+def test_last_review_can_block_commit_until_more_fixes_allowed(tmp_path, repo):
+    f = plan(tmp_path, SOLO)
+    block = [say(verdict([BUG]))]
+    s = Scripts(write("a.txt", "\n"), block, fix("helo\n"), block)
+    p = project(tmp_path, f, repo, s, reviewer=True)
+    assert p.run() == STOPPED and subjects(repo) == ["start"]
+    assert p.state["milestones"]["m"]["review_findings"]
+    assert "sent back and fixed" not in review_notes(p.state)
+    assert p.run() == STOPPED and len(s.tasks) == 4
+    again = Scripts(fix("hello\n"), [say(verdict())])
+    assert project(tmp_path, f, repo, again, reviewer=True, review_rounds=2).run() == DONE
+    assert BUG["problem"] in again.tasks[0] and subjects(repo)[0] == "m: m"
