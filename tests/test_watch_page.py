@@ -1991,3 +1991,41 @@ def test_planner_reopens_with_saved_execution(site, monkeypatch, tmp_path, demo)
     out.after = await resume();
 """)
     assert out == {"before": "docker", "after": "local", "errorMessage": ""}
+
+
+@in_a_browser
+def test_resume_visible_in_builds_and_workspace_after_later_chat(site, demo, monkeypatch, tmp_path):
+    from lintel_harness.watch.studio import Studio
+    from test_project import SOLO
+    from test_workspace import request
+
+    studio = Studio(demo)
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    (tmp_path / "plan.toml").write_text('name = "Test"\n' + SOLO)
+    monkeypatch.setattr(Studio, "start", lambda self, sid: None)
+    state = studio.submit(sid, request("Build example", mode="project", plan="plan.toml"))
+    source = state["messages"][0]
+    source["status"] = "paused"
+    studio.command(state, source)
+    state.update(status="completed", current="f" * 32, queue=[])
+    state["messages"].append({"role": "user", "status": "completed", "id": state["current"],
+                              "text": "Later task", "time": time.time(), "attachments": []})
+    studio.save(state)
+    pid = source["project_id"]
+    shutil.copytree(demo / PLANES, demo / pid)
+    for route in ("/", "/p/" + pid, "/workspace?session=" + sid):
+        out = drive(monkeypatch, tmp_path / "drive", site, route, r"""
+        const resume = () => button(".run-control", /Resume project/);
+        out.shown = await until(() => resume()?.getBoundingClientRect().height > 0);
+        if (location && f.contentWindow.location.pathname === "/workspace" && out.shown) {
+          tamper(() => null);
+          resume().click();
+          out.post = await until(() => asked.some(url => url.endsWith("/resume")));
+          await sleep(1000);
+          out.errorText = flat(q(".run-control [role=alert]"));
+        }
+        """)
+        assert out["shown"], route
+    assert out["post"] and not out["errorText"]
+    saved = studio.session(sid)
+    assert len(saved["queue"]) == 1 and saved["messages"][-1]["continuation"] == source["id"]

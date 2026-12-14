@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Session } from "@overbuilt/sdk";
+import { actionLabel } from "./RunControl";
 import { recent } from "./Conversation";
 import { startConversationIn } from "./workspaces";
 
@@ -14,6 +15,7 @@ const icons = {
   chat: glyph("M5 5h14v10H9l-4 4zM12 8v4M10 10h4"),
   copy: glyph("M9 9h10v10H9zM5 15V5h10"),
   stop: glyph("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9h6v6H9z"),
+  pause: glyph("M8 5v14M16 5v14"),
   resume: glyph("M8 5l11 7-11 7z"),
   trash: glyph("M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"),
 };
@@ -34,7 +36,7 @@ export function ThreadMenu({
   const [confirmDelete, setConfirm] = useState(false);
   const [pos, setPos] = useState({ left: at.x, top: at.y });
   const s = at.session;
-  const active = ["running", "queued", "stopping", "Approval needed"].includes(s.status);
+  const active = ["running", "queued", "pausing", "stopping", "Approval needed"].includes(s.status);
 
   useLayoutEffect(() => {
     const el = box.current!;
@@ -109,11 +111,9 @@ export function ThreadMenu({
       {item(icons.chat, "New conversation in " + (s.workspace.split("/").filter(Boolean).pop() || "this folder"), () => startConversationIn(s.workspace))}
       {item(icons.copy, "Copy folder path", () => void navigator.clipboard?.writeText(s.workspace).catch(() => {}))}
       <hr />
-      {active
-        ? item(icons.stop, "Stop run", () => act?.(s.id, "stop"), { danger: true })
-        : s.status === "interrupted"
-          ? item(icons.resume, "Resume run", () => act?.(s.id, "resume"))
-          : null}
+      {s.control && s.control.action !== "pausing" &&
+        item(icons[s.control.action], actionLabel(s.control), () => act?.(s.id, "control", s.control))}
+      {active && item(icons.stop, "Stop run", () => act?.(s.id, "stop"), { danger: true })}
       {item(
         icons.trash,
         confirmDelete ? "Click again to delete" : "Delete conversation…",

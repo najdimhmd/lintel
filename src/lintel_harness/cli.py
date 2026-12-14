@@ -412,17 +412,21 @@ def cmd_watch(a: argparse.Namespace) -> int:
     try:
         if a.demo:
             from .watch.demo import Demo
-            base = made = Path(tempfile.mkdtemp(prefix="lintel-demo-"))
-            demo = Demo(base)
+            made = Path(tempfile.mkdtemp(prefix="lintel-demo-"))
+            demo = Demo(made)
+            if not server._loopback(a.host) or a.allow_host:
+                base = made
             demo.start()
         try:
             try:
-                srv = server.serve(base, a.host, a.port, dev=a.dev, allowed=tuple(a.allow_host))
+                srv = server.serve(base, a.host, a.port, dev=a.dev, allowed=tuple(a.allow_host),
+                                   demo=made if made != base else None)
             except OSError as error:
                 if (error.errno != errno.EADDRINUSE or not a.port
                         or getattr(a, "strict_port", False) or not server._loopback(a.host)):
                     raise
-                srv = server.serve(base, a.host, 0, dev=a.dev, allowed=tuple(a.allow_host))
+                srv = server.serve(base, a.host, 0, dev=a.dev, allowed=tuple(a.allow_host),
+                                   demo=made if made != base else None)
                 print(f"Port {a.port} is busy. Using {srv.server_port} instead.", file=sys.stderr)
         except (OSError, OverflowError) as e:
             print(f"cannot listen on {a.host}:{a.port}: {e}; try another --port", file=sys.stderr)

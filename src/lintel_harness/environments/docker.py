@@ -171,7 +171,8 @@ class ProjectContainer(DockerEnvironment):
                 raise DockerError(f"Container {self.name} is in use. Stop its preview first "
                                   f"with docker stop {self.name}.")
         self.container = docker("inspect", "--format", "{{.Id}}", self.name)
-        print(f"Starting Docker project {self.name}…", file=sys.stderr, flush=True)
+        verb = "Reusing" if found else "Starting"
+        print(f"{verb} Docker project {self.name}…", file=sys.stderr, flush=True)
         try:
             docker("start", self.container, timeout=120)
             docker("exec", self.container, "sh", "-c",

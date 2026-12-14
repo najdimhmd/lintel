@@ -1053,8 +1053,10 @@ def test_watch_listens_on_this_computer_by_default_and_tidies_its_made_up_build(
                                                                                 capsys):
     asked: list = []
 
-    def serve(base, host, port, dev=False, allowed=()):
-        asked.append((base, host, port, dev, allowed))
+    def serve(base, host, port, dev=False, allowed=(), demo=None):
+        if demo:
+            assert base == data.root() and demo != base
+        asked.append((demo or base, host, port, dev, allowed))
         return Stopped(asked)
 
     monkeypatch.setattr(server, "serve", serve)

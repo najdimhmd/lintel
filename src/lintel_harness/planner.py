@@ -75,6 +75,22 @@ class Planner:
         self.studio = studio
         self.root = studio.base.parent / (studio.base.name + "-plans")
 
+    def check_resume(self, state: dict, plan: Path) -> None:
+        key = plan.parent.name
+        if (not KEY.fullmatch(key) or plan != self.root.resolve() / key / "plan.json"
+                or plan.resolve() != plan):
+            raise ValueError("Reopen the saved plan before resuming.")
+        draft = read_json(plan.parent / "draft.json")
+        if (draft.get("session") != state["id"] or draft.get("id") != key
+                or draft.get("answers", {}).get("folder") != state["workspace"]):
+            raise ValueError("This plan no longer matches the conversation.")
+        ws = Path(state["workspace"])
+        view = self.view(draft)
+        if ws.resolve() != ws or read_json(plan) != view.get("plan"):
+            raise ValueError("Plan or folder changed. Check it before retrying.")
+        if git(ws, "branch", "--show-current").stdout.strip() != view["branch"]:
+            raise ValueError("Switch back to " + view["branch"] + " before continuing.")
+
     def listing(self) -> list[dict]:
         rows = []
         for path in self.root.glob("*/draft.json"):

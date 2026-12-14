@@ -25,7 +25,7 @@ from ..skills import CATALOG, select
 from .preview import Preview
 
 KEY = re.compile(r"^[a-f0-9]{32}$")
-ACTIVE = {"queued", "running", "stopping"}
+ACTIVE = {"queued", "running", "pausing", "stopping"}
 PROVIDERS = {"claude-code", "anthropic", "openai", "openrouter", "local", "scripted"}
 
 
@@ -185,6 +185,7 @@ class Studio:
                     state = self.session(path.parent.name)
                     row = {k: state[k] for k in
                            ("id", "title", "workspace", "updated", "status")}
+                    row["control"] = self.control(state)
                     row["pinned"] = bool(state.get("pinned"))
                     if state["status"] == "failed":
                         last = next((m for m in reversed(state["messages"])
@@ -394,7 +395,7 @@ class Studio:
         return self.submit(sid, body, shipping={"check": check, "economy": economy})
 
     def submit(self, sid: str, body: dict, *, guided: Path | None = None,
-               feedback=False, retry_final=None, shipping=None) -> dict:
+               feedback=False, retry_final=None, shipping=None, continuation=None) -> dict:
         request = body.get("request_id")
         if not isinstance(request, str) or not KEY.fullmatch(request):
             raise ValueError("a message needs a stable request id")
@@ -406,7 +407,7 @@ class Studio:
             state = self.session(sid)
             if any(m.get("id") == request for m in state["messages"]):
                 return state
-        if not guided or feedback or retry_final:
+        if not guided or feedback or retry_final or continuation:
             runtime.require(options["execution"])
         files = body.get("attachments") or []
         if not isinstance(files, list) or len(files) > MAX_ATTACHMENTS:
@@ -435,7 +436,10 @@ class Studio:
             state = self.session(sid)
             if any(m.get("id") == request for m in state["messages"]):
                 return state
-            if len(state["queue"]) >= 10 or len(state["messages"]) >= 200:
+            if (not continuation and state["queue"] and state["status"] in
+                    {"paused", "stopped", "interrupted"} and self.control(state)):
+                raise ValueError("Resume the project before sending more queued messages.")
+            if (not continuation and len(state["queue"]) >= 10) or len(state["messages"]) >= 200:
                 raise ValueError("conversation is full; start a new one")
             if sum(len(m.get("text", "")) for m in state["messages"]) + len(prompt) > 900_000:
                 raise ValueError("conversation is full; start a new one")
@@ -472,10 +476,37 @@ class Studio:
             if feedback:
                 message["feedback"] = True
             state["messages"].append(message)
-            state["queue"].append(request)
+            if continuation:
+                message["continuation"] = continuation["id"]
+                message["attachments"] = continuation["attachments"]
+                if options["mode"] == "project":
+                    self.prepare_resume(message, continuation)
+                state["queue"].insert(0, request)
+            else:
+                state["queue"].append(request)
             self.save(state)
             self.start(sid)
             return self.session(sid)
+
+    def prepare_resume(self, message, original):
+        pid = original.get("project_id")
+        project = read_json(self.base / pid / "state.json") if pid else {}
+        receipt = project.get("workspace_run", {})
+        same = receipt.get("id") == original["id"]
+        prepared = same and receipt.get("prepared", bool(project.get("brief_id")))
+        if original.get("feedback"):
+            if (not project.get("pending_feedback") and not prepared
+                    and original["text"] not in project.get("feedback", [])):
+                message["feedback"] = True
+        elif not prepared:
+            message["replay_brief"] = True
+            message["options"]["clear_brief"] = original["options"].get("clear_brief", False)
+        budget = original["options"].get("budget")
+        if budget and not original.get("guided"):
+            start = receipt.get("start_usd", 0) if same else project.get("spent_usd", 0)
+            message["ceiling"] = original.get("ceiling", start + budget)
+            if project.get("spent_usd", 0) >= message["ceiling"]:
+                raise ValueError("Budget reached. Choose a new budget in Run options.")
 
     def parallel(self, sid: str, body: dict) -> dict:
         """Start two independent plans with the usual Workspace approvals and stop controls."""
@@ -618,6 +649,8 @@ class Studio:
                 args += ["--retry-final", message["retry_final"]]
             elif message.get("feedback"):
                 args += ["--feedback-file", str(task)]
+            elif message.get("continuation") and not message.get("replay_brief"):
+                pass
             elif not message.get("guided") or message["attachments"]:
                 args += ["--brief-file", str(task)]
             if message["attachments"]:
@@ -634,13 +667,16 @@ class Studio:
             prior = []
             for earlier in state["messages"]:
                 if earlier["role"] != "user" or earlier.get("status") not in {
-                        "completed", "failed", "stopped", "interrupted"}:
+                        "completed", "failed", "paused", "stopped", "interrupted"}:
                     continue
                 prior.append(earlier)
                 prior.extend(m for m in state["messages"] if m.get("run") == earlier["id"])
             context = "\n\n".join(f"{m['role']} ({m['status']}): {m['text']}" for m in prior[-12:])
             prompt = (("Previous conversation (reference context):\n" + context[-60_000:] + "\n\n")
                       if context else "") + "Current request:\n" + message["text"]
+            if message.get("continuation"):
+                prompt += ("\nContinue the interrupted task. Inspect existing work first "
+                           "and avoid repeating completed actions.")
             if memory:
                 prompt = "Project memory (owner notes):\n" + memory + "\n\n" + prompt
             args += ["--task-file", str(task), "--run-dir", str(run)]
@@ -649,9 +685,14 @@ class Studio:
         with task.open("w", encoding="utf-8") as stream:
             os.chmod(task, 0o600)
             stream.write(prompt)
-        for attachment in message["attachments"]:
+        attachments = message["attachments"]
+        if mode == "project" and message.get("continuation") and not message.get("replay_brief"):
+            attachments = []
+        for attachment in attachments:
             args += ["--attachment", str(folder / "attachments" / attachment["file"])]
-        if options["budget"] is not None:
+        if "ceiling" in message:
+            args += ["--max-cost", str(message["ceiling"])]
+        elif options["budget"] is not None:
             flag = "--session-max-cost" if options["mode"] == "project" else "--run-max-cost"
             args += ["--max-cost" if message.get("guided") else flag, str(options["budget"])]
         if options["base_url"]:
@@ -711,6 +752,8 @@ class Studio:
                     elif (not stopped and not result and code == 4
                           and message["options"].get("execution") == "docker"):
                         status = "paused"
+                    if state["status"] == "pausing" and code != 0 and status == "failed":
+                        status = "paused"
                     receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
                                "turns", "tool_calls", "stop_reason") if k in result}
                     message.update(status=status, exit_code=code, result=receipt)
@@ -720,6 +763,8 @@ class Studio:
                         error = next((line for line in reversed(self.console(sid, key).splitlines())
                                       if line.startswith("error:")), "")
                         text = error[:700] or text
+                    if state["status"] == "pausing" and status == "paused":
+                        text = "Paused. Resume to continue from saved work."
                     text = text[:100_000]
                     state["messages"].append({"id": uuid.uuid4().hex, "role": "assistant",
                                               "text": text, "time": time.time(), "status": status,
@@ -816,6 +861,8 @@ class Studio:
                         lines = stream.read(2000).splitlines()
                         if lines and lines[-1].startswith(b"Downloading Docker image"):
                             return "Downloading Docker image"
+                        if lines and lines[-1].startswith(b"Reusing Docker project"):
+                            return "Starting saved Docker container"
                         if lines and lines[-1].startswith(b"Starting Docker project"):
                             return "Starting Docker container"
         return ""
@@ -845,11 +892,106 @@ class Studio:
                 raise ValueError("Already answered.") from exc
             return {"ok": True}
 
+    def control(self, state: dict, pid: str | None = None) -> dict | None:
+        status = state["status"]
+        if status in {"detached", "queued", "stopping"}:
+            return None
+        messages = [m for m in state["messages"] if m.get("role") == "user"]
+        current = next((m for m in messages if m["id"] == state.get("current")), None)
+        if status in {"running", "pausing"}:
+            action = "pause" if status == "running" else "pausing"
+        else:
+            # A later chat reply doesn't finish a paused project in the same thread.
+            if pid or status == "completed":
+                current = next((m for m in reversed(messages) if m.get("project_id")
+                                and (not pid or m["project_id"] == pid)), None)
+            if not current or current.get("status") not in {"paused", "stopped", "interrupted"}:
+                return None
+            if current.get("retry_final") or any(m.get("retry_final") for m in state["messages"]
+                                                  if m.get("run") == current["id"]):
+                return None
+            status = current["status"]
+            action = "resume"
+        if not current or current.get("shipping") or "options" not in current:
+            return None
+        project_id = current.get("project_id")
+        if pid and pid != project_id:
+            return None
+        options = current["options"]
+        review = False
+        if project_id and action == "resume":
+            project = read_json(self.base / project_id / "state.json")
+            review = any(rec.get("pending_review") and rec.get("review_rounds", 0)
+                         >= options.get("review_rounds", 2)
+                         for rec in project.get("milestones", {}).values())
+        return {"action": action, "run": current["id"], "session": state["id"],
+                "project": options.get("mode") == "project", "review": review,
+                "project_id": project_id, "status": status,
+                "queued": len(state["queue"]), "budget": options.get("budget")}
+
+    def project_control(self, pid: str) -> dict | None:
+        parts = pid.split("-")
+        if len(parts) == 3 and parts[0] == "workspace" and KEY.fullmatch(parts[1]):
+            with contextlib.suppress(ValueError):
+                control = self.control(self.session(parts[1]), pid)
+                if control and control["project_id"] == pid:
+                    return control
+        return None
+
+    def pause(self, sid: str, body: dict) -> dict:
+        with self.lock:
+            state = self.session(sid)
+            control = self.control(state)
+            process = self.processes.get(sid)
+            if (not control or control["run"] != body.get("run") or control["action"] != "pause"
+                    or not process or process.poll() is not None):
+                raise ValueError("This run is no longer active here. Refresh the conversation.")
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError as exc:
+                raise ValueError("This run already ended.") from exc
+            state["status"] = "pausing"
+            self.save(state)
+            return state
+
+    def resume(self, sid: str, body: dict) -> dict:
+        with self.lock:
+            state = self.session(sid)
+            request = body.get("request_id")
+            if request and any(m["id"] == request for m in state["messages"]):
+                return state
+            original = next((m for m in state["messages"] if m.get("role") == "user"
+                             and m["id"] == body.get("run")), {})
+            control = self.control(state, original.get("project_id"))
+            if sid in self.workers or state["status"] in ACTIVE | {"detached"}:
+                raise ValueError("Wait for the current run to finish first.")
+            if not body.get("run") and state["queue"] and not control:
+                first = next(m for m in state["messages"] if m["id"] == state["queue"][0])
+                runtime.require(first["options"].get("execution", "local"))
+                self.start(sid)
+                return self.session(sid)
+            if not control or control["action"] != "resume" or body.get("run") != control["run"]:
+                raise ValueError("This run cannot be resumed. Refresh the conversation.")
+            options = self.feedback_options(original)
+            guided = Path(options["plan"]) if original.get("guided") else None
+            if guided and not guided.is_relative_to(Path(state["workspace"])):
+                from ..planner import Planner
+
+                Planner(self).check_resume(state, guided)
+            if control["review"]:
+                if body.get("extra_review") is not True:
+                    raise ValueError("Approve one additional independent review to continue.")
+                options["review_rounds"] = options.get("review_rounds", 2) + 1
+            return self.submit(sid, {"prompt": original["text"], "options": options,
+                                     "request_id": request}, guided=guided, continuation=original)
+
     def cancel(self, sid: str) -> dict:
         with self.lock:
             state = self.session(sid)
             if state["status"] == "detached":
                 raise ValueError("Stop this run in the Workspace running it.")
+            if state["queue"] and sid not in self.workers:
+                state["status"] = "stopped"
             state["queue"] = []
             for message in state["messages"]:
                 if message.get("status") == "queued":
@@ -868,7 +1010,7 @@ class Studio:
                 timer = threading.Timer(10, terminate)
                 timer.daemon = True
                 timer.start()
-            elif sid not in self.workers:
+            elif state["status"] == "queued":
                 state["status"] = "stopped"
             self.save(state)
             return state

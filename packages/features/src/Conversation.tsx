@@ -122,6 +122,9 @@ const copyIcon = icon("M9 9h10v10H9zM5 15V5h10");
 const reuseIcon = icon("M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4");
 const quoteIcon = icon("M7 7h4v4c0 3-2 5-4 5M14 7h4v4c0 3-2 5-4 5");
 export const chat = live<{
+  control?: Session["control"];
+  token: string;
+  refresh: () => Promise<void>;
   workspace: string;
   messages: Message[];
   markdown: boolean;

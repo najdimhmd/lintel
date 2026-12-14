@@ -305,3 +305,81 @@ def test_workspace_rename_pin_and_delete(tmp_path):
             studio.session(sid)
     finally:
         studio.close()
+
+
+def test_workspace_pause_preserves_queue_and_resumes_once(tmp_path, monkeypatch):
+    import sys
+
+    studio = Studio(tmp_path / "projects")
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    start = studio.command
+    first, second = request("original task"), request("queued task")
+    ready = tmp_path / "ready"
+
+    def command(state, message):
+        args, run = start(state, message)
+        if message["id"] == first["request_id"]:
+            args = [sys.executable, "-c", "import time; open('ready','w').close(); time.sleep(60)"]
+        return args, run
+
+    monkeypatch.setattr(studio, "command", command)
+    try:
+        studio.submit(sid, first)
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.05)
+        assert ready.exists()
+        studio.submit(sid, second)
+        with pytest.raises(ValueError, match="no longer active"):
+            studio.pause(sid, {"run": second["request_id"]})
+        body = {"run": first["request_id"], "request_id": uuid.uuid4().hex}
+        assert studio.pause(sid, body)["status"] == "pausing"
+        paused = wait_for(studio, sid)
+        assert paused["status"] == "paused" and paused["queue"] == [second["request_id"]]
+        with pytest.raises(ValueError, match="cannot be resumed"):
+            studio.resume(sid, {})
+        studio.resume(sid, body)
+        studio.resume(sid, body)
+        finished = wait_for(studio, sid)
+        assert finished["status"] == "completed" and not finished["queue"]
+        assert [m["run"] for m in finished["messages"] if m["role"] == "assistant"] == [
+            body["run"], body["request_id"], second["request_id"]]
+        with pytest.raises(ValueError, match="cannot be resumed"):
+            studio.resume(sid, {**body, "request_id": uuid.uuid4().hex})
+    finally:
+        studio.close()
+
+
+def test_project_resume_preserves_budget_and_handles_docker_offline(tmp_path, monkeypatch):
+    from test_project import SOLO
+
+    studio = Studio(tmp_path / "projects")
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    (tmp_path / "plan.toml").write_text('name = "Test"\n' + SOLO)
+    monkeypatch.setattr(studio, "start", lambda sid: None)
+    body = request("original brief", mode="project", plan="plan.toml", budget=3)
+    state = studio.submit(sid, body)
+    first = state["messages"][0]
+    first["options"]["execution"] = "docker"
+    first["status"] = "stopped"
+    studio.command(state, first)
+    state.update(current=first["id"], queue=[], status="stopped")
+    studio.save(state)
+    path = studio.base / first["project_id"]
+    path.mkdir(parents=True)
+    (path / "state.json").write_text(json.dumps({"spent_usd": 6, "workspace_run": {
+        "id": first["id"], "start_usd": 5, "prepared": True}}))
+    resume = {"run": first["id"], "request_id": uuid.uuid4().hex}
+    monkeypatch.setattr("lintel_harness.runtime.probe",
+                        lambda: {"status": "stopped", "message": "Start Docker Desktop."})
+    with pytest.raises(ValueError, match="Start Docker"):
+        studio.resume(sid, resume)
+    assert studio.session(sid)["messages"] == state["messages"]
+    monkeypatch.setattr("lintel_harness.runtime.probe", lambda: {"status": "ready"})
+    resumed = studio.resume(sid, resume)
+    last = resumed["messages"][-1]
+    args, _ = studio.command(resumed, last)
+    assert first["project_id"] == last["project_id"]
+    assert "--brief-file" not in args and "--docker-image" in args
+    assert args[args.index("--max-cost") + 1] == "8"

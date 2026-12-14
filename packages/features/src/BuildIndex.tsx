@@ -4,6 +4,7 @@ import { Button } from "@overbuilt/ui";
 import { Icon } from "@overbuilt/icons";
 import type { Project } from "@overbuilt/sdk";
 import { STATUS, readableName } from "./ui.js";
+import { RunControl } from "./RunControl";
 import { live } from "./live";
 
 type Build = Project & {
@@ -21,7 +22,7 @@ const filters: Record<string, (p: Build) => boolean> = {
   All: () => true,
   Attention: (p) => p.priority < 2,
   Running: (p) => p.status === "running",
-  Paused: (p) => ["stopped", "waiting"].includes(p.status),
+  Paused: (p) => p.control?.action === "resume" || ["stopped", "waiting"].includes(p.status),
 };
 export function BuildIndex() {
   const list = builds.useValue();
@@ -120,9 +121,9 @@ export function BuildIndex() {
                 p.status,
               ]);
           return (
+            <div className="build-result" key={p.id}>
             <a
               className="resultRow"
-              key={p.id}
               data-attention={action ? p.status : ""}
               href={"/p/" + encodeURIComponent(p.id)}
               data-f={"result:" + p.id}
@@ -142,6 +143,8 @@ export function BuildIndex() {
                 <Icon name="disclose" />
               </span>
             </a>
+            {p.control && <RunControl key={p.control.run + p.control.action} control={p.control} />}
+            </div>
           );
         })}
       </div>
