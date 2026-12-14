@@ -2,6 +2,7 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
+  const prefs = window.Lintel.values;
   const params = new URLSearchParams(location.search);
   const logs = location.pathname === "/logs";
   let projectId = logs ? params.get("project") : null, projectGeneration = "", polling = false;
@@ -82,7 +83,7 @@
       button.onclick = handle(() => choose(item.id)); return button;
     }));
     if (!sessions.length) $("sessions").append(el("p", "No conversations yet", "empty-conversations"));
-    $("project-shortcuts").replaceChildren(...projects.slice(0, 6).map(item => {
+    $("project-shortcuts").replaceChildren(...projects.slice(0, prefs.recent).map(item => {
       const link = el("a"); link.href = (logs ? "/logs?project=" : "/p/") + encodeURIComponent(item.id);
       if (item.id === projectId) link.setAttribute("aria-current", "page");
       link.dataset.running = String(item.status === "running");
@@ -139,7 +140,7 @@
     "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td"]);
   function messageBody(message) {
     const plain = () => el("div", message.text, "message-text");
-    if (!message.formatted) return plain();
+    if (!prefs.markdown || !message.formatted) return plain();
     const body = el("div", null, "message-text chat-prose");
     let parent = body;
     for (const [kind, value, start] of message.formatted) {
@@ -637,6 +638,14 @@
       event.preventDefault(); $("jump").click();
     }
   });
+  function preferences(event) {
+    $("composer-hint").textContent = (prefs.enter ? "Enter to send · Shift+Enter for a new line" :
+      "Ctrl/⌘+Enter to send · Enter for a new line") + (prefs.history ? " · ↑ to recall" : "");
+    if (event?.detail === "recent" || event?.detail === "reset") { sidebarVersion = ""; sidebar(); }
+    if (!logs && state && ["reset", "markdown"].includes(event?.detail)) { version = ""; renderSession(state); }
+  }
+  preferences();
+  window.addEventListener("preferences", preferences);
   const wizard = $("project-guide");
   const guideBody = $("guide-body"), guideActions = $("guide-actions");
   let planDraft, pending = false;
@@ -860,7 +869,7 @@
   $("prompt").addEventListener("input", () => { historyIndex = -1; });
   $("prompt").addEventListener("keydown", event => {
     const input = event.currentTarget;
-    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+    if (!prefs.history || event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
         !["ArrowUp", "ArrowDown"].includes(event.key) || input.selectionStart !== input.selectionEnd) return;
     const prompts = (state?.messages || []).filter(m => m.role === "user").reverse();
     const up = event.key === "ArrowUp";
@@ -876,7 +885,7 @@
     historyIndex = index;
   });
   $("prompt").onkeydown = event => {
-    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
+    if ((!prefs.enter && !event.metaKey && !event.ctrlKey) || event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
         event.shiftKey || event.altKey || event.defaultPrevented) return;
     event.preventDefault();
     if (!event.repeat && $("prompt").value.trim()) $("composer").requestSubmit();

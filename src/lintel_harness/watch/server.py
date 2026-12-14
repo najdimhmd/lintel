@@ -27,8 +27,8 @@ from .studio import Studio, local_url
 STATIC = Path(__file__).resolve().parent / "static"
 KIT = shipped("kit")
 PAGES = {f"/{name}": STATIC / name
-         for name in ("ui.js", "room.js", "room.css", "buddy.css", "app.css", "theme.js",
-                      "workspace.js", "workspace.css")}
+         for name in ("ui.js", "room.js", "room.css", "buddy.css", "app.css", "settings.css",
+                      "settings.js", "theme.js", "workspace.js", "workspace.css")}
 KIT_FILE = re.compile(
     r"^/kit/((?:fonts/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(?:css|js|svg|woff2|woff|ttf))$")
 LOCAL = ("127.0.0.1", "localhost", "[::1]")
@@ -385,13 +385,19 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
     return Handler
 
 
+class WatchServer(ThreadingHTTPServer):
+    # Chrome can open six connections before the first request is accepted.
+    # Buffer bursts from multiple tabs independently of the active handler limit.
+    request_queue_size = max(ThreadingHTTPServer.request_queue_size, 2 * BUSY)
+
+
 def serve(base: Path, host: str = "127.0.0.1", port: int = 8787, dev: bool = False,
           allowed: tuple[str, ...] = (), *, studio: Studio | None = None) -> ThreadingHTTPServer:
     """A server ready to run; `port` 0 picks a free one."""
     names = tuple(a.strip().lower() for a in allowed if a.strip())
     studio = studio or Studio(base)
     handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host), studio=studio)
-    server = ThreadingHTTPServer((host, port), handler)
+    server = WatchServer((host, port), handler)
     server.daemon_threads = True
     close = server.server_close
 

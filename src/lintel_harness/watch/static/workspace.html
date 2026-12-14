@@ -4,7 +4,8 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Workspace · Lintel</title>
 <link rel="icon" href="/kit/logo.svg"><link rel="stylesheet" href="/workspace.css">
-<link rel="stylesheet" href="/buddy.css"><link rel="stylesheet" href="/app.css"><script src="/theme.js"></script>
+<link rel="stylesheet" href="/buddy.css"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/settings.css">
+<script src="/theme.js"></script>
 </head>
 <body class="workspace-page">
 <header class="app-header" id="app-header"></header>
@@ -19,7 +20,6 @@
   <section class="sidebar-section"><h3>Conversations</h3><nav id="sessions" aria-label="Conversations"></nav></section>
   <section class="sidebar-section sidebar-builds"><div class="sidebar-section-heading"><h3>Project builds</h3><a href="/" class="view-all">View all</a></div><nav id="project-shortcuts" aria-label="Recent project builds"></nav></section>
   </div>
-  <footer><span class="local-dot" aria-hidden="true"></span>Local workspace</footer>
  </aside>
  <main class="main">
   <header class="topbar"><div><h1 id="title">New conversation</h1><p id="workspace-path">Choose a folder before sending.</p></div><span id="connection" role="status">Connecting</span></header>
@@ -174,5 +174,6 @@
  <p id="guide-error" role="alert"></p>
  <div id="guide-actions"></div>
 </dialog>
-<script src="/ui.js"></script><script src="/workspace.js"></script>
+<script src="/ui.js"></script>
+<script src="/settings.js"></script><script src="/workspace.js"></script>
 </body></html>

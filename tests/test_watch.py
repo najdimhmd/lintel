@@ -2306,3 +2306,21 @@ def test_a_page_open_to_the_network_takes_no_answers(demo):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_watch_queues_parallel_asset_connections(tmp_path):
+    """Two tabs may start loading styles and scripts before the accept loop runs."""
+    import socket
+
+    with server.serve(tmp_path, port=0) as srv, contextlib.ExitStack() as stack:
+        clients = [stack.enter_context(socket.create_connection(srv.server_address, timeout=3))
+                   for _ in range(12)]
+        for conn in clients:
+            conn.sendall(b"GET /settings.js HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        srv.timeout = 2
+        for _ in clients:
+            srv.handle_request()
+        for conn in clients:
+            with conn.makefile("rb") as response:
+                assert b" 200 " in response.readline()
+                response.read()
