@@ -926,8 +926,8 @@ def _gate(state: dict[str, Any]) -> str | None:
     if not isinstance(gate, dict):
         return None
     passed = gate.get("passed")
-    if passed is False and gate.get("no_space"):
-        return "stopped"  # the disk filled up: the work was not judged
+    if gate.get("stopped_because") or (passed is False and gate.get("no_space")):
+        return "stopped"
     return "passed" if passed is True else "failed" if passed is False else "checking"
 
 
@@ -945,7 +945,7 @@ def _summary(folder: Path, state: dict[str, Any]) -> dict[str, Any]:
                   if r.get("status") == "passed" and m["checkpoint"] and not r.get("reviewed")),
                  None)
     status = ("running" if live else "waiting" if waiting
-              else "failed" if gate == "failed"  # nothing is yours to approve while it fails
+              else gate if gate in ("failed", "stopped")
               else "yours" if yours
               else "done" if order and passed >= len(order) and gate in (None, "passed")
               else "failed" if gate == "failed" or any(r.get("status") == "failed" for r in mine)
@@ -1436,7 +1436,7 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
         elif status == "stopped" and because:
             needs.append({"milestone": m["id"], "kind": "stopped", "where": "", "text": because})
         yours = (status == "passed" and m["checkpoint"] and not rec.get("reviewed")
-                 and _gate(state) != "failed")  # nothing is asked of anyone while the gate fails
+                 and _gate(state) not in ("failed", "stopped"))
         if yours:
             needs.append({"milestone": m["id"], "kind": "checkpoint", "where": "",
                           "text": "Waiting for your review of this milestone before the next one "
@@ -1467,11 +1467,10 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
         final = {"state": _gate(state), "commit": _s(gate.get("commit"), 7), "checks": checks}
         failed = [c["what"] for c in checks if not c["passed"]]
         if final["state"] == "stopped":
+            final["reason"] = _s(gate.get("stopped_because"), 600) or (
+                "Disk full during final checks. Free some space and run the command again.")
             needs.insert(0, {"milestone": "the finished work", "kind": "final",
-                             "where": ", ".join(failed)[:300],
-                             "text": "The disk filled up while the final gate was checking the "
-                                     "finished work, so it judged nothing. Free some space and "
-                                     "run the same command again."})
+                             "where": ", ".join(failed)[:300], "text": final["reason"]})
         if final["state"] == "failed":
             output = _text(folder / "final" / "check.txt", base, tail=6000) or ""
             needs.insert(0, {"milestone": "the finished work", "kind": "final",

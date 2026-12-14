@@ -892,7 +892,7 @@ export function startRoom() {
     }
     if (p.status === "waiting") return ["warn", "Asleep until " + W.clock(p.waiting.until) + ": " + (p.waiting.why || "waiting") + (p.waiting.of ? " (wait " + p.waiting.wait + " of " + p.waiting.of + ")" : "") + ". It starts again by itself."];
     if (gate === "failed") return ["bad", "Every milestone passed on its own, but the finished work failed the final gate."];
-    if (gate === "stopped") return ["warn", "The disk filled up while the final gate was checking, so it judged nothing. Free some space and run the same command again."];
+    if (gate === "stopped") return ["warn", p.final.reason || "Final checks paused. Resume to retry."];
     if (p.status === "yours") { var y = p.stones[pickStone(p)]; return ["warn", "Milestone " + y.index + " (" + y.id + ") is built and saved. It waits for your review before the next one starts."]; }
     if (p.status === "done") return ["ok", "All " + count(n, "milestone") + " are done" + (gate === "passed" ? " and the finished work passed the final gate."
       : ". This build had no final gate, so the finished work was not checked again as a whole.")];
@@ -966,7 +966,7 @@ export function startRoom() {
       var gs = told === "passed" ? "passed" : told === "failed" ? "failed" : told === "checking" && p.status === "running" ? "running" : told === "checking" || told === "stopped" ? "stopped" : "pending";
       var all = p.stones.length && p.stones.every(function (s, si) { return statusAt(p, cur, si) === "passed"; });
       var gate = h("li.stn.gate." + gs + (cur.gate ? ".sel" : "") + (all && gs !== "passed" ? ".reached" : ""), h("button.node", {type: "button", "data-f": "n:gate", "aria-current": cur.gate ? "step" : null, title: "The final gate", "aria-label": "The final gate: " + (gs === "pending" ? "not run" : gs), on: {click: function () { pickGate(); }}}, icon("flag")),
-        h("span.id", "final gate"), h("span.runs", h("span.run" + (told === "passed" ? ".ok" : told === "failed" ? ".bad" : ".todo"), !told ? "not yet" : told === "checking" ? (gs === "running" ? "…" : "stopped") : told === "stopped" ? "disk full" : told === "passed" ? count(p.final.checks.length, "check")
+        h("span.id", "final gate"), h("span.runs", h("span.run" + (told === "passed" ? ".ok" : told === "failed" ? ".bad" : ".todo"), !told ? "not yet" : told === "checking" ? (gs === "running" ? "…" : "stopped") : told === "stopped" ? "paused" : told === "passed" ? count(p.final.checks.length, "check")
           : p.final.checks.filter(function (c) { return c.passed; }).length + "/" + p.final.checks.length)));
       if (cur.gate) E.at = gate;
       if (g || p.status !== "done") add(E.track, gate);

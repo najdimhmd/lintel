@@ -34,7 +34,7 @@ export function ThreadMenu({
   const [confirmDelete, setConfirm] = useState(false);
   const [pos, setPos] = useState({ left: at.x, top: at.y });
   const s = at.session;
-  const active = ["running", "queued", "stopping"].includes(s.status);
+  const active = ["running", "queued", "stopping", "Approval needed"].includes(s.status);
 
   useLayoutEffect(() => {
     const el = box.current!;
@@ -118,7 +118,7 @@ export function ThreadMenu({
         icons.trash,
         confirmDelete ? "Click again to delete" : "Delete conversation…",
         confirmDelete ? run(() => act?.(s.id, "delete")) : () => setConfirm(true),
-        { danger: true, disabled: active, keep: true },
+        { danger: true, disabled: active || s.status === "detached", keep: true },
       )}
     </div>
   );

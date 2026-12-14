@@ -1,6 +1,6 @@
 import { ModelPicker } from "./ModelPicker";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { panel, offline, runConfig, inspectorOpen } from "./workspaceState";
+import { panel, offline, runConfig, runProgress, inspectorOpen } from "./workspaceState";
 import { Activity } from "./Activity";
 import { chat, Messages } from "./Conversation";
 import { Icon } from "@overbuilt/icons";
@@ -37,7 +37,7 @@ function NewConversationPalette() {
   );
   const typedPath = /^(\/|~)/.test(query.trim()) && !known.some((w) => w.path === query.trim());
   const items = [
-    ...matches.map((w) => ({ path: w.path, name: w.name, detail: [w.path === currentFolder && "Current", "Local", w.path].filter(Boolean).join(" · ") })),
+    ...matches.map((w) => ({ path: w.path, name: w.name, detail: [w.path === currentFolder && "Current", w.path].filter(Boolean).join(" · ") })),
     ...(typedPath ? [{ path: query.trim(), name: "Use this folder", detail: query.trim() }] : []),
   ];
   const active = Math.min(index, Math.max(items.length - 1, 0));
@@ -156,37 +156,40 @@ function RunStatus() {
   const live = useRunLive();
   const current = chat.useValue();
   const label = useText("activity-label");
+  const progress = runProgress.useValue();
   const [, tick] = useState(0);
   useEffect(() => {
     if (!live) return;
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [live]);
-  if (!live) return null;
-  const started = [...(current?.messages ?? [])]
-    .reverse()
-    .find((m) => m.role === "user" && ["running", "queued", "stopping"].includes(m.status))?.time;
+  if (!live && !progress) return null;
+  const started = current?.messages.find((m) => m.role === "user" && ["running", "stopping"].includes(m.status))?.time;
   return (
     <div className="run-status-line" role="status">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
         <path d="M4 17l6-6-6-6M12 19h8" />
       </svg>
       <span className="run-what">
-        Running{label && !/^(No active tools|Workshop idle)$/.test(label) ? " · " + label : ""}
+        {progress || (label && !/^(No active tools|Workshop idle)$/.test(label) ? "Running · " + label : "Running")}
       </span>
-      {started && <span className="run-time">{elapsed(Date.now() / 1000 - started)}</span>}
-      <button
-        type="button"
-        onClick={() => {
-          inspectorOpen.publish(true);
-          (document.querySelector('[data-view="workspace"]') as HTMLElement | null)?.click();
-        }}
-      >
-        Details
-      </button>
-      <button type="button" onClick={() => document.getElementById("stop")?.click()}>
-        Stop
-      </button>
+      {live && (
+        <>
+          {started && <span className="run-time">{elapsed(Date.now() / 1000 - started)}</span>}
+          <button
+            type="button"
+            onClick={() => {
+              inspectorOpen.publish(true);
+              (document.querySelector('[data-view="workspace"]') as HTMLElement | null)?.click();
+            }}
+          >
+            Details
+          </button>
+          <button type="button" onClick={() => document.getElementById("stop")?.click()}>
+            Stop
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -230,10 +233,6 @@ function Composer() {
       <ScrollToEnd />
       <RunStatus />
       <form id="composer">
-        <div id="live-prompt" role="status" hidden>
-          <span aria-hidden="true"><i /><i /><i /></span>
-          <strong id="live-action" />
-        </div>
         <div id="attachment-list" aria-label="Attached files" />
         <label className="sr-only" htmlFor="prompt">
           Your message

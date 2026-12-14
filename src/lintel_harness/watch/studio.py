@@ -164,7 +164,7 @@ class Studio:
                     row = {k: state[k] for k in
                            ("id", "title", "workspace", "updated", "status")}
                     row["pinned"] = bool(state.get("pinned"))
-                    if state["status"] == "running":
+                    if state["status"] in {"running", "detached"}:
                         from .data import _asking, _beat
 
                         pid = next((m.get("project_id") for m in state["messages"]
@@ -244,6 +244,14 @@ class Studio:
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
 
+    @staticmethod
+    def feedback_options(original):
+        options = {**original["options"], "clear_brief": False}
+        target = options.setdefault("execution", "local")
+        if options.get("approval") == "auto":
+            options["approval"] = runtime.approval(target)
+        return options
+
     def feedback(self, sid, body):
         with self.lock:
             state = self.session(sid)
@@ -254,8 +262,7 @@ class Studio:
                     or state["queue"] or state["messages"][-1].get("run") != run):
                 raise ValueError("Only the latest completed project can accept feedback.")
             original = next(m for m in state["messages"] if m["id"] == run)
-            options = {**original["options"], "clear_brief": False}
-            options.setdefault("execution", "local")
+            options = self.feedback_options(original)
             if options["mode"] != "project" or len(str(body.get("prompt"))) > 4000:
                 raise ValueError("Give up to 4,000 characters of project feedback.")
             guided = Path(options["plan"]) if original.get("guided") else None
@@ -538,6 +545,8 @@ class Studio:
             raise ValueError("expected a JSON object")
         with self.lock:
             state = self.session(sid)
+            if state["status"] == "detached":
+                raise ValueError("Edit this conversation in the Workspace running it.")
             if "title" in body:
                 title = body["title"]
                 if not isinstance(title, str) or not title.strip():
@@ -577,7 +586,7 @@ class Studio:
         return ""
 
     def question(self, state: dict) -> dict:
-        if state.get("status") != "running":
+        if state.get("status") not in {"running", "detached"}:
             return {}
         return read_json(self.folder(state["id"]) / "question.json")
 
@@ -589,14 +598,18 @@ class Studio:
                     or not isinstance(yes, bool) or (yes and not q["whole"])):
                 raise ValueError("This approval is unavailable. Refresh the conversation.")
             path = self.folder(sid) / f"answer-{q['id']}.json"
-            if path.exists():
-                raise ValueError("Already answered.")
-            write_json(path, {"yes": yes})
+            try:
+                with path.open("x", encoding="utf-8") as stream:
+                    json.dump({"yes": yes}, stream)
+            except FileExistsError as exc:
+                raise ValueError("Already answered.") from exc
             return {"ok": True}
 
     def cancel(self, sid: str) -> dict:
         with self.lock:
             state = self.session(sid)
+            if state["status"] == "detached":
+                raise ValueError("Stop this run in the Workspace running it.")
             state["queue"] = []
             for message in state["messages"]:
                 if message.get("status") == "queued":

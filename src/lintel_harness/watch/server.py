@@ -260,6 +260,16 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                                 "configuration": catalog.configuration()})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
+                    if session["messages"] and session["messages"][-1].get("delivery"):
+                        last = session["messages"][-1]
+                        original = next((m for m in session["messages"]
+                                         if m["id"] == last.get("run")), None)
+                        if original and original.get("options"):
+                            options = studio.feedback_options(original)
+                            access = {"auto": "Full access", "interactive": "Ask first",
+                                      "deny": "Restricted"}
+                            last["delivery"]["runtime"] = (options["execution"].title() + " · "
+                                                           + access[options["approval"]])
                     if status := studio.runtime_status(session):
                         session["runtime_status"] = status
                     if question := studio.question(session):

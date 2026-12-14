@@ -25,6 +25,11 @@ const states: Record<string, string> = {
   failed: "Failed",
   waiting: "Waiting",
   question: "Answer needed",
+  "Approval needed": "Approval needed",
+  detached: "Running elsewhere",
+  paused: "Paused",
+  "over budget": "Over budget",
+  "awaiting review": "Review needed",
   interrupted: "Interrupted",
 };
 function RenameField({ session, done }: { session: Session; done: () => void }) {

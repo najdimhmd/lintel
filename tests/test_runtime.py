@@ -127,7 +127,7 @@ def test_workspace_task_approval_only_accepts_current_question(tmp_path):
     state = studio.create({"workspace": str(tmp_path)})
     sid = state["id"]
     studio.workers.add(sid)
-    state.update(status="running")
+    state.update(status="running", pid=os.getpid(), pinned=True)
     studio.save(state)
     result = []
     ask = task_approval(studio.folder(sid))
@@ -142,7 +142,14 @@ def test_workspace_task_approval_only_accepts_current_question(tmp_path):
     assert studio.listing()[0]["status"] == "Approval needed"
     with pytest.raises(ValueError):
         studio.answer(sid, {"id": "stale", "yes": True})
-    studio.answer(sid, {"id": question["id"], "yes": True})
+    other = Studio(studio.base)
+    row = other.listing()[0]
+    assert row["status"] == "Approval needed" and row["pinned"]
+    with pytest.raises(ValueError, match="Workspace running it"):
+        other.cancel(sid)
+    assert studio.session(sid)["status"] == "running"
+    other.answer(sid, {"id": question["id"], "yes": True})
+    other.close()
     t.join(timeout=3)
     assert result == [True] and not studio.question(state)
 
@@ -185,3 +192,15 @@ def test_delivery_uses_same_container_or_direct_local_server(tmp_path):
     assert "http://" in container and "--bind 0.0.0.0" in container
     assert "docker stop" in container and "State.Running" in container
     subprocess.run(["sh", "-n", "-c", container], check=True)
+
+
+@pytest.mark.parametrize("previous,current,expected", [
+    ("auto", "ask", "interactive"), ("interactive", "full", "interactive"),
+    ("deny", "full", "deny"), ("auto", "full", "auto")])
+def test_feedback_uses_current_and_original_limits(monkeypatch, previous, current, expected):
+    monkeypatch.setenv("LINTEL_ACCESS", current)
+    original = {"options": {"approval": previous, "execution": "local"}}
+    assert Studio.feedback_options(original)["approval"] == expected
+    monkeypatch.setenv("LINTEL_EXECUTION", "docker")
+    assert Studio.feedback_options(original)["approval"] != "auto"
+    assert original["options"]["approval"] == previous

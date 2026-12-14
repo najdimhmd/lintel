@@ -8,9 +8,10 @@ type Event = {
   reasoning?: string;
   tool_calls?: unknown[];
   is_error?: boolean;
+  permission_denied?: boolean;
   call_id?: string;
 };
-type Call = { name: string; detail: string; failed: boolean; id?: string };
+type Call = { name: string; detail: string; failed: boolean; denied?: boolean; pending: boolean; id?: string };
 type Item =
   | { kind: "thought"; text: string }
   | { kind: "tools"; calls: Call[] };
@@ -30,7 +31,8 @@ function verb(name: string) {
 function summary(calls: Call[]) {
   const groups: { act: string; noun: string; n: number }[] = [];
   for (const c of calls) {
-    const [, noun, act] = verb(c.name);
+    const [, noun, action] = verb(c.name);
+    const act = c.denied ? "Blocked" : c.pending ? "Requested" : action;
     const group = groups.find((g) => g.act === act && g.noun === noun);
     if (group) group.n++;
     else groups.push({ act, noun, n: 1 });
@@ -41,7 +43,7 @@ function summary(calls: Call[]) {
   });
   const text =
     phrases.length > 1 ? phrases.slice(0, -1).join(", ") + " and " + phrases.at(-1) : phrases[0];
-  const failed = calls.filter((c) => c.failed).length;
+  const failed = calls.filter((c) => c.failed && !c.denied).length;
   return text + (failed ? " · " + failed + " failed" : "");
 }
 function detail(args: Event["arguments"]) {
@@ -56,13 +58,17 @@ function timeline(events: Event[]): Item[] {
     if (e.type === "model_call" && e.tool_calls && (e.tool_calls as unknown[]).length && e.reasoning?.trim())
       items.push({ kind: "thought", text: e.reasoning.trim() });
     else if (e.type === "tool_start") {
-      const call: Call = { name: e.name || "tool", detail: detail(e.arguments), failed: false, id: e.call_id };
+      const call: Call = { name: e.name || "tool", detail: detail(e.arguments), failed: false, pending: true, id: e.call_id };
       if (e.call_id) byId.set(e.call_id, call);
       const last = items.at(-1);
       if (last?.kind === "tools") last.calls.push(call);
       else items.push({ kind: "tools", calls: [call] });
-    } else if (e.type === "tool_result" && e.call_id && byId.has(e.call_id))
-      byId.get(e.call_id)!.failed = String(e.is_error) === "true" || e.is_error === true;
+    } else if (e.type === "tool_result" && e.call_id && byId.has(e.call_id)) {
+      const call = byId.get(e.call_id)!;
+      call.pending = false;
+      call.denied = e.permission_denied === true;
+      call.failed = String(e.is_error) === "true";
+    }
   }
   return items;
 }
@@ -89,7 +95,7 @@ function Tools({ calls }: { calls: Call[] }) {
         <ul className="run-calls">
           {calls.map((c, i) => (
             <li key={i} data-failed={c.failed}>
-              <b>{c.name}</b>
+              <b>{c.denied ? "Blocked · " : ""}{c.name}</b>
               <code title={c.detail}>{c.detail}</code>
             </li>
           ))}
@@ -128,7 +134,7 @@ export function RunLog({ sid, run, running }: { sid: string; run: string; runnin
   }, [key, running]);
   const items = timeline(events ?? []);
   const last = events?.at(-1)?.type;
-  const thinking = running && (!last || last === "model_start" || last === "run_start" || last === "tool_result");
+  const thinking = running && last === "model_start";
   if (!items.length && !thinking) return null;
   return (
     <div className="run-log">

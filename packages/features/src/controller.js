@@ -1,5 +1,5 @@
 import {configure,setEndpoint,toggle,enabled,wasEnabled} from "./Providers"
-import {panel,offline,runConfig} from './workspaceState'
+import {panel,offline,runConfig,runProgress} from './workspaceState'
 import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
@@ -185,7 +185,8 @@ export function startWorkspace() {
     }
     if (next.asking) approval(next.asking, route("/answer"), running?.options?.execution);
     else if (modal.open && modal.dataset.key !== "docker" && (!running?.project_id || !liveStatus(next.status))) modal.close();
-    if (next.status === "interrupted" || next.status === "detached") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
+    if (next.status === "detached") notice("This run is active in another Workspace. You can answer pending approvals here.");
+    if (next.status === "interrupted") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
     if (next.queue.length && !["running", "queued", "stopping"].includes(next.status)) {
       notice("Queued messages are paused. Inspect the last run before resuming.");
       const resume = el("button", "Resume queue"); resume.onclick = handle(async () => { await api(route("/resume"), {}); notice(""); await refresh(); }); $("notice").append(" ", resume);
@@ -243,6 +244,7 @@ export function startWorkspace() {
     for (const selector of [".log-tools", "#log-scope", "#console-panel"]) document.querySelector(selector).hidden = !key;
   }
   function resetRun() {
+    livePrompt("");
     $("console").textContent = ""; $("log-download").hidden = true; $("more-logs").hidden = true;
     $("log-scope").textContent = "Each recorded event appears once. Repeated calls stay separate.";
     projectSnapshot = null; projectVersion = ""; maker = ""; streamLost = false;
@@ -457,14 +459,14 @@ export function startWorkspace() {
     $("activity-detail").textContent = "The run may still be working.";
   }
   function livePrompt(text) {
-    $("live-prompt").hidden = !text;
-    if ($("live-action").textContent !== text) $("live-action").textContent = text;
+    runProgress.publish(text);
   }
   function drawWorker() {
     if (logs || streamLost) return;
     const project = projectSnapshot;
     const message = state?.messages.find(m => m.id === runKey);
     if (!project && message?.project_id) {
+      showActivity(state.status);
       livePrompt(state.runtime_status || (liveStatus(state.status) ? "Opening project…" : ""));
       return;
     }

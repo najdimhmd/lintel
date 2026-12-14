@@ -151,7 +151,7 @@ function Delivery({message}: {message: Message}) {
         <textarea rows={2} maxLength={4000} required value={text}
           onChange={e=>setText(e.target.value)} placeholder="Describe the next change…" />
       </label>
-      <small>Reopens this build and reruns its checks · {info.budget}</small>
+      <small>Reopens this build and reruns its checks · {info.runtime && info.runtime + " · "}{info.budget}</small>
       <button type="submit" className="primary" disabled={!text.trim() || busy}>
         {busy ? "Reopening…" : "Request changes"}
       </button>

@@ -1512,7 +1512,12 @@ def test_a_failed_gate_is_never_shown_as_waiting_for_approval(tmp_path, repo):  
     assert shown["status"] == "failed" and data.projects(tmp_path)[0]["status"] == "failed"
     assert [n["kind"] for n in shown["needs"]] == ["final"], "nobody is asked to approve it"
     assert shown["stones"][-1]["stage"] == "save"
-    gate(tmp_path / "state", passed=True)  # the same build, had its gate passed
+    gate(tmp_path / "state", passed=None, stopped_because="Download declined.", checks=[])
+    paused = data.project(tmp_path, "state")
+    assert paused["status"] == paused["final"]["state"] == "stopped"
+    assert paused["needs"][0]["text"] == paused["final"]["reason"] == "Download declined."
+    assert paused["stones"][-1]["stage"] == "save"
+    gate(tmp_path / "state", passed=True, stopped_because="")
     shown = data.project(tmp_path, "state")
     assert shown["status"] == "yours" and shown["stones"][-1]["stage"] == "you"
     assert [n["kind"] for n in shown["needs"]] == ["checkpoint"]

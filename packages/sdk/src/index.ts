@@ -25,7 +25,7 @@ export interface Message {
   text: string;
   formatted?: [string, string, number?][];
   project_id?: string;
-  delivery?: { title: string; command: string; budget: string };
+  delivery?: { title: string; command: string; budget: string; runtime?: string };
   attachments?: { name: string; file: string; type: string }[];
 }
 
