@@ -1069,11 +1069,24 @@ def test_watch_listens_on_this_computer_by_default_and_tidies_its_made_up_build(
     assert asked[0][4] == ("box.lan", "box") and "--allow-host" in capsys.readouterr().err
 
 
+def test_watch_opens_actual_free_port_when_busy(site, tmp_path, monkeypatch, capsys):
+    opened = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    monkeypatch.setattr(server.WatchServer, "serve_forever", lambda self: None)
+    port = site.rsplit(":", 1)[1]
+    assert cli.main(["watch", "--root", str(tmp_path), "--workspace", "--open",
+                     "--port", port]) == 0
+    output = capsys.readouterr()
+    assert "is busy" in output.err and opened[0] in output.out
+    assert opened[0].endswith("/workspace") and opened[0] != site + "/workspace"
+    assert get(site + "/")[0] == 200
+
+
 def test_a_port_in_use_is_said_plainly_and_leaves_nothing_behind(site, capsys, tmp_path,
                                                                  monkeypatch):
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     port = site.rsplit(":", 1)[1]
-    assert cli.main(["watch", "--demo", "--port", port]) == 4
+    assert cli.main(["watch", "--demo", "--port", port, "--strict-port"]) == 4
     assert "try another --port" in capsys.readouterr().err
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith("lintel-demo-")] == []
 

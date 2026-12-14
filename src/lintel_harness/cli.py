@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import math
 import hashlib
 import json
@@ -385,8 +386,15 @@ def cmd_watch(a: argparse.Namespace) -> int:
             demo = Demo(base)
             demo.start()
         try:
-            srv = server.serve(base, a.host, a.port, dev=a.dev, allowed=tuple(a.allow_host))
-        except OSError as e:
+            try:
+                srv = server.serve(base, a.host, a.port, dev=a.dev, allowed=tuple(a.allow_host))
+            except OSError as error:
+                if (error.errno != errno.EADDRINUSE or not a.port
+                        or getattr(a, "strict_port", False) or not server._loopback(a.host)):
+                    raise
+                srv = server.serve(base, a.host, 0, dev=a.dev, allowed=tuple(a.allow_host))
+                print(f"Port {a.port} is busy. Using {srv.server_port} instead.", file=sys.stderr)
+        except (OSError, OverflowError) as e:
             print(f"cannot listen on {a.host}:{a.port}: {e}; try another --port", file=sys.stderr)
             return 4
         shown = "127.0.0.1" if a.host in ("127.0.0.1", "localhost") else a.host
@@ -636,7 +644,10 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--root", metavar="DIR",
                    help="the folder that holds project run folders (default: "
                    "$XDG_STATE_HOME/lintel/projects, where `lintel project` keeps them)")
-    w.add_argument("--port", type=int, default=8787)
+    w.add_argument("--port", type=int, default=8787,
+                   help="preferred port (8787). Local launches choose a free port if busy")
+    w.add_argument("--strict-port", action="store_true",
+                   help="fail if the requested port is occupied")
     w.add_argument("--host", default="127.0.0.1",
                    help="the address to listen on; the default answers on this computer only")
     w.add_argument("--allow-host", action="append", default=[], metavar="NAME",

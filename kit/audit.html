@@ -81,6 +81,19 @@
       }
       for (const e of d.querySelectorAll("a,button,input,select,textarea,summary,[role=button]")) {
         if (!seen(e) || skip(e) || e.type === "hidden") continue;
+        if (e.matches('textarea,input:is([type=text],[type=number],[type=search],[type=email],[type=url],[type=tel],:not([type]))') &&
+            !e.readOnly && !e.disabled && !e.closest('[dir=auto]')) {
+          const language = e.closest("[lang]")?.lang || "en";
+          const rtl = /^(ar|he|fa|ur|ps|sd|yi)(-|$)/i.test(language);
+          const style = v.getComputedStyle(e);
+          const numeric = e.matches('input[type=number],input[inputmode=decimal],input[inputmode=numeric]');
+          if (!rtl && (style.direction === "rtl" || ["end","right","-webkit-right"].includes(style.textAlign))) {
+            issues.push("editable field should start on the left: " + name(e));
+          } else if (rtl && !numeric && !e.matches('input[type=email],input[type=url],input[type=tel],[dir=ltr]') &&
+                     (style.direction !== "rtl" || ["end","left"].includes(style.textAlign))) {
+            issues.push("RTL field should start on the right: " + name(e));
+          }
+        }
         if (w >= 1024 || e.closest("p,li,td")) continue;  // text links inside prose and laptop pointers are exempt
         const r = e.getBoundingClientRect();
         if (r.height < min || r.width < min) small.add(name(e) + " " + Math.round(r.width) + "x" + Math.round(r.height));

@@ -165,7 +165,9 @@ REVIEW_CHECKS = [
     "For a screen: whether it follows the design direction and rules below (type, colours, "
     "spacing, phone layout) and, where the project has a UI kit, uses the kit's components "
     "without restyling them. Run the project's layout audit (in `ui-kit/` or `ui-audit/`) if it "
-    "has one and report what it says. You cannot see the page; say which of those you could not "
+    "has one and report what it says. Verify English forms start on the left, including "
+    "amounts, and reject nonnumeric money values. Test requested RTL locales separately. "
+    "You cannot see the page; say which of those you could not "
     "check.",
 ]
 

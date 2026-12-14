@@ -19,6 +19,12 @@ WIDE = 'style="width:900px;height:20px"'
 NARROW = 'style="width:200px;height:20px"'  # wider than its box, and well inside a phone
 LONG = "a line of words that is far too long for a phone to show in one piece " * 3
 PAGES = {
+    "english-amount": ('<input lang="en" inputmode="decimal" style="height:54px;text-align:right">', True),
+    "english-rtl": ('<textarea lang="en" dir="rtl" style="height:54px"></textarea>', True),
+    "english-ok": ('<input lang="en" type="number" style="height:54px;text-align:start">', False),
+    "arabic-ok": ('<input lang="ar" dir="rtl" style="height:54px">', False),
+    "arabic-ltr": ('<input lang="ar" style="height:54px">', True),
+    "readonly": ('<input readonly style="height:54px;text-align:right">', False),
     # a box that only hides what sticks out excuses nothing, whatever else it declares
     "hidden": (f'<div style="overflow:hidden"><div {WIDE}>x</div></div>', True),
     "ellipsis-on-a-block": ('<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'

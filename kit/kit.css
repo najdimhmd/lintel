@@ -40,6 +40,8 @@ html:lang(ar) .cap,html:lang(ar) .src,html:lang(ar) .row small,html:lang(ar) .ti
 a{color:var(--brand);text-decoration:none}
 a:hover{text-decoration:underline}
 button,input,select{font:inherit;color:inherit}
+input,textarea{ text-align:start }
+:lang(en):is(input,textarea):not([dir]){direction:ltr}
 :focus-visible{outline:2px solid var(--brand);outline-offset:2px;border-radius:10px}
 [hidden]{display:none!important}
 .skip{position:absolute;inset-inline-start:-999px;top:8px;background:var(--surface);padding:8px 14px;border-radius:10px;z-index:40}

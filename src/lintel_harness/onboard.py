@@ -556,7 +556,7 @@ def run(path: Path, inp: TextIO | None = None, out: TextIO | None = None,
     t.say()
     lines = [(f"{NAME} plan", "start a guided project"),
              (f"{NAME} watch --demo --open", "a made-up build, no model needed"),
-             (f"{NAME} watch --open", f"your builds, at http://127.0.0.1:{PORT}"),
+             (f"{NAME} watch --open", f"your builds, usually at http://127.0.0.1:{PORT}"),
              (f"{NAME} project plan.toml -w .", "build a repository from a plan"),
              (f"{NAME} setup", "change any of this")]
     width = max(len(c) for c, _ in lines) + 3

@@ -119,6 +119,11 @@ class Agent:
         if bash_only:
             parts.append(prompts.BASH_ONLY_BLOCK)
         parts.append(prompts.tool_rules([t.name for t in self.tools]))
+        parts.append("For local servers, bind loopback port 0 when possible, read the actual URL "
+                     "after binding and use it for checks. On a busy port retry on a free one. "
+                     "Never stop unrelated processes. For UI, default to English LTR. Align "
+                     "editable fields including amounts at the left in English. Only use RTL "
+                     "where requested or selected by an RTL locale such as Arabic. Test entry.")
         if self.cfg.planning:
             parts.append(prompts.PLANNING_SYSTEM)
         if self.cfg.skills:
