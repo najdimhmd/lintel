@@ -404,3 +404,15 @@ def test_rewording_keeps_answers_and_removing_a_type_drops_its_example(planner):
     revised = change(planner, updated, "answer", key="kind", value="API")
     assert revised["next"] == "flow"
     assert d["answers"]["flow"] in revised["removed"]["flow"]
+
+
+def test_execution_change_is_scoped_to_the_draft_and_revision(planner):
+    d = complete(planner)
+    updated = change(planner, d, "execution", value="docker")
+    with pytest.raises(ValueError, match="changed"):
+        change(planner, d, "execution", value="local")
+    with pytest.raises(ValueError, match="Docker or Local"):
+        change(planner, updated, "execution", value="other")
+    revised = change(planner, updated, "answer", key="budget", value="15")
+    assert planner.request({"action": "get", "id": revised["id"]})["execution"] == "docker"
+    assert "execution" not in planner.request({"action": "new"})

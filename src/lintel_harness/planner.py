@@ -126,6 +126,10 @@ class Planner:
                     if state["status"] in ACTIVE | {"detached", "completed"} or state["queue"]:
                         raise ValueError("Only stopped builds can change their remaining budget.")
                     self.answer(d, {"key": "budget", "value": body.get("value")})
+                elif action == "execution":
+                    from . import runtime
+
+                    d["execution"] = runtime.execution(body.get("value", ""))
                 elif action == "defaults":
                     a = d["answers"]
                     if not a.get("flow") or d.get("follow"):

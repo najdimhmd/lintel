@@ -33,7 +33,7 @@ def ask(t, q, old):
         while True:
             choices = {c: ("✓ " if c in selected else "  ") + c for c in q["choices"]}
             if selected:
-                choices[":next"] = "Continue · " + ", ".join(selected)
+                choices[":next"] = f"Continue · {len(selected)} selected · First: {selected[0]}"
             choices.update({":back": "Back", ":save": "Save and exit"})
             answer = pick(t, q["title"], choices, ":next")
             if answer == ":next":
@@ -176,6 +176,8 @@ def interview(t, planner, d):
                     "docker": "Docker · isolated tools, shared project folder",
                     "local": "Local · directly on this computer"},
                     d.get("execution", d["engine"]["execution"]))
+                if not d.get("session") and target != d.get("execution", d["engine"]["execution"]):
+                    d = change(planner, d, "execution", value=target)
                 if target == "docker":
                     target = runtime.ready_choice(t, pick)
                     if target == "save":

@@ -784,9 +784,10 @@ def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
             with urllib.request.urlopen(site + path, timeout=5) as r:
                 assert r.status == 200 and len(r.read()) > 200, path
     assert sorted(p.name for p in server.STATIC.iterdir()) == [
-        "app.css", "app.js", "buddy.css", "index.html", "lintel.svg", "room.css", "settings.css",
-        "theme.js", "workspace.css", "workspace.html"]
-    for old in ("/watch.js", "/stage.js", "/watch.css", "/stage.css"):
+        "app.css", "app.js", "buddy.css", "index.html", "lintel.svg", "live.js", "room.css",
+        "settings.css", "theme.js", "workspace.css", "workspace.html"]
+    for old in ("/watch.js", "/stage.js", "/watch.css", "/stage.css", "/live.js",
+                "/_dev/live.js", "/_dev/assets"):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(site + old, timeout=5)
 
@@ -1917,3 +1918,76 @@ def test_parallel_command_survives_folder_error_and_retry(site, monkeypatch, tmp
     out.clear = q("#new-error").hidden;
 """.replace("VALID_PATH", json.dumps(str(tmp_path))))
     assert out == {"visible": True, "ready": True, "project": "project", "clear": True}
+
+def test_live_reload_opt_in(demo, monkeypatch):
+    import urllib.request
+
+    monkeypatch.setenv("LINTEL_LIVE_RELOAD", "1")
+    with serving(demo) as url:
+        for page in ("/", "/workspace", "/logs"):
+            with urllib.request.urlopen(url + page, timeout=5) as response:
+                assert b'/_dev/live.js' in response.read()
+        with urllib.request.urlopen(url + "/_dev/live.js", timeout=5) as response:
+            assert b'/_dev/assets' in response.read()
+        with urllib.request.urlopen(url + "/_dev/assets", timeout=5) as response:
+            assert {"app.js", "app.css", "workspace.html"} <= set(json.load(response))
+
+
+@in_a_browser
+def test_enter_opens_typed_parent_instead_of_known_child(site, monkeypatch, tmp_path, demo):
+    from lintel_harness.watch.studio import Studio
+
+    parent = tmp_path / "parent"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    studio = Studio(demo)
+    try:
+        studio.create({"workspace": str(child)})
+    finally:
+        studio.close()
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    q("#new-session").click();
+    const search = q(".palette-search input");
+    await until(() => d().activeElement === search && flat(q("#palette-list")).includes("child"));
+    Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype, "value").set.call(search, PARENT);
+    search.dispatchEvent(new f.contentWindow.Event("input", {bubbles:true}));
+    out.priority = await until(() => flat(q("#palette-list [aria-selected=true]")).includes("Use this folder"));
+    search.dispatchEvent(new f.contentWindow.KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+    out.opened = await until(() => !q("#new-dialog").open && q("#new-path").value === PARENT);
+""".replace("PARENT", json.dumps(str(parent))))
+    assert out == {"priority": True, "opened": True}
+
+
+@in_a_browser
+def test_planner_reopens_with_saved_execution(site, monkeypatch, tmp_path, demo):
+    from lintel_harness.planner import Planner
+    from lintel_harness.watch.studio import Studio
+    from test_guided import complete
+
+    monkeypatch.setenv("LINTEL_PROVIDER", "scripted")
+    monkeypatch.setenv("LINTEL_EXECUTION", "docker")
+    studio = Studio(demo)
+    try:
+        complete(Planner(studio), kind=["Website", "API"], idea="Review my booking app")
+    finally:
+        studio.close()
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    const select = () => q(".guide-summary select");
+    const idle = () => !q("#project-guide").hasAttribute("aria-busy");
+    async function resume() {
+      q("#welcome-plan").click();
+      await until(() => idle() && button("#guide-body", /Review my booking app/));
+      button("#guide-body", /Review my booking app/).click();
+      await until(() => idle() && select());
+      return select().value;
+    }
+    out.before = await resume();
+    select().value = "local";
+    select().dispatchEvent(new f.contentWindow.Event("change", {bubbles:true}));
+    await until(idle);
+    out.errorMessage = flat(q("#guide-error"));
+    button("#guide-actions", /Save & close/).click();
+    await until(() => idle() && !q("#project-guide").open);
+    out.after = await resume();
+""")
+    assert out == {"before": "docker", "after": "local", "errorMessage": ""}

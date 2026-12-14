@@ -709,14 +709,11 @@ export function startWorkspace() {
     button.dataset.caption = button.querySelector("small").textContent;
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
   });
-  let afterCreate = "";
+  let picker;
   function commands() {
     return [
       ["ship","Deliver from a brief",() => {
-        if (!sid || state?.id !== sid) {
-          afterCreate = "ship";
-          return $("new-session").click();
-        }
+        if (!sid || state?.id !== sid) return openPicker("ship");
         $("ship-form").reset();
         $("ship-form").dataset.session = sid;
         $("ship-form").dataset.request = uid();
@@ -729,10 +726,7 @@ export function startWorkspace() {
       ["new","New conversation",() => $("new-session").click()],
       ["plan","Plan and launch a build",() => $("add-project").click()],
       ["parallel","Start parallel builds",() => {
-        if (!sid || state?.id !== sid) {
-          afterCreate = "parallel";
-          return $("new-session").click();
-        }
+        if (!sid || state?.id !== sid) return openPicker("parallel");
         $("options-button").click();
         $("mode").value = "project";
         $("mode").onchange();
@@ -1094,8 +1088,7 @@ export function startWorkspace() {
       }, "primary");
       guideActions.append(start);
       let stop;
-      target.onchange = () => {
-        draftTarget = target.value;
+      function showTarget() {
         stop?.();
         const docker = target.value === "docker";
         access.textContent = target.value === d.engine.execution && d.engine.approval === "auto" ?
@@ -1104,8 +1097,19 @@ export function startWorkspace() {
         panel.textContent = docker ? "Checking Docker…" : "Tools run directly on this computer.";
         if (docker) stop = monitorDocker(panel, () => wizard.open && panel.isConnected,
           ready => { start.disabled = !ready; });
-      };
-      target.onchange();
+      }
+      target.onchange = () => guideRun(async () => {
+        target.disabled = true;
+        try {
+          if (!d.session) planDraft = await guideApi("execution", {value:target.value});
+          draftTarget = target.value;
+        } finally {
+          target.disabled = false;
+          target.value = draftTarget || d.execution || d.engine.execution;
+          showTarget();
+        }
+      });
+      showTarget();
     }
   }
   $("add-project").addEventListener("click", () => {
@@ -1113,28 +1117,29 @@ export function startWorkspace() {
     if (!wizard.open) wizard.showModal();
     guideRun(guideHome);
   });
-  $("new-session").onclick = () => {
+  function openPicker(action = "") {
+    picker = {action};
+    $("new-error").hidden = true;
     $("new-path").value = $("new-session").dataset.workspace || "";
     $("new-dialog").showModal();
-  }; $("welcome-new").onclick = $("new-session").onclick;
-  $("new-dialog").addEventListener("close", () => {
-    afterCreate = "";
-    $("new-error").hidden = true;
-  });
+  }
+  $("welcome-new").onclick = $("new-session").onclick = () => openPicker();
   $("new-form").onsubmit = handle(async event => {
     event.preventDefault();
-    const form = event.currentTarget, dialog = $("new-dialog");
-    if (form.hasAttribute("aria-busy")) return;
-    form.setAttribute("aria-busy", "true");
+    const request = picker, dialog = $("new-dialog");
+    if (!dialog.open || request.busy) return;
+    request.busy = true;
     try {
-      const action = afterCreate;
       const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value});
       sessions.unshift(next);
-      if (!dialog.open) return;
-      dialog.close();
+      if (request !== picker || !dialog.open) return;
       await choose(next.id, true);
-      if (action && sid === next.id) commands().find(([id]) => id === action)?.[2]();
-    } finally { form.removeAttribute("aria-busy"); }
+      if (request !== picker || !dialog.open) return;
+      dialog.close();
+      if (request.action && sid === next.id) commands().find(([id]) => id === request.action)?.[2]();
+    } catch (error) {
+      if (request === picker) throw error;
+    } finally { request.busy = false; }
   });
   $("options-button").onclick = () => runConfig.current().advanced();
   function readOptions() {
@@ -1187,7 +1192,7 @@ export function startWorkspace() {
   }
   $("composer").onsubmit = handle(async event => {
     event.preventDefault(); if (busy || attached) return;
-    if (!sid) { $("new-dialog").showModal(); return; }
+    if (!sid) return openPicker();
     if (!$("prompt").value.trim()) return;
     if (!options.model || !enabled.current().includes(options.provider)) {
       notice("Choose a model from an enabled provider before sending.");
