@@ -686,12 +686,13 @@ def test_the_builders_notes_file_is_named_and_survives_markdown_protection(tmp_p
 def test_a_review_the_backend_cut_short_is_never_skipped(tmp_path, repo):
     down = ProviderError("transient", "claude -p error: Can't reach the API server (ENOTFOUND)")
     slept: list[float] = []
-    s = Scripts(write("a.txt", "a\n"), [down], [say("Still done.")], [say(verdict())])
+    s = Scripts(write("a.txt", "a\n"), [down], [say(verdict())])
     p = project(tmp_path, plan(tmp_path, SOLO), repo, s, reviewer=True)
     assert p.run_waiting(600, 3, sleep=slept.append) == DONE and slept == [600]
-    assert subjects(repo)[0] == "m: m" and len(s.tasks) == 4, "build, broken review, build, review"
+    assert subjects(repo)[0] == "m: m" and len(s.tasks) == 3, "build, broken review, review"
     assert any("model backend unreachable at" in x for x in p.logs)
-    assert "You are reviewing work" in s.tasks[3]
+    assert "You are reviewing work" in s.tasks[2]
+    assert len(p.state["milestones"]["m"]["attempts"]) == 1
     git(repo, "rm", "-q", "a.txt")
     git(repo, "commit", "-qm", "again")
     fatal = Scripts(write("a.txt", "a\n"), [ProviderError("fatal", "claude -p error: not signed in")])

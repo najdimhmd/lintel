@@ -280,16 +280,16 @@ class Agent:
         i = 0
         while i < len(calls):
             j = i + 1
-            if self._is_parallel(calls[i]):
-                while (j < len(calls) and j - i < self.cfg.max_parallel_reads
-                       and self._is_parallel(calls[j])):
+            if self.cfg.max_parallel_reads > 1 and self._is_parallel(calls[i]):
+                while j < len(calls) and self._is_parallel(calls[j]):
                     j += 1
             if j - i == 1:
                 results[i] = begin(i)
                 done(i)
             else:
                 broke: dict[int, BaseException] = {}
-                with ThreadPoolExecutor(max_workers=j - i) as pool:
+                workers = min(j - i, self.cfg.max_parallel_reads)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
                     going = {pool.submit(begin, k): k for k in range(i, j)}
                     try:
                         for ended in as_completed(going):  # in this thread: the log has one writer
@@ -300,9 +300,10 @@ class Agent:
                             else:
                                 done(going[ended])
                     except KeyboardInterrupt:  # the reads under way end; each still says how
-                        pool.shutdown(wait=True)
+                        pool.shutdown(wait=True, cancel_futures=True)
                         for ended, k in going.items():
-                            if results[k] is None and k not in broke and not ended.exception():
+                            if (not ended.cancelled() and results[k] is None
+                                    and k not in broke and not ended.exception()):
                                 results[k] = ended.result()
                                 done(k)
                         raise
@@ -379,8 +380,9 @@ class Agent:
         self.provider.stop_check = self._provider_stop
         h = History(system=self.system_prompt(), task=task, attachments=self.attachments)
         self.history = h
-        self.log.event("run_start", config=self.cfg.to_dict(), model=self.provider.model,
-                       provider=self.provider.describe(), env=self.env.describe(),
+        self.log.event("run_start", tool_events=True, config=self.cfg.to_dict(),
+                       model=self.provider.model, provider=self.provider.describe(),
+                       env=self.env.describe(),
                        tools=list(self.tool_map), pricing=self.provider.pricing_record())
         self.log.write_json("system_prompt.json", {"system": h.system, "tools":
                                                    [t.spec() for t in self.tools]})

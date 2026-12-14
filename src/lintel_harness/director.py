@@ -163,8 +163,30 @@ def direct(plan: Plan, milestone: Milestone, record: dict, selected: tuple[str, 
     return Direction(strategy, tuple(dict.fromkeys(skills)), checks)
 
 
+_ERROR = re.compile(
+    r"\b(?:\w*Error|\w*Exception|FAIL(?:ED|URE)?|panic|fatal|Traceback)\b|^[ \t]*E[ \t]+assert\b",
+    re.I | re.M)
+_DURATION = re.compile(r"(?<=\bin )\d+(?:\.\d+)?s\b|(?<=\()\d+(?:\.\d+)?ms(?=\))")
+
+
+def failure_excerpt(output: str, limit: int) -> str:
+    """Preserve the first diagnostic and the final summary within one context budget."""
+    if len(output) <= limit:
+        return output
+    tail = len(output) - limit
+    match = _ERROR.search(output, 0, tail)
+    if not match or limit < 128:
+        return output[-limit:]
+    start = max(0, match.start() - min(limit // 8, 360))
+    gap = "\n[… intervening output omitted …]\n"
+    end = start + limit // 2
+    return output[start:end] + gap + output[-(limit - len(gap) - (end - start)):]
+
+
 def track_failure(attempts: list[dict], tree: str, scope: str, failure: str) -> int:
-    signature = hashlib.sha256(json.dumps([tree, scope, failure]).encode()).hexdigest()
+    # Timing noise in test summaries must not buy another identical retry.
+    stable = _DURATION.sub("<duration>", failure)
+    signature = hashlib.sha256(json.dumps([tree, scope, stable]).encode()).hexdigest()
     previous = attempts[-2] if len(attempts) > 1 else {}
     count = previous.get("repeat", 1) + 1 if previous.get("failure_id") == signature else 1
     attempts[-1].update(failure_id=signature, repeat=count)

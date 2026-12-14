@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -211,3 +212,24 @@ def test_a_folder_used_before_does_not_pass_its_old_message_off_as_this_turns(ws
     said = [r for p in sorted((run / "events").glob("*.json"))
             if (r := json.loads(p.read_text()))["kind"] == "assistant"]
     assert [r["text"] for r in said] == ["the new one"]
+
+
+def test_reads_refill_free_slots_without_crossing_a_write(ws):
+    a, _ = agent(ws, [], max_parallel_reads=2)
+    third = threading.Event()
+    order = []
+
+    def read(args, ctx):
+        n = args["n"]
+        if n == 0:
+            assert third.wait(2)
+        elif n == 2:
+            third.set()
+        order.append(n)
+        return ToolOutput(str(n))
+
+    a.tool_map["read"] = Tool("read", "", {"type": "object"}, True, read)
+    a.tool_map["write"] = Tool("write", "", {"type": "object"}, False, read)
+    calls = [call("read", n=i) for i in range(3)] + [call("write", n=3), call("read", n=4)]
+    assert [r[0] for r in a._execute(calls, 1)] == list("01234")
+    assert order == [1, 2, 0, 3, 4]

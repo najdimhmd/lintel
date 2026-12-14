@@ -30,7 +30,8 @@ from typing import Any
 from .brief import Brief
 from .config import HarnessConfig, ModelConfig, shipped
 from .costlog import recorded_cost
-from .director import Direction, direct, learned_checks, read_lessons, track_failure
+from .director import (Direction, direct, failure_excerpt, learned_checks, read_lessons,
+                       track_failure)
 from .environments.base import withhold_env
 from .terminal import open_terminal
 from .trajectory import write_new as _write_new
@@ -1898,6 +1899,12 @@ class Project:
         self._save()
         return DONE
 
+    def _review_scope(self, m: Milestone, base: str) -> str:
+        inputs = [base, m.digest(), self.state.get("brief_id"), self.plan.goal, self.plan.specs,
+                  self.plan.rules, self.owner_rules, self.plan.design, self.plan.kind,
+                  self.plan.protect, m.protect, m.title]
+        return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
     def _milestone(self, i: int, m: Milestone, rec: dict[str, Any], branch: str) -> int:
         n = len(self.plan.milestones)
         self.log(f"[{i + 1}/{n}] {m.id}: {m.title}")
@@ -1918,10 +1925,15 @@ class Project:
         if rec.get("needs_visual_review") and not (self.visual_review and m.preview):
             return self._stop(m, rec, STOPPED, "resume this pending review with --visual-review "
                               "and a preview command")
-        if rec.get("pending_review") and self.require_clean_review and self._reviewed(m, 0):
+        scope = self._review_scope(m, base)
+        if rec.get("pending_review") and rec.get("review_scope") != scope:
+            rec.pop("pending_review")
+        resume_review = rec.pop("retry_review", False) or self.require_clean_review
+        if rec.get("pending_review") and resume_review and self._reviewed(m, 0):
             if not self._reviewed(m, rounds):
                 return self._stop(m, rec, STOPPED, "the fix is awaiting independent review; "
                                   "raise --review-rounds to continue")
+            unhide(self.ws)
             stage(self.ws)
             same = git(self.ws, "write-tree").stdout.strip() == rec["pending_review"]
             if same:
@@ -1945,6 +1957,11 @@ class Project:
                     rec.pop("pending_review", None)
                     rec["last_failure"] = "the resumed done-check failed; inspect and retry"
                     return self._stop(m, rec, STOPPED, rec["last_failure"])
+                if git(self.ws, "write-tree").stdout.strip() != rec["pending_review"]:
+                    rec.pop("pending_review")
+                    return self._stop(m, rec, STOPPED, "the resumed check changed the work; "
+                                      "inspect the changes before resuming")
+                self.log("  resuming independent review after a fresh passing check")
                 code, findings = self._review(i, m, rec, base, branch, base_cfg)
                 if code is not None:
                     return code
@@ -1959,7 +1976,9 @@ class Project:
                             return self._stop(m, rec, STOPPED, problem)
                     return self._commit(i, m, rec, base)
                 rounds += 1
-                rec.update(review_findings=findings, review_rounds=rounds)
+                failure = cut_short = None
+                rec.update(last_failure=None, cut_short=None, review_findings=findings,
+                           review_rounds=rounds)
             else:
                 rec.pop("pending_review", None)
         attempt, tries_left, infra_left = len(rec["attempts"]), m.retries + 1, INFRA_RETRIES
@@ -2107,6 +2126,7 @@ class Project:
                     rec["fix_unreviewed"] = n = len(last.get("blocking", []))
                     if self.require_clean_review and self._reviewed(m, 0):
                         stage(self.ws)
+                        rec["review_scope"] = scope
                         rec["pending_review"] = git(self.ws, "write-tree").stdout.strip()
                         return self._stop(m, rec, STOPPED, "tests passed, but the fix is awaiting "
                                           "independent review; raise --review-rounds or explicitly "
@@ -2123,7 +2143,7 @@ class Project:
             failure = (f"The check passes, but your last pass ended early ({res.stop_reason}) "
                        "with the review findings still open; address each of them."
                        if unfixed else f"Last check result: {verdict}.\n" + (
-                           f"Check output (last {TAIL} characters):\n{output[-TAIL:]}"
+                           f"Check output:\n{failure_excerpt(redact(output), TAIL)}"
                            if output else ""))
             cut_short = None
             if kind in INFRA_KINDS:  # the backend failed, not the work: not one of the retries
@@ -2139,10 +2159,10 @@ class Project:
                                       f"in a row ({(res.error or '')[:300]}); run the same "
                                       "command again to continue")
             else:
+                infra_left = INFRA_RETRIES
                 tries_left -= 1
                 if not passed and check is not None:
                     tree = git(self.ws, "write-tree").stdout.strip()
-                    scope = m.digest() + (self.state.get("brief_id") or "")
                     count = track_failure(rec["attempts"], tree, scope, failure)
                     if count >= 3 and tries_left:
                         rec.update(last_failure=failure, cut_short=None)
@@ -2198,6 +2218,7 @@ class Project:
     def _review(self, i: int, m: Milestone, rec: dict[str, Any], base: str, branch: str,
                 base_cfg: HarnessConfig, again: bool = False) -> tuple[int | None, str | None]:
         """Have a fresh agent check work that passed: (a stop code, or findings to fix first)."""
+        rec["review_scope"] = self._review_scope(m, base)
         if self.max_cost is not None and (self.state["spent_usd"] >= self.max_cost
                                           or self._unknown_spend()):
             if self.require_clean_review:
@@ -2323,6 +2344,8 @@ class Project:
         kind = getattr(res, "error_kind", None) if res.stop_reason == "error" else None
         if kind in INFRA_KINDS:  # the backend failed, not the reviewer: never commit unreviewed
             self.backend_down = kind == "transient"
+            if self.backend_down:
+                rec.update(pending_review=tree, retry_review=True)
             entry["unusable"] = f"the model backend failed ({kind})"
             rec["cut_short"] = "the model backend failed during the review"
             return self._stop(m, rec, STOPPED, "the model backend failed during the review "

@@ -198,3 +198,65 @@ def test_cross_project_lessons_in_workspace_reach_the_cli_without_source_content
         assert "Confidential" not in json.dumps(record)
     finally:
         studio.close()
+
+
+def test_retry_preserves_first_diagnostic_and_summary(tmp_path, repo):
+    command = ("echo 'ValueError: expected an invoice'; echo 'password=example_hidden'; "
+               "printf '%08000d' 0; echo 'one test failed'; exit 1")
+    source = plan(tmp_path, SOLO.replace("test -f a.txt", command).replace("retries = 0", "retries = 1"))
+    scripts = Scripts()
+    p = project(tmp_path, source, repo, scripts)
+    assert p.run() == FAILED
+    failure = p.state["milestones"]["m"]["last_failure"]
+    assert "expected an invoice" in failure and "one test failed" in failure
+    assert "example_hidden" not in failure and len(failure) < 4100
+    assert failure in scripts.tasks[1]
+
+
+def test_failure_timing_and_changed_causes():
+    from lintel_harness.director import track_failure
+
+    attempts = []
+    for failure, count in (("A failed in 1.1s", 1), ("A failed in 3.2s", 2),
+                           ("B failed in 3.2s", 1), ("B failed in 3.5s", 2)):
+        attempts.append({})
+        assert track_failure(attempts, "tree", "scope", failure) == count
+
+
+@pytest.mark.parametrize("changed", ["brief", "tree", "task"])
+def test_outage_changes_force_new_build(tmp_path, repo, changed):
+    source = plan(tmp_path, SOLO)
+    down = ProviderError("transient", "overloaded")
+    first = project(tmp_path, source, repo, Scripts(write("a.txt", "one"), [down]), reviewer=True)
+    assert first.run() == STOPPED
+    if changed == "tree":
+        (repo / "a.txt").write_text("new contents")
+    if changed == "task":
+        source = plan(tmp_path, SOLO.replace("Create", "Now create"))
+    scripts = Scripts([say("Checked")], [say(verdict())])
+    again = project(tmp_path, source, repo, scripts, reviewer=True,
+                    brief="New requirement" if changed == "brief" else "")
+    assert again.run() == DONE
+    assert "You are building" in scripts.tasks[0] and "reviewing work" in scripts.tasks[1]
+
+
+def test_resumed_check_cannot_change_reviewed_tree(tmp_path, repo):
+    trigger = tmp_path / "trigger"
+    check = f"test -f a.txt && (test ! -f '{trigger}' || echo changed >> a.txt)"
+    source = plan(tmp_path, SOLO.replace("test -f a.txt", check))
+    scripts = Scripts(write("a.txt", "one"), [ProviderError("transient", "overloaded")])
+    first = project(tmp_path, source, repo, scripts, reviewer=True)
+    assert first.run() == STOPPED
+    trigger.touch()
+    again = project(tmp_path, source, repo, scripts, reviewer=True)
+    assert again.run() == STOPPED
+    assert len(scripts.tasks) == 2 and subjects(repo) == ["start"]
+    assert "changed the work" in again.state["milestones"]["m"]["stopped_because"]
+
+
+def test_transient_errors_must_be_consecutive_to_pause(tmp_path, repo):
+    source = plan(tmp_path, SOLO.replace("retries = 0", "retries = 1"))
+    down = [ProviderError("transient", "overloaded")]
+    scripts = Scripts(down, down, [say("Not fixed yet")], down, write("a.txt", "ok"))
+    p = project(tmp_path, source, repo, scripts)
+    assert p.run() == DONE and len(scripts.tasks) == 5
