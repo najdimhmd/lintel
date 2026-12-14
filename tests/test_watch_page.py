@@ -1809,8 +1809,15 @@ def test_build_index_search_and_filter(monkeypatch, tmp_path, site, demo):
         out.empty = !q(".noHits").hidden;
         button(".filters", /All/).click();
         out.other = all(".resultRow").map(a => a.pathname);
+        out.action = flat(q(".resultRow .openBuild"));
+        f.width = 390;
+        await until(() => q(".resultRow .reason").clientWidth < 390);
+        const reason = q(".resultRow .reason");
+        out.fits = reason.scrollWidth <= reason.clientWidth && reason.scrollHeight <= reason.clientHeight
+          && q(".resultRow").getBoundingClientRect().right <= 390;
     """)
-    assert seen == {"paths": [f"/p/{PLANES}"], "empty": True, "other": [f"/p/{TIDE}"]}
+    assert seen == {"paths": [f"/p/{PLANES}"], "empty": True, "other": [f"/p/{TIDE}"],
+                    "action": "Inspect failure", "fits": True}
 
 
 @in_a_browser
