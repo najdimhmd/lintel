@@ -1,5 +1,8 @@
-// Before the first paint: the theme this device chose last time; a control room is dark until told otherwise.
+// Resolve the choice before the first paint, including a system theme changed while away.
 (function () {
-  var m = document.cookie.match(/(?:^|; )room=(light|dark)/);
-  document.documentElement.dataset.theme = m ? m[1] : "dark";
+  var m = document.cookie.match(/(?:^|; )room=(light|dark|system)(?:;|$)/);
+  var mode = m ? m[1] : "dark";
+  document.documentElement.dataset.preference = mode;
+  document.documentElement.dataset.theme = mode === "system"
+    ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : mode;
 })();
