@@ -216,6 +216,10 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     from ..planner import Planner
 
                     result = Planner(studio).request(body)
+                elif len(parts) == 4 and parts[3] == "feedback":
+                    result = studio.feedback(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "answer":
+                    result = studio.answer(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "messages":
                     result = studio.submit(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "update":
@@ -249,11 +253,17 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 return
             try:
                 if len(parts) == 2:
+                    from ..runtime import defaults
+
                     self._json({"sessions": studio.listing(), "token": token,
-                                "skills": studio.skills(),
+                                "skills": studio.skills(), "runtime": defaults(),
                                 "configuration": catalog.configuration()})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
+                    if status := studio.runtime_status(session):
+                        session["runtime_status"] = status
+                    if question := studio.question(session):
+                        session["asking"] = question
                     if query.get("format") == ["markdown"]:
                         for message in session["messages"]:
                             text = message.get("text", "")

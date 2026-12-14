@@ -34,6 +34,8 @@ class LocalShellEnvironment(ShellEnvironment):
 @pytest.fixture(autouse=True)
 def no_user_config(monkeypatch):
     """Tests never read the developer's own ~/.config/lintel/env or its rule settings."""
+    monkeypatch.setenv("LINTEL_EXECUTION", "local")
+    monkeypatch.setenv("LINTEL_ACCESS", "full")
     monkeypatch.setattr("lintel_harness.cli.load_env_file", lambda *a, **k: [])
     for name in ("LINTEL_RULES", "LINTEL_PROTECT", "LINTEL_COMMIT_TEMPLATE", "LINTEL_KIT"):
         monkeypatch.delenv(name, raising=False)

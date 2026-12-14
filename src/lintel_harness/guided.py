@@ -42,6 +42,7 @@ MODES = ("Quick", "Guided", "Deep", "Advanced")
 
 
 def engine() -> dict:
+    from . import runtime
     from .providers.claude_code import ALIASES
     from .providers.pricing import lookup
 
@@ -52,7 +53,8 @@ def engine() -> dict:
              bool(os.getenv(KEYS.get(provider, ""))) or provider == "scripted")
     priced = provider == "scripted" or lookup(
         ALIASES.get(model, model) if provider == "claude-code" else model) is not None
-    return {"provider": provider, "model": model, "ready": ready, "priced": priced,
+    return {**runtime.defaults(), "provider": provider, "model": model, "ready": ready,
+            "priced": priced,
             "setup": f"Run {NAME} setup in Terminal, then restart Workspace."}
 
 

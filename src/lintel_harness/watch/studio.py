@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .. import runtime
 from ..media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
 from ..skills import CATALOG, select
 
@@ -85,6 +86,34 @@ def local_url(value: str) -> str:
     return value
 
 
+def task_approval(folder: Path):
+    from ..project import redact
+
+    def ask(kind, detail):
+        key = uuid.uuid4().hex
+        question = folder / "question.json"
+        answer = folder / f"answer-{key}.json"
+        text = f"Approve {kind}?\n{detail}"
+        safe = redact(text)
+        write_json(question, {"id": key, "kind": "approve", "text": safe[:16000],
+                              "whole": text == safe and len(text) <= 16000})
+        print("Waiting for approval in Workspace.", flush=True)
+        try:
+            deadline = time.monotonic() + 900
+            while time.monotonic() < deadline:
+                said = read_json(answer)
+                if said:
+                    return said.get("yes") is True
+                time.sleep(0.3)
+            print("Approval timed out. Action declined.", flush=True)
+            return False
+        finally:
+            question.unlink(missing_ok=True)
+            answer.unlink(missing_ok=True)
+
+    return ask
+
+
 class Studio:
     def __init__(self, base: Path):
         self.base = base
@@ -135,6 +164,13 @@ class Studio:
                     row = {k: state[k] for k in
                            ("id", "title", "workspace", "updated", "status")}
                     row["pinned"] = bool(state.get("pinned"))
+                    if state["status"] == "running":
+                        from .data import _asking, _beat
+
+                        pid = next((m.get("project_id") for m in state["messages"]
+                                    if m["id"] == state.get("current")), None)
+                        if self.question(state) or (pid and _asking(_beat(self.base / pid))):
+                            row["status"] = "Approval needed"
                     result.append(row)
             return sorted(result, key=lambda s: s["updated"], reverse=True)
 
@@ -163,9 +199,10 @@ class Studio:
         if not isinstance(effort, str) or effort not in {
                 "low", "medium", "high", "xhigh", "max", "none"}:
             raise ValueError("choose a supported reasoning effort")
-        approval = body.get("approval", "deny")
-        if approval not in {"auto", "deny"}:
-            raise ValueError("choose auto or deny approval for a task")
+        target = runtime.execution(body.get("execution"))
+        approval = body.get("approval", runtime.approval(target))
+        if approval not in {"auto", "deny", "interactive"}:
+            raise ValueError("choose interactive, auto or deny approval")
         budget = body.get("budget")
         if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float))
                                    or not math.isfinite(budget) or budget <= 0):
@@ -196,14 +233,38 @@ class Studio:
         rounds = body.get("review_rounds", 2)
         if type(rounds) is not int or rounds < 1:
             raise ValueError("review rounds must be a positive whole number")
-        return {"visual_review": body.get("visual_review", False), "review_rounds": rounds,
+        image = body.get("image", runtime.IMAGE)
+        if image not in (runtime.IMAGE, *runtime.IMAGES.values()):
+            raise ValueError("Choose a supported Docker image.")
+        return {"execution": target, "image": image, "review_rounds": rounds,
+                "visual_review": body.get("visual_review", False),
                 "clear_brief": body.get("clear_brief", False), "learn_from": source,
                 "provider": provider, "model": model, "effort": effort, "approval": approval,
                 "budget": budget,
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
 
-    def submit(self, sid: str, body: dict, *, guided: Path | None = None) -> dict:
+    def feedback(self, sid, body):
+        with self.lock:
+            state = self.session(sid)
+            if any(m["id"] == body.get("request_id") for m in state["messages"]):
+                return state
+            run = body.get("run")
+            if (not run or state.get("current") != run or state["status"] != "completed"
+                    or state["queue"] or state["messages"][-1].get("run") != run):
+                raise ValueError("Only the latest completed project can accept feedback.")
+            original = next(m for m in state["messages"] if m["id"] == run)
+            options = {**original["options"], "clear_brief": False}
+            options.setdefault("execution", "local")
+            if options["mode"] != "project" or len(str(body.get("prompt"))) > 4000:
+                raise ValueError("Give up to 4,000 characters of project feedback.")
+            guided = Path(options["plan"]) if original.get("guided") else None
+            return self.submit(sid, {"prompt": body.get("prompt"), "options": options,
+                                     "request_id": body.get("request_id")},
+                               guided=guided, feedback=True)
+
+    def submit(self, sid: str, body: dict, *, guided: Path | None = None,
+               feedback=False) -> dict:
         request = body.get("request_id")
         if not isinstance(request, str) or not KEY.fullmatch(request):
             raise ValueError("a message needs a stable request id")
@@ -211,6 +272,12 @@ class Studio:
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
             raise ValueError("write a prompt of at most 100,000 characters")
         options = self.options(body.get("options") or {})
+        with self.lock:
+            state = self.session(sid)
+            if any(m.get("id") == request for m in state["messages"]):
+                return state
+        if not guided or feedback:
+            runtime.require(options["execution"])
         files = body.get("attachments") or []
         if not isinstance(files, list) or len(files) > MAX_ATTACHMENTS:
             raise ValueError(f"attach at most {MAX_ATTACHMENTS} files")
@@ -268,6 +335,8 @@ class Studio:
                        "attachments": attached, "time": time.time(), "status": "queued"}
             if guided:
                 message["guided"] = True
+            if feedback:
+                message["feedback"] = True
             state["messages"].append(message)
             state["queue"].append(request)
             self.save(state)
@@ -319,7 +388,10 @@ class Studio:
         mode = "run" if options["mode"] == "task" else "project"
         args = [sys.executable, "-m", module, mode, "-w", state["workspace"],
                 "--provider", options["provider"], "--model", options["model"],
-                "--effort", options.get("effort", "high"), "--approval", options["approval"]]
+                "--effort", options.get("effort", "high"),
+                "--approval", options["approval"], "--env", options.get("execution", "local")]
+        if options.get("execution") == "docker":
+            args += ["--docker-image", options["image"]]
         task = folder / (message["id"] + ".txt")
         prompt = message["text"]
         if options["mode"] == "project":
@@ -328,7 +400,9 @@ class Studio:
             args += [options["plan"], "--out", str(self.base / message["project_id"]),
                      "--review-rounds", str(options.get("review_rounds", 2)),
                      "--workspace-request", message["id"]]
-            if not message.get("guided") or message["attachments"]:
+            if message.get("feedback"):
+                args += ["--feedback-file", str(task)]
+            elif not message.get("guided") or message["attachments"]:
                 args += ["--brief-file", str(task)]
             if message["attachments"]:
                 names = {a["file"]: a["name"][:255] for a in message["attachments"]}
@@ -352,6 +426,8 @@ class Studio:
             prompt = (("Previous conversation (reference context):\n" + context[-60_000:] + "\n\n")
                       if context else "") + "Current request:\n" + message["text"]
             args += ["--task-file", str(task), "--run-dir", str(run)]
+            if options["approval"] == "interactive":
+                args += ["--approval-dir", str(folder)]
         with task.open("w", encoding="utf-8") as stream:
             os.chmod(task, 0o600)
             stream.write(prompt)
@@ -375,6 +451,8 @@ class Studio:
                         break
                     key = state["queue"].pop(0)
                     message = next(m for m in state["messages"] if m.get("id") == key)
+                    (self.folder(sid) / "question.json").unlink(missing_ok=True)
+                    state.pop("error", None)
                     state.update(status="running", current=key)
                     message["status"] = "running"
                     self.save(state)
@@ -407,10 +485,28 @@ class Studio:
                     message.update(status=status, exit_code=code, result=receipt)
                     text = result.get("final_text") or ("Run completed." if code == 0 else
                                                        "Run stopped. Inspect the logs for details.")
+                    if code and not result and not stopped:
+                        error = next((line for line in reversed(self.console(sid, key).splitlines())
+                                      if line.startswith("error:")), "")
+                        text = error[:700] or text
                     text = text[:100_000]
                     state["messages"].append({"id": uuid.uuid4().hex, "role": "assistant",
                                               "text": text, "time": time.time(), "status": status,
                                               "run": key})
+                    if (status == "completed" and message.get("project_id")
+                            and project.get("workspace")):
+                        from ..delivery import delivery
+                        from ..project import redact
+
+                        budget = message["options"].get("budget")
+                        limit = "cumulative" if message.get("guided") else "per run"
+                        summary = next((rec.get("summary") for rec in reversed(
+                            project.get("milestones", {}).values()) if rec.get("summary")), "")
+                        reply = state["messages"][-1]
+                        if summary:
+                            reply["text"] += "\n\n" + redact(str(summary))[:3000]
+                        amount = f"${budget} {limit}" if budget else "No spending limit"
+                        reply["delivery"] = {**delivery(project), "budget": amount}
                     state["status"] = status
                     state.pop("pid", None)
                     self.save(state)
@@ -460,6 +556,40 @@ class Studio:
                 raise ValueError("stop this conversation before deleting it")
             shutil.rmtree(self.folder(sid))
             return {"id": sid, "deleted": True}
+
+    def runtime_status(self, state):
+        key = state.get("current")
+        if state.get("status") == "running" and key and KEY.fullmatch(key):
+            message = next((m for m in state["messages"] if m["id"] == key), {})
+            if message.get("options", {}).get("execution") == "docker":
+                path = self.folder(state["id"]) / (key + ".log")
+                if path.is_file() and not path.is_symlink():
+                    with path.open("rb") as stream:
+                        stream.seek(max(0, path.stat().st_size - 2000))
+                        lines = stream.read(2000).splitlines()
+                        if lines and lines[-1].startswith(b"Downloading Docker image"):
+                            return "Downloading Docker image"
+                        if lines and lines[-1].startswith(b"Starting Docker project"):
+                            return "Starting Docker container"
+        return ""
+
+    def question(self, state: dict) -> dict:
+        if state.get("status") != "running":
+            return {}
+        return read_json(self.folder(state["id"]) / "question.json")
+
+    def answer(self, sid, body):
+        with self.lock:
+            q = self.question(self.session(sid))
+            yes = body.get("yes")
+            if (not q or body.get("id") != q["id"] or not KEY.fullmatch(q["id"])
+                    or not isinstance(yes, bool) or (yes and not q["whole"])):
+                raise ValueError("This approval is unavailable. Refresh the conversation.")
+            path = self.folder(sid) / f"answer-{q['id']}.json"
+            if path.exists():
+                raise ValueError("Already answered.")
+            write_json(path, {"yes": yes})
+            return {"ok": True}
 
     def cancel(self, sid: str) -> dict:
         with self.lock:

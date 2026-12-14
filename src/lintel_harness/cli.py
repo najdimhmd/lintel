@@ -12,7 +12,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import __version__
+from . import __version__, runtime
+from .environments.docker import DockerError, ProjectContainer
 from .config import ActionSpace, Approval, HarnessConfig, ModelConfig, Tier, shipped
 from .environments.base import withhold_env
 
@@ -174,7 +175,7 @@ def add_harness_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-steps", type=int, default=300)
     p.add_argument("--max-output-tokens", type=int, default=16_384)
     p.add_argument("--approval", default=None, choices=[a.value for a in Approval],
-                   help="auto (the default) approves 'ask' actions, the deny-list still "
+                   help="auto approves 'ask' actions, the deny-list still "
                         "applies; interactive asks you first; deny refuses them")
     p.add_argument("--no-diagnostics", action="store_true")
     p.add_argument("--no-web-fetch", action="store_true")
@@ -190,7 +191,7 @@ def add_limit_args(p: argparse.ArgumentParser) -> None:
 
 
 def harness_config(a: argparse.Namespace, window: str = "128k") -> HarnessConfig:
-    approval = a.approval or "auto"
+    approval = a.approval or runtime.approval(runtime.execution(getattr(a, "env", None)))
     return HarnessConfig(
         skills=tuple(getattr(a, "skill", ())),
         tier=a.tier, context_window=parse_window(a.context_window or window),
@@ -201,11 +202,12 @@ def harness_config(a: argparse.Namespace, window: str = "128k") -> HarnessConfig
         max_calls_per_turn=a.max_calls_per_turn)
 
 
-def make_env(a: argparse.Namespace, workspace: str):
-    if a.env == "docker":
-        from .environments.docker import DockerEnvironment
+def make_env(a: argparse.Namespace, workspace: str, callback=None):
+    if runtime.execution(a.env) == "docker":
+        from .permissions import PermissionManager
 
-        return DockerEnvironment(a.docker_image, host_dir=os.path.realpath(workspace))
+        guard = PermissionManager(a.approval or runtime.approval("docker"), callback)
+        return ProjectContainer(a.docker_image, workspace, guard.ask)
     from .environments import LocalEnvironment
 
     return LocalEnvironment(workspace)
@@ -263,10 +265,15 @@ def cmd_run(a: argparse.Namespace) -> int:
     else:
         run_dir = claim_dir(Path("runs") / f"{stamp}-{slug}")
     provider = make_provider(model_config(a))
-    env = make_env(a, a.workspace)
+    callback = None
+    if a.approval_dir:
+        from .watch.studio import task_approval
+
+        callback = task_approval(Path(a.approval_dir))
+    env = make_env(a, a.workspace, callback)
     try:
         agent = Agent(provider, env, cfg, run_dir=run_dir, echo=not a.quiet,
-                      attachments=attachments)
+                      attachments=attachments, approval_callback=callback)
         res = agent.run(task)
     finally:
         env.close()
@@ -289,6 +296,13 @@ def cmd_project(a: argparse.Namespace) -> int:
         state_home = Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")).expanduser()
         out = Path(a.out) if a.out else state_home / "lintel" / "projects" / (
             re.sub(r"[^A-Za-z0-9._-]+", "-", plan.name) + f"-{ws_id}")
+        from .watch.studio import read_json
+
+        saved = read_json(out / "state.json")
+        if saved and saved.get("workspace") == os.path.realpath(a.workspace):
+            a.env = a.env or saved.get("execution", "local")
+            a.docker_image = a.docker_image or saved.get("image")
+        a.docker_image = a.docker_image or runtime.IMAGE
         mc = model_config(a)
         if mc.provider == "claude-code" and a.fallback_model is None:
             mc.extra["fallback_model"] = "auto"  # a long build should survive a flagged step
@@ -322,11 +336,22 @@ def cmd_project(a: argparse.Namespace) -> int:
                 raise ProjectError(f"cannot read project brief: {e}") from e
             if not brief.strip() or len(brief) > 24_000:
                 raise ProjectError("provide a nonempty project brief up to 24,000 characters")
+        feedback = ""
+        if a.feedback_file:
+            try:
+                with Path(a.feedback_file).open(encoding="utf-8") as stream:
+                    feedback = stream.read(4001)
+            except (ValueError, OSError) as exc:
+                raise ProjectError(f"Cannot read feedback. {exc}") from exc
+            if not feedback.strip() or len(feedback) > 4000:
+                raise ProjectError("Give 1 to 4,000 characters of feedback.")
         proj = Project(plan, Path(a.workspace), out, mc, harness_config(a, window="200k"),
+                       feedback=feedback,
                        brief=brief, attachments=a.attachment, clear_brief=a.clear_brief,
                        request_id=a.workspace_request, learn_from=a.learn_from,
                        session_max_cost=a.session_max_cost, visual_review=a.visual_review,
-                       env_factory=lambda ws: make_env(a, str(ws)), yes=a.yes,
+                       execution=runtime.execution(a.env), image=a.docker_image,
+                       env_factory=lambda ws: make_env(a, str(ws), proj._approve), yes=a.yes,
                        max_cost=a.max_cost, allow_main=a.allow_main, echo=a.verbose,
                        reviewer=not a.no_review, reviewer_mc=rmc, rules=rules,
                        commit_template=template, kit=Path(kit) if kit else None,
@@ -347,10 +372,16 @@ def cmd_project(a: argparse.Namespace) -> int:
             code = proj.run_waiting(a.wait_on_limit * 60, a.max_waits, redo=a.redo)
         else:
             code = proj.run(redo=a.redo)
-    except ProjectError as e:
+    except (ProjectError, DockerError, runtime.RuntimeChoiceError) as e:
         print(f"error: {e}", file=sys.stderr)
         return STOPPED
     print(summary_line(proj.state))
+    if code == 0 and not (a.dry_run or a.prove_red):
+        from .delivery import delivery
+
+        handoff = delivery(proj.state)
+        print(handoff["title"] + "\n" + handoff["command"])
+        print("Want changes? Run this project again with --feedback-file <path>.")
     return code
 
 
@@ -542,8 +573,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--attachment", action="append", default=[], metavar="FILE",
                    help="attach a PNG, JPEG, GIF, WebP image or UTF-8 text file; repeatable")
     r.add_argument("--run-dir")
-    r.add_argument("--env", default="local", choices=["local", "docker"])
-    r.add_argument("--docker-image", default="python:3.12-slim")
+    r.add_argument("--env", choices=["local", "docker"], help="defaults to setup or Docker")
+    r.add_argument("--docker-image", default=runtime.IMAGE)
+    r.add_argument("--approval-dir", help=argparse.SUPPRESS)
     r.add_argument("--json", action="store_true", help="print the full result as JSON")
     r.add_argument("-q", "--quiet", action="store_true")
     add_harness_args(r)
@@ -574,6 +606,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--out", help="state and run artifacts, outside the repository (default: "
                     "~/.local/state/lintel/projects/NAME-HASH)")
     pr.add_argument("--workspace-request", help=argparse.SUPPRESS)
+    pr.add_argument("--feedback-file", help="request changes to a completed project")
     pr.add_argument("--brief-file", help="append requirements for unfinished milestones")
     pr.add_argument("--attachment", action="append", default=[], metavar="FILE",
                     help="attach text or replace the current project reference images")
@@ -632,8 +665,8 @@ def main(argv: list[str] | None = None) -> int:
                          "as ui-kit/ for every screen to be built from. Default: LINTEL_KIT, else "
                          "the kit shipped with the harness. A plan with `kit = false` gets none")
     pr.add_argument("--no-kit", action="store_true", help="build without the UI kit")
-    pr.add_argument("--env", default="local", choices=["local", "docker"])
-    pr.add_argument("--docker-image", default="python:3.12-slim")
+    pr.add_argument("--env", choices=["local", "docker"], help="defaults to setup or Docker")
+    pr.add_argument("--docker-image")
     pr.add_argument("-v", "--verbose", action="store_true", help="echo every agent step")
     add_harness_args(pr)
     add_model_args(pr)
@@ -697,7 +730,11 @@ def main(argv: list[str] | None = None) -> int:
         if not ENV_FILE.exists():
             print("\nFirst time here? lintel setup")
         return 0
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except (DockerError, runtime.RuntimeChoiceError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

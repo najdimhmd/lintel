@@ -14,4 +14,5 @@ export const runConfig = live({
   summary: "",
   details: "",
   access: "",
+  execution: "Docker",
 });

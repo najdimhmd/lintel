@@ -194,6 +194,9 @@ def test_build_through_studio_reviewer_and_final_gate(planner, tmp_path, monkeyp
         replies += [run("write_file", path=f"{name}.test.js",
                         content=f"require('node:test')('{name}', () => require('node:assert')({expr}))\n"),
                     finish("Tested the behavior."), run("bash", command=command), review]
+    replies += [run("write_file", path="feedback.test.js",
+                    content="require('node:test')('feedback', () => {})\n"),
+                finish("Implemented the requested changes."), run("bash", command=command), review]
     binary, log = fake_claude(tmp_path, replies, monkeypatch)
     monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("LINTEL_PROVIDER", "claude-code")
@@ -211,6 +214,20 @@ def test_build_through_studio_reviewer_and_final_gate(planner, tmp_path, monkeyp
     assert "Hello" in log.read_text() and "Sum numbers" in log.read_text()
     assert git(Path(d["answers"]["folder"]), "rev-list", "--count", "HEAD").stdout.strip() == "3"
     assert not planner.request({"action": "get", "id": d["id"]})["can_resume"]
+    assert session["messages"][-1]["delivery"]["command"]
+    body = {"request_id": "a"*32, "run": user["id"], "prompt": "Check zero as well"}
+    sid = session["id"]
+    planner.studio.feedback(sid, body)
+    planner.studio.feedback(sid, body)
+    session = wait_for(planner.studio, sid)
+    assert session["status"] == "completed", planner.studio.console(sid, body["request_id"])
+    assert session["messages"][-1]["delivery"] and len(session["messages"]) == 4
+    assert "Check zero as well" in log.read_text()
+    record = read_json(planner.studio.base / user["project_id"] / "state.json")
+    assert record["milestones"]["feedback-1"]["status"] == "passed"
+    assert record["final"]["passed"] and len(record["milestones"]) == 3
+    with pytest.raises(ValueError, match="latest"):
+        planner.studio.feedback(sid, {**body, "request_id": "b"*32})
 
 
 def test_fast_defaults_keep_custom_answers(planner):
@@ -284,3 +301,49 @@ def test_unknown_or_missing_input_never_launches(planner):
         change(planner, d, "answer", key="unknown", value="x")
     with pytest.raises(ValueError, match="Choose a saved project"):
         planner.request({"action": "get", "id": "../oops"})
+
+
+def test_docker_preflight_and_image_approval(planner, tmp_path, monkeypatch):
+    import os
+    import time
+
+    from lintel_harness.watch import data
+
+    monkeypatch.delenv("LINTEL_EXECUTION")
+    monkeypatch.delenv("LINTEL_ACCESS")
+    d = complete(planner, stack="Go")
+    assert d["engine"]["execution"] == "docker" and d["engine"]["approval"] == "interactive"
+    monkeypatch.setattr("lintel_harness.runtime.shutil.which", lambda cmd: None if cmd == "docker" else cmd)
+    with pytest.raises(ValueError, match="Install Docker"):
+        start(planner, d)
+    assert not Path(d["answers"]["folder"]).exists()
+    script = tmp_path / "docker"
+    script.write_text("#!/bin/sh\ncase $1 in\ninfo) echo 27 ;;\nimage|ps) exit 0 ;;\n"
+                      "*) echo unexpected; exit 2 ;;\nesac\n")
+    script.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr("lintel_harness.runtime.shutil.which", lambda cmd: None if cmd == "go" else cmd)
+    sid = start(planner, d)["session"]
+    studio = planner.studio
+    try:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            state = studio.session(sid)
+            msg = state["messages"][0]
+            pid = msg.get("project_id")
+            project = data.project(studio.base, pid) if pid else {}
+            if (project or {}).get("asking") or sid not in studio.workers:
+                break
+            time.sleep(0.05)
+        assert project and project.get("asking"), studio.console(sid, msg["id"])
+        question = project["asking"]
+        assert "docker pull golang:" in question["text"]
+        assert data.answer(studio.base, pid, question["id"], False)
+        state = wait_for(studio, sid)
+        assert "Download declined" in state["messages"][-1]["text"]
+        saved = read_json(studio.base / pid / "state.json")
+        assert saved["execution"] == "docker" and not saved["cost_unknown"]
+        assert all(not m.get("running") for m in saved["milestones"].values())
+    finally:
+        if sid in studio.workers:
+            studio.cancel(sid)

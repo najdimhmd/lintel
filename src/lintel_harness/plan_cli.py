@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import select
 import shutil
+import uuid
 import sys
 import threading
 import time
@@ -80,7 +82,8 @@ def review(t, d):
     t.say("\n  Check after each milestone and at completion · " + d["plan"]["final"][0])
     t.say("  Starts on a dedicated branch. New projects get an empty first commit.")
     t.say("  Cost and duration are unknown. A call can exceed the budget.")
-    t.say("  Approving lets the agent edit files, run local commands and commit automatically.")
+    t.say("  Commands run in " + d.get("execution", e["execution"]) +
+          ". Builds edit project files and commit on this branch.")
     if not e["ready"]:
         t.say(f"  Choose Set up a provider or run {NAME} setup. Your draft is saved.")
 
@@ -116,6 +119,8 @@ def interview(t, planner, d):
                 continue
             review(t, d)
             actions = {"save": "Save and exit"}
+            if d.get("status") == "completed":
+                actions["feedback"] = "View result and request changes"
             if not d.get("session"):
                 actions["edit"] = "Change an answer"
                 actions["files"] = "Replace reference files"
@@ -131,6 +136,8 @@ def interview(t, planner, d):
             action = pick(t, "What next?", actions)
             if action == "save":
                 return
+            if action == "feedback":
+                return d["session"]
             if action == "budget":
                 field = "budget"
             elif action == "edit":
@@ -144,7 +151,21 @@ def interview(t, planner, d):
                     cli.FROM_FILE[:] = cli.load_env_file(cli.ENV_FILE)
                     d = planner.request(dict(action="get", id=d["id"]))
             elif action == "start":
-                return change(planner, d, "start", engine=d["engine"], allow_build=True)["session"]
+                from . import runtime
+
+                target = pick(t, "Run this build in", {
+                    "docker": "Docker · isolated tools, shared project folder",
+                    "local": "Local · directly on this computer"},
+                    d.get("execution", d["engine"]["execution"]))
+                if target == "docker":
+                    target = runtime.ready_choice(t, pick)
+                    if target == "save":
+                        return
+                    if target == "retry":
+                        continue
+                t.say("  " + target.title() + " · " + runtime.approval(target) + " approval")
+                return change(planner, d, "start", engine=d["engine"], execution=target,
+                              allow_build=True)["session"]
             elif action == "suggest":
                 t.say("  Asking about your answers. Files and folder stay local.")
                 d = change(planner, d, action)
@@ -174,15 +195,35 @@ def watch(studio, sid, auto):
     try:
         if auto:
             webbrowser.open(url)
-        previous = None
+        previous = shown = None
         while True:
             state = studio.session(sid)
             if state["status"] != previous:
                 previous = state["status"]
                 print(previous, flush=True)
             if sid not in studio.workers:
-                print(state.get("error") or state["messages"][-1]["text"])
-                return 0 if previous == "completed" else 1
+                last = state["messages"][-1]
+                info = last.get("delivery")
+                if last["id"] != shown:
+                    shown = last["id"]
+                    print(state.get("error") or last["text"])
+                    if info:
+                        print(info["title"] + "\n" + info["command"])
+                if previous != "completed" or not info or not sys.stdin.isatty():
+                    return 0 if previous == "completed" else 1
+                print(f"Request changes ({info['budget']}) or press Enter to finish.", flush=True)
+                while not select.select([sys.stdin], [], [], 0.5)[0]:
+                    if studio.session(sid).get("current") != last["run"]:
+                        break
+                else:
+                    text = sys.stdin.readline().strip()
+                    if not text:
+                        return 0
+                    try:
+                        studio.feedback(sid, dict(request_id=uuid.uuid4().hex,
+                                                  prompt=text, run=last["run"]))
+                    except ValueError as error:
+                        print(error, flush=True)
             time.sleep(0.5)
     finally:
         srv.shutdown()
@@ -204,12 +245,20 @@ def command(args):
                                                 dev=False, allow_host=[], workspace_view=True,
                                                 open=True))
         if cmd == "doctor":
+            from . import runtime
+
             info = guided.engine()
+            t.say(f"  {info['execution']} · {info['approval']} approval")
+            ready = True
+            if info["execution"] == "docker":
+                status = runtime.probe()
+                ready = status["status"] == "ready"
+                t.say("  " + status["message"] + " " + status.get("url", ""))
             for binary in ("git", "node", "python3"):
                 t.say(f"  {binary} · {shutil.which(binary) or 'not found'}")
             t.say(f"  {info['provider']} / {info['model']} · "
                   + ("configured (connection untested)" if info["ready"] else info["setup"]))
-            return 0 if info["ready"] and shutil.which("git") else 1
+            return 0 if ready and info["ready"] and shutil.which("git") else 1
         rows = planner.listing()
         if cmd in ("projects", "status"):
             builds = data.projects(studio.base)

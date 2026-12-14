@@ -10,7 +10,14 @@ from lintel_harness.environments import base as envbase
 from lintel_harness.environments.base import withheld_names
 
 
+@pytest.fixture(autouse=True)
+def docker_ready(monkeypatch):
+    monkeypatch.setattr("lintel_harness.runtime.probe", lambda: {"status": "ready"})
+
+
 def go(tmp_path, answers, env=None, which=lambda n: f"/bin/{n}", path=None, name="Ada"):
+    if answers[-1] == "n":
+        answers = [*answers[:-1], "", "", "n"]
     path = path or tmp_path / "cfg" / "env"
     out = io.StringIO()
     code = onboard.run(path, inp=io.StringIO("".join(a + "\n" for a in answers)), out=out,
@@ -23,7 +30,7 @@ def test_a_first_welcome_saves_the_answers_for_this_account_only(tmp_path):
     assert code == (0, False)
     assert path.read_text().splitlines()[1:] == [
         "LINTEL_PROVIDER=openrouter", "LINTEL_MODEL=vendor/some-model",
-        "OPENROUTER_API_KEY=sk-or-secret-123"]
+        "LINTEL_EXECUTION=docker", "LINTEL_ACCESS=ask", "OPENROUTER_API_KEY=sk-or-secret-123"]
     assert path.read_text().startswith("# ")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) & 0o077 == 0
@@ -40,7 +47,8 @@ def test_enter_keeps_what_the_file_says_and_every_other_line_stays(tmp_path):
                        env={"ANTHROPIC_API_KEY": "k"})
     assert code == (0, False)
     assert path.read_text() == ("# mine\nLINTEL_PROVIDER=anthropic\nOTHER_TOKEN=x\n"
-                                "LINTEL_MODEL=claude-sonnet-5-5\n")
+                                "LINTEL_MODEL=claude-sonnet-5-5\n"
+                                "LINTEL_EXECUTION=docker\nLINTEL_ACCESS=ask\n")
     assert "ANTHROPIC_API_KEY" in said and "found" in said
 
 
@@ -101,7 +109,7 @@ def test_a_name_the_shell_sets_is_said_to_win(tmp_path):
                           env={"LINTEL_MODEL": "shell-model"}, path=path)
     assert code == (0, False) and "LINTEL_MODEL is also set in your shell" in said
     out = io.StringIO()
-    onboard.run(path, inp=io.StringIO("1\nthird-model\n\nn\n"), out=out, name="",
+    onboard.run(path, inp=io.StringIO("1\nthird-model\n\n\n\nn\n"), out=out, name="",
                 env={"LINTEL_MODEL": "other-model"}, from_file=["LINTEL_MODEL"])
     assert "also set in your shell" not in out.getvalue()
     assert "LINTEL_MODEL=third-model" in path.read_text()
@@ -155,7 +163,7 @@ def test_a_terminal_gets_colour_unless_it_asks_for_none(tmp_path):
 
 def test_the_whole_welcome_in_a_terminal_folds_each_answer(tmp_path):
     out = io.StringIO()
-    t = onboard.Fancy(io.StringIO("\n\n"), out, keys=["enter", "n"], pause=lambda s: None,
+    t = onboard.Fancy(io.StringIO("\n\n"), out, keys=["enter", "enter", "enter", "n"], pause=lambda s: None,
                       secret=lambda p: "never-asked")
     code = onboard.run(tmp_path / "env", env={}, which=lambda n: "/x", term=t, name="")
     said = out.getvalue()

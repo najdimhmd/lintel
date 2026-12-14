@@ -230,12 +230,18 @@ function Composer() {
       <ScrollToEnd />
       <RunStatus />
       <form id="composer">
+        <div id="live-prompt" role="status" hidden>
+          <span aria-hidden="true"><i /><i /><i /></span>
+          <strong id="live-action" />
+        </div>
         <div id="attachment-list" aria-label="Attached files" />
         <label className="sr-only" htmlFor="prompt">
           Your message
         </label>
         <textarea
           id="prompt"
+          dir="ltr"
+          enterKeyHint="send"
           aria-describedby="composer-hint"
           rows={2}
           placeholder="Ask anything, paste an image or attach files…"
@@ -277,7 +283,7 @@ function Composer() {
       <div className="compose-context">
         <span>
           <Icon name="display" />
-          Local
+          {config.execution}
         </span>
         <Button
           id="welcome-new"
@@ -762,8 +768,16 @@ function RunOptions() {
               />
             </label>
             <label>
+              Build environment
+              <select id="execution">
+                <option value="docker">Docker · project container</option>
+                <option value="local">Local · on this computer</option>
+              </select>
+            </label>
+            <label>
               Tool approval
               <select id="approval">
+                <option value="interactive">Ask before installs and guarded actions</option>
                 <option value="deny">Deny actions that need approval</option>
                 <option value="auto">
                   Automatically approve guarded actions

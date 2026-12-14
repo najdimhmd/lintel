@@ -21,9 +21,10 @@ export function startWorkspace() {
   let watchingId, projectSnapshot, projectVersion = "", maker = "", streamLost = false, lastMood = "sleep";
   let completedCalls = [], trailVersion = "";
   const liveStatus = status => ["running", "queued", "stopping"].includes(status);
-  const defaults = {provider: "claude-code", model: "", approval: "deny", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
+  const defaults = {provider: "claude-code", model: "", approval: "interactive", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
   let savedOptions;
   try { savedOptions = JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}"); options = {...defaults, ...savedOptions}; } catch (_) { options = {...defaults}; }
+  let runtime = {execution:"docker", approval:"interactive"};
   const uid = () => crypto.randomUUID().replaceAll("-", "");
   function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
   const client = new Harness();
@@ -130,9 +131,45 @@ export function startWorkspace() {
     $("changes-output").textContent = "Select Changes to inspect this conversation.";
     await refresh(); sidebar();
   }
+  const modal = el("dialog", null, "runtime-sheet");
+  modal.setAttribute("aria-labelledby","runtime-heading");
+  document.body.append(modal);
+  function sheet(id, title) {
+    if (modal.open) modal.close();
+    modal.dataset.key = id;
+    const heading = el("h2", title);
+    heading.id = "runtime-heading";
+    modal.replaceChildren(heading);
+    modal.showModal();
+  }
+  function approval(q, endpoint, target) {
+    if (!q || modal.dataset.key === q.id) return;
+    sheet(q.id, q.kind === "approve" ? "Approve this action?" : "Review checkpoint");
+    const area = el("pre", q.text);
+    const error = el("p");
+    modal.append(el("p", (target === "docker" ? "Docker" : target === "local" ? "Local" : "Build") +
+      " · " + $("title").textContent), area, error);
+    if (!q.whole) error.textContent = "Part of the request is hidden. You can only decline here.";
+    const actions = el("div", null, "runtime-actions");
+    for (const yes of [false,true]) {
+      const b = el("button", yes ? "Allow once" : "Decline", yes ? "primary" : "");
+      b.disabled = yes && !q.whole;
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api(endpoint,{id:q.id, yes});
+          if (modal.dataset.key === q.id) modal.close();
+          await refresh();
+        } catch (e) { error.textContent = e.message; b.disabled = yes && !q.whole; }
+      };
+      actions.append(b);
+    }
+    modal.append(actions);
+    modal.oncancel = event => event.preventDefault();
+  }
   function renderSession(next) {
     state = next;
-    $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
+    $("title").textContent = next.title;  $("workspace-path").textContent = next.workspace;
     document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
     document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
@@ -140,6 +177,9 @@ export function startWorkspace() {
     $("send-label").textContent = $("stop").hidden ? "Send" : "Queue";
     if (!streamLost) $("run-status").textContent = next.status;
     if (next.error) notice(next.error);
+    const running = next.messages.find(m=>m.id === next.current);
+    if (next.asking) approval(next.asking, route("/answer"), running?.options?.execution);
+    else if (modal.open && modal.dataset.key !== "docker" && (!running?.project_id || !liveStatus(next.status))) modal.close();
     if (next.status === "interrupted" || next.status === "detached") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
     if (next.queue.length && !["running", "queued", "stopping"].includes(next.status)) {
       notice("Queued messages are paused. Inspect the last run before resuming.");
@@ -149,7 +189,13 @@ export function startWorkspace() {
     if (signature !== version) {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
-      flushSync(()=>chat.publish({workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))()}));
+      flushSync(()=>chat.publish({workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
+        feedback: async (run,prompt) => {
+          if (sid !== next.id) return;
+          await api(route("/feedback"), {run,prompt,request_id:uid()});
+          if (sid === next.id) await refresh();
+        }
+      }));
       if (nearBottom || next.messages.length < 3) $("messages").scrollTop = $("messages").scrollHeight;
       const old = $("log-run").value;
       $("log-run").replaceChildren(...next.messages.filter(m => m.role === "user").map(m => { const option = el("option", new Date(m.time * 1000).toLocaleTimeString() + " · " + m.text.slice(0, 65)); option.value = m.id; return option; }));
@@ -260,6 +306,9 @@ export function startWorkspace() {
     document.querySelector('[data-nav="logs"]').href = path;
     $("logs-link").href = path;
     projectSnapshot = project;
+    if (project.asking) approval(project.asking, "/api/projects/" + encodeURIComponent(pid) + "/answer",
+      state?.messages.find(m=>m.id === runKey)?.options?.execution);
+    else if (modal.open && modal.dataset.key !== "docker") modal.close();
     const listed = projects.find(item => item.id === pid);
     if (listed && (listed.status !== project.status || listed.passed !== project.passed ||
         listed.milestones !== project.milestones || !!listed.asking !== !!project.asking)) {
@@ -392,9 +441,14 @@ export function startWorkspace() {
   function disconnected() {
     offline.publish("Connection lost. Retrying…");
     showActivity("Offline");
+    livePrompt("Connection lost · reconnecting");
     $("activity-title").textContent = "Waiting for a connection";
     $("activity-label").textContent = "Activity paused";
     $("activity-detail").textContent = "The run may still be working.";
+  }
+  function livePrompt(text) {
+    $("live-prompt").hidden = !text;
+    if ($("live-action").textContent !== text) $("live-action").textContent = text;
   }
   function drawWorker() {
     if (logs || streamLost) return;
@@ -410,6 +464,8 @@ export function startWorkspace() {
     const title = agent?.title || (project && HW.projectName(project));
     $("activity-title").textContent = title || action || (running ? "Working on your task" : state ? "Task overview" : "Ready when you are");
     const label = action || (running ? (agent?.doing?.state === "thinking" || phase === "thinking" ? "Waiting for the model" : "Waiting for the next event") : "No active tools");
+    if (!busy) livePrompt(project?.asking || state?.asking ? "Waiting for approval" :
+      state?.runtime_status || (running ? (current ? describe(current) : label) : ""));
     $("activity-label").textContent = current && !project ? current.name : label;
     $("activity-detail").textContent = current ? String(describe(current)).slice(0, 220)
       : agent?.doing?.state === "tool" ? "Last requested · " + describe(agent.doing)
@@ -484,9 +540,10 @@ export function startWorkspace() {
         $("options-dialog").showModal();
         document.querySelector(".option-body").scrollTop = 0;
       },
+      execution: options.execution === "local" ? "Local" : "Docker",
       summary: parts.join(" · "),
       details: parts.filter((_, i) => i === 0 ? project : i === 2 ? !!options.budget : i > 2).join(" · "),
-      access: options.approval === "auto" ? "Auto-approval" : "Restricted"});
+      access: options.approval === "auto" ? "Full access" : options.approval === "interactive" ? "Ask first" : "Restricted"});
 
   }
   function saveOptions() {
@@ -517,8 +574,11 @@ export function startWorkspace() {
     const count = $("skills").querySelectorAll("input:checked").length;
     $("skill-count").textContent = count ? count + " selected" : "None selected";
   };
+  $("execution").onchange = () => {
+    $("approval").value = $("execution").value === runtime.execution ? runtime.approval : "interactive";
+  };
   function optionsForm() {
-    for (const [id, key] of [["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
+    for (const [id, key] of [["execution", "execution"], ["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
     $("mode").onchange(); $("provider").onchange();
     $("learn-from").replaceChildren(new Option("Current project only", ""), ...projects.map(p => new Option(HW.projectName(p) + " · " + p.name, p.id)));
     $("learn-from").value = options.learn_from || "";
@@ -626,6 +686,48 @@ export function startWorkspace() {
   }
   const guideApi = (action, fields = {}) => api("/api/workspace/wizard",
     {action, id: planDraft?.id, rev: planDraft?.rev, ...fields});
+  function monitorDocker(panel, active, report) {
+    let stopped = false;
+    const update = async () => {
+      if (stopped || !active()) return;
+      let status;
+      try { status = await guideApi("runtime"); }
+      catch (error) { status = {message: error.message}; }
+      if (stopped || !active()) return;
+      const ready = status.status === "ready";
+      panel.replaceChildren(el("span", status.message));
+      if (status.url) {
+        const link = el("a", "Install Docker Desktop ↗");
+        link.href = status.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+        panel.append(" ", link);
+      }
+      panel.dataset.ready = String(ready);
+      report(ready);
+      if (!ready) setTimeout(update, 4000);
+    };
+    update();
+    return () => { stopped = true; };
+  }
+  function dockerHelp() {
+    sheet("docker", "Waiting for Docker");
+    modal.oncancel = null;
+    const panel = el("p", "Checking Docker…", "runtime-state");
+    panel.role = "status";
+    const actions = el("div", null, "runtime-actions");
+    const close = el("button", "Later"), local = el("button", "Use Local"), retry = el("button", "Retry", "primary");
+    retry.disabled = true;
+    close.onclick = () => modal.close();
+    local.onclick = () => {
+      modal.close(); $("options-button").click(); $("execution").value = "local"; $("execution").onchange();
+    };
+    retry.onclick = () => { modal.close(); $("composer").requestSubmit(); };
+    actions.append(close, local, retry);
+    modal.append(panel, el("p","Your prompt is saved. Retry when ready, or switch to Local and send again."), actions);
+    monitorDocker(panel, () => modal.open && panel.isConnected, ready => {
+      retry.disabled = !ready;
+      if (ready) $("runtime-heading").textContent = "Docker is ready";
+    });
+  }
   async function guideHome() {
     const {drafts} = await guideApi("list");
     if (!drafts.length) return guideLoad();
@@ -772,15 +874,37 @@ export function startWorkspace() {
     }
     if (!d.engine.ready) guideBody.append(el("p", d.engine.setup));
     if (d.answers.path === "Explore an idea") guideBody.append(guideButton("Choose where to build", () => guideQuestion("path")));
-    guideBody.append(el("p", "Builds run locally on a dedicated branch. New projects get an empty first commit. Cost and duration are unknown. A call in progress may exceed the budget."));
+    guideBody.append(el("p", "Builds run on a dedicated branch. New projects get an empty first commit. Cost and duration are unknown. A call in progress may exceed the budget."));
     guideActions.append(guideButton("Save & close", () => wizard.close()), el("span", null, "spacer"));
     if (d.session) guideActions.append(guideButton("Open session", async () => { wizard.close(); await choose(d.session); }));
     if (d.engine.ready && d.can_resume !== false && d.answers.path !== "Explore an idea") {
-      guideActions.append(guideButton(d.session ? "Continue build" : "Approve & build", async () => {
-        if (!confirm("Allow automatic file edits, local commands and Git commits in " + d.answers.folder + "?\n\n" + d.policy + ". A call in progress can exceed the budget.")) return;
-        planDraft = await guideApi("start", {engine:d.engine, allow_build:true});
+      const target = el("select");
+      target.append(new Option("Docker · project container","docker"),new Option("Local · on this computer","local"));
+      target.value = d.execution || d.engine.execution;
+      const label = el("label", "Build environment");
+      const panel = el("p", "", "runtime-state");
+      panel.role = "status";
+      const access = el("small");
+      label.append(target);
+      summary.append(label, panel, access);
+      const start = guideButton(d.session ? "Continue build" : "Approve & build", async () => {
+        if (!confirm("Allow file edits, " + target.value + " commands and Git commits in " + d.answers.folder + "?\n\n" + access.textContent + "\n" + d.policy)) return;
+        planDraft = await guideApi("start", {engine:d.engine, execution:target.value, allow_build:true});
         wizard.close(); await choose(planDraft.session);
-      }, "primary"));
+      }, "primary");
+      guideActions.append(start);
+      let stop;
+      target.onchange = () => {
+        stop?.();
+        const docker = target.value === "docker";
+        access.textContent = target.value === d.engine.execution && d.engine.approval === "auto" ?
+          "Full access · automatic installs and commands" : "Ask before downloads and guarded commands";
+        start.disabled = docker;
+        panel.textContent = docker ? "Checking Docker…" : "Tools run directly on this computer.";
+        if (docker) stop = monitorDocker(panel, () => wizard.open && panel.isConnected,
+          ready => { start.disabled = !ready; });
+      };
+      target.onchange();
     }
   }
   $("add-project").onclick = () => {
@@ -796,7 +920,7 @@ export function startWorkspace() {
   $("options-form").onsubmit = handle(async event => {
     event.preventDefault();
     const effort = options.provider === $("provider").value && options.model === $("model").value ? options.effort : "high";
-    options = {effort,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
+    options = {effort,execution: $("execution").value,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
     saveOptions();
     if (options.mode === "project") {
       options.learn_from = $("learn-from").value;
@@ -825,11 +949,22 @@ export function startWorkspace() {
     }
     busy = true; $("send").disabled = true;
     try {
-      await saveDraft(); const currentSid = sid;
-      await api(route("/messages"), {request_id: requestId, prompt: $("prompt").value, attachments: draft, options});
+      const currentSid = sid, currentRequest = requestId;
+      const payload = {request_id: requestId, prompt: $("prompt").value, attachments: draft, options};
+      livePrompt("Sending…");
+      await saveDraft();
+      if (currentSid !== sid) return;
+      try { await api(route("/messages"), payload); }
+      catch (error) {
+        if (currentSid === sid && options.execution === "docker" && /Docker/.test(error.message)) {
+          dockerHelp(); return;
+        }
+        throw error;
+      }
+      if (currentSid !== sid || currentRequest !== requestId) return;
       resetProjectOptions();
       if (currentSid === sid) { $("prompt").value = ""; draft = []; requestId = uid(); drawAttachments(); await saveDraft(); notice(""); await refresh(); }
-    } finally { busy = false; syncPrompt(); }
+    } finally { busy = false; syncPrompt(); drawWorker(); }
   });
   $("prompt").oninput = handle(async () => { syncPrompt(); requestId = uid(); await saveDraft(); });
   let historyIndex = -1;
@@ -905,6 +1040,8 @@ export function startWorkspace() {
   }
   async function init() {
     const value = await api("/api/workspace"); token = value.token; sessions = value.sessions; skills = value.skills;
+    runtime = value.runtime || runtime;
+    if (!options.execution) Object.assign(options, runtime);
     if (value.configuration) {
       const {provider,model} = value.configuration;
       const savedProvider = savedOptions?.provider;

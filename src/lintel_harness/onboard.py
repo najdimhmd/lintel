@@ -507,6 +507,21 @@ def run(path: Path, inp: TextIO | None = None, out: TextIO | None = None,
                 break
             error = f"no file at {missing}" if missing else "a file's path"
         t.done("House rules", "; ".join(short(p) for p in rules.split(";")) if rules else "none")
+        from . import runtime
+        from .plan_cli import pick
+
+        target = pick(t, "Where should builds run?", {
+            "docker": "Docker · one container per project, project files shared",
+            "local": "Local · directly on this computer"}, now("LINTEL_EXECUTION"))
+        if target == "docker" and runtime.ready_choice(t, pick) == "local":
+            target = "local"
+        t.done("Build environment", target.title())
+        same = target == now("LINTEL_EXECUTION")
+        access = pick(t, "Tool access for " + target.title(), {
+            "ask": "Ask before installs and guarded commands",
+            "full": "Full access · automatic installs and commands, critical blocks stay on"},
+            now("LINTEL_ACCESS") if same else "ask")
+        t.done("Access", access.title())
     except (Quit, EOFError):
         t.say()
         t.say(t.paint("2", "  Nothing saved."))
@@ -517,6 +532,7 @@ def run(path: Path, inp: TextIO | None = None, out: TextIO | None = None,
         return 130, False
 
     put: dict[str, str | None] = {"LINTEL_PROVIDER": prov, "LINTEL_MODEL": model}
+    put.update(LINTEL_EXECUTION=target, LINTEL_ACCESS=access)
     gone: list[tuple[str, str]] = []
     if prov == "local":
         put["LINTEL_BASE_URL"] = url

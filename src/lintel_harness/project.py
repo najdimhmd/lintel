@@ -1055,6 +1055,7 @@ class Project:
                  require_clean_review: bool = False, brief: str = "",
                  attachments: list[str] | None = None, clear_brief: bool = False,
                  session_max_cost: float | None = None, visual_review: bool = False,
+                 execution: str = "local", image: str = "", feedback: str = "",
                  request_id: str | None = None, learn_from: list[Path] | None = None):
         try:
             self.lessons = read_lessons(learn_from or [])
@@ -1062,6 +1063,9 @@ class Project:
             raise ProjectError(f"cannot read lessons: {exc}") from exc
         if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ProjectError("invalid workspace request ID")
+        self.execution, self.image = execution, image
+        self.feedback = feedback
+        self.original = plan
         self.request_id = request_id
         self.session_unknown = False
         self.brief = Brief()
@@ -1154,9 +1158,40 @@ class Project:
             if Path(st.get("workspace", "")) != self.ws:
                 raise ProjectError(f"{self.state_path} belongs to {st.get('workspace')}; "
                                    "use a different --out for this repository")
+            self._restore_feedback(st)
             return st
         return {"plan": str(self.plan.path), "name": self.plan.name, "workspace": str(self.ws),
                 "spent_usd": 0.0, "cost_unknown": False, "dirty_from": None, "milestones": {}}
+
+    def _restore_feedback(self, state):
+        if not state.get("feedback"):
+            return
+        base = self.original.milestones
+        stones = list(base)
+        for i, text in enumerate(state["feedback"], 1):
+            key = f"feedback-{i}"
+            if any(m.id == key for m in stones) or not isinstance(text, str):
+                raise ProjectError("Conflicting feedback history in the project.")
+            task = ("Apply the owner's requested change to the completed project. "
+                    "Add regression coverage, verify the result and explain how to try it.\n"
+                    + text)
+            stones.append(dataclasses.replace(base[-1], id=key, title=f"Feedback pass {i}",
+                                               task=task, commit=None, criteria=[text]))
+        self.plan = dataclasses.replace(self.original, milestones=stones)
+
+    def _append_feedback(self):
+        if self._next() is not None or not self.feedback.strip() or len(self.feedback) > 4000:
+            raise ProjectError("Finish first and give 1 to 4,000 characters of feedback.")
+        if self.plan.final or self.plan.recheck:
+            gate = self.state.get("final") or {}
+            if not gate.get("passed") or gate.get("commit") != _head(self.ws):
+                raise ProjectError("Run the final checks on this commit before requesting changes.")
+        self._check_history(preflight(self.ws, self.allow_main, False))
+        self.state.setdefault("feedback", []).append(self.feedback.strip())
+        self._restore_feedback(self.state)
+        self.state.pop("final", None)
+        self._save()
+        self.feedback = ""
 
     def _save(self) -> None:
         self.out.mkdir(mode=0o700, parents=True, exist_ok=True)  # the owner's alone
@@ -1202,7 +1237,11 @@ class Project:
                     tty.write(text + ASKS[kind])
                 except OSError:
                     tty = self._lost_tty(tty)
+            deadline = time.monotonic() + 900
             while True:
+                if kind == "approve" and time.monotonic() >= deadline:
+                    self.log("Approval timed out. Action declined.")
+                    return False
                 said = self._answer(qid)
                 if said is not None:
                     if tty:
@@ -1259,6 +1298,18 @@ class Project:
         if isinstance(said, dict) and said.get("id") == qid and isinstance(said.get("yes"), bool):
             return said["yes"]
         return None
+
+    def _check(self, env, command, timeout):
+        from .environments import ExecResult
+        from .permissions import Decision, PermissionManager, classify_command, installs
+
+        if classify_command(command) == Decision.DENY:
+            raise ProjectError("Destructive command blocked in a project check.")
+        if installs(command):
+            guard = PermissionManager(self.cfg.approval, self._approve)
+            if not guard.ask("check with a dependency download", command):
+                return ExecResult(1, "", "Download declined.")
+        return env.exec_agent(command, timeout=timeout)
 
     def _approve(self, kind: str, detail: str) -> bool:
         return self.ask_person("approve", f"The agent asks to run {kind}:\n{detail}")
@@ -1550,6 +1601,7 @@ class Project:
             self._trust_config()  # before any git command that could run a program the config names
             self._recover()  # before a redo drops the record of an attempt that was running
             if not continuing:
+                self.state.update(execution=self.execution, image=self.image)
                 self.session_unknown = False
                 self.max_cost = self.project_max_cost
                 if self.request_id:
@@ -1560,6 +1612,10 @@ class Project:
                     ceiling = self.state["spent_usd"] + self.session_max_cost
                     self.max_cost = min(self.max_cost or ceiling, ceiling)
                 self._prepare_brief()
+                if self.feedback:
+                    if redo or self.brief_update or self.clear_brief or self.attachments:
+                        raise ProjectError("Submit feedback separately from redo or brief edits.")
+                    self._append_feedback()
             if redo:
                 self._redo(redo)
             if (self.brief_update or self.attachments) and self._next() is None:
@@ -1623,7 +1679,7 @@ class Project:
                 for name, command, timeout in todo:
                     stopped = passes = False
                     try:
-                        passes = env.exec_agent(command, timeout=timeout).exit_code == 0
+                        passes = self._check(env, command, timeout).exit_code == 0
                     except KeyboardInterrupt:  # its command is dead: what it did is still looked at
                         stopped = True
                     finally:  # one check's leftovers must not decide the next, nor block the run
@@ -1710,7 +1766,7 @@ class Project:
                 low = _LowWater(self.ws, tempfile.gettempdir())
                 try:
                     with low:
-                        r = env.exec_agent(command, timeout=timeout)
+                        r = self._check(env, command, timeout)
                     passed = r.exit_code == 0 and not r.timed_out
                     verdict = (f"timed out after {timeout}s" if r.timed_out
                                else f"exit {r.exit_code}")
@@ -1955,7 +2011,7 @@ class Project:
                 fingerprint = _git_fingerprint(self.ws)
                 try:
                     with _LowWater(self.ws, tempfile.gettempdir()) as low:
-                        check = env.exec_agent(m.done, timeout=m.timeout)
+                        check = self._check(env, m.done, m.timeout)
                 except KeyboardInterrupt:
                     return self._stop(m, rec, STOPPED, "interrupted during the resumed done-check")
                 finally:
@@ -2014,18 +2070,18 @@ class Project:
             fingerprint = _git_fingerprint(self.ws)
             direction = self._direction(m, rec)
             cfg = dataclasses.replace(cfg, skills=direction.skills)
+            env = self.env_factory(self.ws)
             self.state.pop("pending_patch", None)
             rec["running"] = {"attempt": attempt, "run_dir": str(run_dir),
                               **direction.record()}
             self.log(f"  strategy: {direction.strategy}, skills: {', '.join(cfg.skills) or 'base'}")
             self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
-            self._save()
-            env = self.env_factory(self.ws)
             res = check = low = None
             touched: list[str] = []
             made: list[str] = []
             try:
-                if attempt == 1 and env.exec_agent(m.done, timeout=m.timeout).exit_code == 0:
+                self._save()
+                if attempt == 1 and self._check(env, m.done, m.timeout).exit_code == 0:
                     rec["warning"] = ("the done-check already passed before any work, so it "
                                       "cannot tell whether this milestone was done")
                     self.log(f"  warning: {rec['warning']}")
@@ -2064,7 +2120,7 @@ class Project:
                     restore_paths(self.ws, base, touched)
                 elif not made:
                     with _LowWater(self.ws, tempfile.gettempdir()) as low:
-                        check = env.exec_agent(m.done, timeout=m.timeout)
+                        check = self._check(env, m.done, m.timeout)
                     problem = self._guards(base, branch, fingerprint, "the done-check")
                     if problem:
                         return self._stop(m, rec, STOPPED, problem)
@@ -2213,9 +2269,12 @@ class Project:
         tree = git(self.ws, "write-tree").stdout.strip()  # the command must not change the work
         env = self.env_factory(self.ws)
         try:
-            where = shlex.quote(str(out_dir))
-            r = env.exec_agent(f"export LINTEL_PREVIEW_DIR={where}; {m.preview}",
+            where = shlex.quote(env.prepare_preview() if hasattr(env, "prepare_preview")
+                                else str(out_dir))
+            r = self._check(env, f"export LINTEL_PREVIEW_DIR={where}; {m.preview}",
                                timeout=m.timeout)
+            if hasattr(env, "collect_preview"):
+                env.collect_preview(str(out_dir))
             code, output = r.exit_code, f"{r.stdout}\n{r.stderr}".strip()
         except Exception as e:  # evidence for a person: its failure never fails the work
             code, output = -1, f"{type(e).__name__}: {e}"
@@ -2293,12 +2352,17 @@ class Project:
                           **direction.record(),
                           "moved": {x: out for x, (want, out, _) in self._submodules(tree).items()
                                     if out != want}}  # the builder's own moves, by commit
-        self._save()
-        env = self.env_factory(self.ws)
+        try:
+            env = self.env_factory(self.ws)
+        except BaseException:
+            rec.pop("running", None)
+            git(self.ws, "update-ref", "-d", ref)
+            raise
         from .agent import Agent
 
         failed = None
         try:
+            self._save()
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
             if m.criteria and self.require_clean_review:
                 ask += ('\n\nTo approve, run the relevant tests with bash during this review. '

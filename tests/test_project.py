@@ -867,8 +867,9 @@ def test_the_builder_sees_what_the_reviewer_looks_for_and_is_promised_only_a_rev
     from lintel_harness.project import BUILDER_CHECKS, REVIEW_CHECKS, REVIEW_PROMPT
 
     assert hashlib.sha256(REVIEW_PROMPT.encode()).hexdigest() == (
-        "c9d8c13e96018bab8eddb408057e8ca8d34e4bc3e62ce8f4ab732501b4468405"), \
-        "the reviewer's prompt is word for word as 0.1.1 had it; change this only on purpose"
+        "452f424fad1d162c62f0b735d4994adf41f4a15e4c9b46be22cbf24467c6a4de"), \
+        "change the review prompt only on purpose"
+    assert "English forms start on the left" in REVIEW_PROMPT
     body = 'notes_file = "docs/NOTES.md"\n' + SOLO
     owner = [("rules.md#Code Style", "- Comments are terse: one line, always.")]
     s = Scripts(write("a.txt", "\n"), [say(verdict([BUG]))], fix("hello\n"))
@@ -2858,7 +2859,7 @@ done = "{need}{{ echo $$ > {sign}; sleep 30; }}"
     ("git checkout -q -b unexpected", "switched away from branch work", "unexpected", 3),
     ("git commit -q --allow-empty -m sneaky", "made commits of its own (taken back)", "work", 3),
     ("git config user.name Somebody", "changed git config", "work", 3),
-    ("git reset -q --hard HEAD~1", "rewrote history", "work", 2),
+    ("git reset -q --hard HEAD~1", "Destructive command blocked", "work", 3),
 ])
 def test_a_final_check_that_moves_the_repository_fails_the_gate(tmp_path, repo, command, says,
                                                                 branch, commits):
@@ -2870,7 +2871,7 @@ def test_a_final_check_that_moves_the_repository_fails_the_gate(tmp_path, repo, 
     assert final["passed"] is False and says in final["checks"][0]["verdict"]
     assert git(repo, "branch", "--show-current").strip() == branch
     assert len(subjects(repo)) == commits, "a commit of its own is taken back, as a milestone's is"
-    if "taken back" in says:  # the tree is still the one being judged: the next check runs
+    if "taken back" in says or "blocked" in says:
         assert [c["passed"] for c in final["checks"]] == [False, True]
         assert git(repo, "status", "--porcelain") == ""
     else:  # nothing more is run, nor put back, on a repository that is not where it was

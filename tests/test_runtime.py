@@ -1,0 +1,166 @@
+import io
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from lintel_harness import cli, onboard, runtime
+from lintel_harness.environments import docker as backend
+from lintel_harness.permissions import Decision, PermissionManager, classify_command
+from lintel_harness.watch.studio import Studio, task_approval
+from lintel_harness.workspace import PermissionDenied
+
+
+def test_defaults_and_explicit_local(monkeypatch, tmp_path):
+    monkeypatch.delenv("LINTEL_EXECUTION")
+    monkeypatch.delenv("LINTEL_ACCESS")
+    assert runtime.defaults() == {"execution": "docker", "approval": "interactive"}
+    monkeypatch.setenv("LINTEL_ACCESS", "full")
+    assert runtime.approval("docker") == "auto"
+    assert runtime.approval("local") == "interactive"
+    answers = io.StringIO("1\n\n\n2\n2\nn\n")
+    monkeypatch.setattr(runtime, "probe", lambda: pytest.fail("Local must not probe Docker"))
+    assert onboard.run(tmp_path / "env", answers, io.StringIO(), env={}) == (0, False)
+    assert "LINTEL_EXECUTION=local\nLINTEL_ACCESS=full" in (tmp_path / "env").read_text()
+    env = cli.make_env(type("Args", (), {"env": "local"}), str(tmp_path))
+    assert env.exec("pwd").stdout.strip() == str(tmp_path.resolve())
+
+
+def test_probe_install_start_and_retry(monkeypatch):
+    from lintel_harness.plan_cli import pick
+
+    monkeypatch.setattr(runtime.shutil, "which", lambda _: None)
+    assert runtime.probe()["status"] == "missing"
+    with pytest.raises(ValueError, match="Install Docker"):
+        runtime.require("docker")
+    monkeypatch.setattr(runtime.shutil, "which", lambda _: "/bin/docker")
+    def stopped(*a, **kw):
+        raise backend.DockerError("stopped")
+    monkeypatch.setattr(runtime, "docker", stopped)
+    assert runtime.probe()["status"] == "stopped"
+    out = io.StringIO()
+    t = onboard.Plain(io.StringIO("1\n"), out)
+    def start(_):
+        monkeypatch.setattr(runtime, "docker", lambda *a, **kw: "27.0")
+    monkeypatch.setattr(runtime.time, "sleep", start)
+    assert runtime.ready_choice(t, pick) == "retry"
+    assert "Docker is ready" in out.getvalue()
+
+
+def test_project_container_reuses_image_and_locks_workspace(tmp_path, monkeypatch):
+    calls, questions = [], []
+    info = {"Config": {"Image": runtime.IMAGE, "Labels": {"lintel.workspace": str(tmp_path)}},
+            "Mounts": [{"Source": str(tmp_path), "Destination": "/workspace"}],
+            "State": {"Running": False}, "HostConfig": {"Privileged": False}}
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "ps":
+            return "container" if any(a[0] == "create" for a in calls) else ""
+        if args[0] == "inspect":
+            return json.dumps(info) if args[2] == "{{json .}}" else "container"
+        return ""
+
+    monkeypatch.setattr(backend, "docker", docker)
+    def run(allow):
+        def approve(kind, detail):
+            questions.append(detail)
+            return allow
+        return backend.ProjectContainer(runtime.IMAGE, str(tmp_path), approve)
+    with pytest.raises(backend.DockerError, match="declined"):
+        run(False)
+    assert not any(a[0] in {"pull", "start", "create"} for a in calls)
+    env = run(True)
+    with pytest.raises(backend.DockerError, match="Another"):
+        run(True)
+    env.close()
+    second = run(False)
+    second.close()
+    create = next(a for a in calls if a[0] == "create")
+    assert "127.0.0.1::8080" in create and "--privileged" not in create
+    assert f"{tmp_path}:/workspace" in create and "0:0" in create
+    assert [a[0] for a in calls].count("pull") == 1
+    assert [a[0] for a in calls].count("start") == 2
+    assert len(questions) == 2
+    info["State"]["Running"] = True
+    with pytest.raises(backend.DockerError, match="in use"):
+        run(True)
+    info["HostConfig"]["Privileged"] = True
+    with pytest.raises(backend.DockerError, match="privileges"):
+        run(True)
+
+
+def test_never_mount_home_or_root():
+    for path in ("/", str(Path.home())):
+        with pytest.raises(backend.DockerError, match="folder"):
+            backend.ProjectContainer(runtime.IMAGE, path, None)
+
+
+@pytest.mark.parametrize("command", ["rm -r ~", "rm -r /", 'rm -R "$HOME"', "rm -rf /workspace",
+                                     "mkfs.ext4 /dev/sample", "find / -delete", "reboot",
+                                     "echo test && rm -r ~/*", "dd if=data of=/dev/sample"])
+def test_critical_blocks_even_with_full_access(command):
+    with pytest.raises(PermissionDenied):
+        PermissionManager("auto").authorize_bash(command)
+
+
+def test_ask_or_full_access_for_installs():
+    asked = []
+    def allow(kind, text):
+        asked.append((kind, text))
+        return True
+    for cmd in ("apt-get update && apt-get install -y golang", "pip install pytest",
+                "npm ci", "go get example.com/tool", "cargo install tool"):
+        assert classify_command(cmd) == Decision.ASK
+        PermissionManager("interactive", allow).authorize_bash(cmd)
+        assert asked.pop() == ("install dependencies", cmd)
+        PermissionManager("auto", allow).authorize_bash(cmd)
+        assert not asked
+
+
+def test_workspace_task_approval_only_accepts_current_question(tmp_path):
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(tmp_path)})
+    sid = state["id"]
+    studio.workers.add(sid)
+    state.update(status="running")
+    studio.save(state)
+    result = []
+    ask = task_approval(studio.folder(sid))
+    t = threading.Thread(target=lambda: result.append(ask("install", "pip install pytest")),
+                         daemon=True)
+    t.start()
+    for _ in range(100):
+        if question := studio.question(state):
+            break
+        time.sleep(0.02)
+    assert question["whole"] and "pytest" in question["text"]
+    assert studio.listing()[0]["status"] == "Approval needed"
+    with pytest.raises(ValueError):
+        studio.answer(sid, {"id": "stale", "yes": True})
+    studio.answer(sid, {"id": question["id"], "yes": True})
+    t.join(timeout=3)
+    assert result == [True] and not studio.question(state)
+
+
+@pytest.mark.skipif(os.getenv("LINTEL_DOCKER_TEST") != "1", reason="opt-in live Docker engine")
+def test_real_docker_reuse_and_local_port(tmp_path):
+    folder = str(tmp_path)
+    name = backend.project_name(folder, runtime.IMAGE)
+    try:
+        for step in range(2):
+            env = backend.ProjectContainer(runtime.IMAGE, folder, lambda *_: True)
+            try:
+                if not step:
+                    assert env.exec_agent("touch /opt/tool && echo test > output").exit_code == 0
+                assert env.exec_agent("test -f /opt/tool && test -f output").exit_code == 0
+                assert backend.docker("port", name, "8080/tcp").startswith("127.0.0.1:")
+            finally:
+                env.close()
+        assert (tmp_path / "output").read_text().strip() == "test"
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], check=False)

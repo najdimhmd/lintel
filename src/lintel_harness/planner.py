@@ -84,6 +84,10 @@ class Planner:
 
     def request(self, body: dict) -> dict:
         action = body.get("action")
+        if action == "runtime":
+            from .runtime import probe
+
+            return probe()
         if action == "list":
             return {"drafts": self.listing(), "engine": guided.engine()}
         key = uuid.uuid4().hex if action == "new" else body.get("id")
@@ -214,7 +218,11 @@ class Planner:
             raise ValueError("Check the provider and reopen this plan. " + engine["setup"])
         if not engine["priced"] and a["budget"] != "No limit":
             raise ValueError("This model cannot enforce the budget. Check your provider or limit.")
-        if not shutil.which(guided.CHECKS[a["stack"]][0]):
+        from . import runtime
+
+        target = runtime.execution(body.get("execution", d.get("execution")))
+        runtime.require(target)
+        if target == "local" and not shutil.which(guided.CHECKS[a["stack"]][0]):
             raise ValueError("Install the selected test runtime or change your test choice.")
         ws = Path(a["folder"])
         plan_path = folder.resolve() / "plan.json"
@@ -223,13 +231,17 @@ class Planner:
                 or ws.is_relative_to(self.studio.root.resolve())):
             raise ValueError("Choose a workspace separate from plan storage.")
         studio = self.studio
-        options = studio.options(dict(mode="project", plan=str(plan_path), approval="auto",
+        options = studio.options(dict(mode="project", plan=str(plan_path), execution=target,
+                                      approval=runtime.approval(target),
                                       provider=engine["provider"], model=engine["model"],
                                       base_url=os.getenv("LINTEL_BASE_URL", "")
                                       if engine["provider"] == "local" else "",
                                       review_rounds=guided.LEVELS[a["level"]][0],
                                       budget=None if a["budget"] == "No limit"
                                       else float(a["budget"])))
+        if target == "docker":
+            binary = guided.CHECKS[a["stack"]][0]
+            options["image"] = runtime.IMAGES.get(binary, runtime.IMAGE)
         with studio.lock:
             sid = d.get("session")
             attachments = []
@@ -252,4 +264,4 @@ class Planner:
                 sid = studio.create({"workspace": str(ws), "title": view["plan"]["name"]})["id"]
             studio.submit(sid, {"request_id": uuid.uuid4().hex, "prompt": a["idea"],
                                 "attachments": attachments, "options": options}, guided=plan_path)
-            d["session"] = sid
+            d["session"], d["execution"] = sid, target

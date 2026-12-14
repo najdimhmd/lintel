@@ -871,7 +871,14 @@ def _plan_kept(path: Path, home: int | None = None,
 
 def _plan(state: dict[str, Any]) -> list[dict[str, Any]]:
     """The plan's milestones in order; parsed here so no task file a plan names is opened."""
-    return _plan_at(Path(_s(state.get("plan"), 4000)))
+    stones = _plan_at(Path(_s(state.get("plan"), 4000)))
+    feedback = state.get("feedback")
+    if stones and isinstance(feedback, list):
+        base = stones[-1]
+        for i, text in enumerate(feedback[:200], 1):
+            stones.append({**base, "id": f"feedback-{i}", "title": f"Feedback pass {i}",
+                           "task": _s(text, 2000), "task_file": ""})
+    return stones
 
 
 def _plan_at(path: Path, home: int | None = None) -> list[dict[str, Any]]:

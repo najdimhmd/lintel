@@ -1,4 +1,4 @@
-import { createElement, Fragment, type ReactNode } from "react";
+import { createElement, Fragment, useState, type ReactNode } from "react";
 import { RunLog } from "./RunLog";
 import type { Project, Session, Message } from "@overbuilt/sdk";
 import { Button } from "@overbuilt/ui";
@@ -127,7 +127,38 @@ export const chat = live<{
   markdown: boolean;
   sid: string;
   copy: (text: string) => void;
+  feedback: (run: string, prompt: string) => Promise<void>;
 } | null>(null);
+function Delivery({message}: {message: Message}) {
+  const current = chat.useValue()!;
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const info = message.delivery!;
+  return <section className="delivery">
+    <strong>{info.title}</strong>
+    <pre>{info.command}</pre>
+    <Button onClick={() => current.copy(info.command)}>Copy command</Button>
+    <form onSubmit={async event => {
+      event.preventDefault();
+      if (busy || !text.trim()) return;
+      setBusy(true);
+      try { await current.feedback(message.run!, text); }
+      catch (e) { setError(String(e)); }
+      finally { setBusy(false); }
+    }}>
+      <label>What would you like to change?
+        <textarea rows={2} maxLength={4000} required value={text}
+          onChange={e=>setText(e.target.value)} placeholder="Describe the next change…" />
+      </label>
+      <small>Reopens this build and reruns its checks · {info.budget}</small>
+      <button type="submit" className="primary" disabled={!text.trim() || busy}>
+        {busy ? "Reopening…" : "Request changes"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  </section>
+}
 export function Messages({ children }: { children: ReactNode }) {
   const current = chat.useValue();
   if (!current) return children;
@@ -181,6 +212,8 @@ export function Messages({ children }: { children: ReactNode }) {
     const body = (
       <>
         <Prose message={m} markdown={markdown} />
+        {m.delivery && m.run && i === messages.length - 1 && location.pathname !== "/logs" &&
+          <Delivery key={m.run} message={m} />}
         {m.project_id && (
           <a className="file" href={"/p/" + encodeURIComponent(m.project_id)}>
             Open milestone workshop ↗

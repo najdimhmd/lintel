@@ -571,6 +571,13 @@ def _classify_argv(argv: list[str], depth: int) -> Decision:
 
 def _classify_core(argv: list[str], depth: int) -> Decision:
     cmd, args = _name(argv[0]), argv[1:]
+    if cmd in {"mkfs", "wipefs", "shred", "shutdown", "reboot", "poweroff", "halt",
+               "fdisk", "parted", "diskutil", "mount", "umount"} or cmd.startswith("mkfs."):
+        return Decision.DENY
+    if cmd == "dd" and any(a.startswith("of=/dev/") for a in args):
+        return Decision.DENY
+    if cmd == "find" and "-delete" in args:
+        return Decision.DENY
     if cmd in ("sudo", "doas", "su", "pkexec"):
         return Decision.DENY
     if cmd == "eval":
@@ -592,6 +599,12 @@ def _classify_core(argv: list[str], depth: int) -> Decision:
     if cmd == "rm":
         recursive = bool({"r", "R"} & short) or any(_long(a, "--recursive") for a in longs)
         force = "f" in short or any(_long(a, "--force") for a in longs)
+        critical = {"/", "~", "$HOME", "${HOME}", os.path.expanduser("~"), "/root",
+                    "/home", "/Users", "/workspace", ".", "..", "*"}
+        for target in args:
+            path = posixpath.normpath(target.removesuffix("/*"))
+            if path in critical or target == "/*":
+                return Decision.DENY
         return Decision.DENY if recursive and force else Decision.ASK
     if cmd in ("chmod", "chown", "chgrp") and ("R" in short or any(
             _long(a, "--recursive", 4) for a in longs)):
@@ -940,6 +953,8 @@ _RANK = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
 
 
 def classify_command(command: str, depth: int = 0) -> Decision:
+    if re.search(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:", command):
+        return Decision.DENY
     if depth > 6 or "\\\n" in command:  # a line carried on by a backslash is not read here: ask
         return Decision.ASK
     segments = _split_segments(command)
@@ -1001,6 +1016,14 @@ def far_paths(command: str) -> list[str]:
     return out
 
 
+def installs(command: str) -> bool:
+    return bool(re.search(
+        r"\b(?:apt(?:-get)?|apk|yum|dnf|brew|pip[0-9.]*|npm|pnpm|yarn|bun|uv|go|cargo|"
+        r"poetry|gem|composer|rustup|conda|dotnet)\b[^;&|\n]*?\b"
+        r"(?:install|add|i|ci|sync|update|upgrade|get|download|restore|fetch)\b|"
+        r"\b(?:npx|curl|wget|pipx|yarn|uvx)\b", command))
+
+
 def tty_approval(kind: str, detail: str) -> bool:
     tty = open_terminal()
     try:
@@ -1048,7 +1071,7 @@ class PermissionManager:
                 "permission denied: destructive command blocked by the permission layer "
                 "(rm -rf, sudo, git push, git reset --hard, chmod -R, chown -R are never approved)")
         if decision == Decision.ASK:
-            self.authorize("bash", command)
+            self.authorize("install dependencies" if installs(command) else "bash", command)
         return decision
 
 
