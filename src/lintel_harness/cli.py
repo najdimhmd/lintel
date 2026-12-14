@@ -600,8 +600,25 @@ def main(argv: list[str] | None = None) -> int:
     e.set_defaults(fn=cmd_eval)
 
     from .continuity import continuity
+    from .delivery_ops import inspect_delivery, list_deliveries
     from .parallel import cmd_parallel, cmd_report
     from .shipping import cmd_ship
+
+    runs = sub.add_parser("deliveries", help="list recent delivery runs")
+    runs.add_argument("-w", "--workspace", type=Path)
+    runs.add_argument("--status", choices=["running", "paused", "stopped", "verified"])
+    runs.add_argument("--json", action="store_true")
+    runs.set_defaults(fn=list_deliveries)
+    detail = sub.add_parser("delivery", help="inspect a delivery by ID, prefix or folder")
+    detail.add_argument("delivery", nargs="?", default="latest")
+    output = detail.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--markdown", action="store_true")
+    output.add_argument("--log", metavar="TASK")
+    output.add_argument("--stat", action="store_true")
+    output.add_argument("--patch", type=Path, metavar="FILE")
+    detail.add_argument("--lines", type=int, default=40)
+    detail.set_defaults(fn=inspect_delivery)
 
     ship = sub.add_parser("ship", help="decompose, build and verify an integrated branch")
     source = ship.add_mutually_exclusive_group(required=True)
@@ -614,6 +631,11 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--review-pr", type=int)
     ship.add_argument("-w", "--workspace", type=Path, default=Path("."))
     ship.add_argument("--save-plan", type=Path)
+    ship.add_argument("--graph", type=Path, help="write a Mermaid dependency graph")
+    ship.add_argument("--target", action="append", default=[], help="task and its prerequisites")
+    ship.add_argument("--tier", action="append", default=[], metavar="TASK=primary|economy")
+    ship.add_argument("--pause-after", type=int, metavar="WAVE")
+    ship.add_argument("--check-timeout", type=int, default=1800, metavar="SECONDS")
     ship.add_argument("--projects-dir", type=Path, help=argparse.SUPPRESS)
     ship.add_argument("--base-url", default=os.getenv("LINTEL_BASE_URL"))
     ship.add_argument("--provider", default=os.getenv("LINTEL_PROVIDER", "claude-code"))
@@ -633,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     ship.add_argument("--tolerance", type=float, default=0.01)
     ship.add_argument("--notify", action="store_true", help="desktop alert when delivery stops")
     ship.add_argument("--publish", action="store_true", help="push and open or update a PR")
+    ship.add_argument("--draft", action="store_true", help="publish a new PR as a draft")
     ship.add_argument("--merge", action="store_true", help="merge only a green verified PR")
     ship.set_defaults(fn=cmd_ship)
 

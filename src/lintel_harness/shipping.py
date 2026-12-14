@@ -8,11 +8,13 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .messages import History
 from .parallel import _home, project_folder
+from .proc import run_bounded
 from .project import ProjectError, _git_fingerprint, _head, git, redact
 from .providers import ProviderError, make_provider
 
@@ -27,6 +29,7 @@ def waves(tasks: list[dict]) -> list[list[dict]]:
                 or not isinstance(t.get("task"), str) or not t["task"].strip()
                 or not isinstance(t.get("depends"), list)
                 or not all(isinstance(d, str) for d in t["depends"])
+                or t.get("tier", "auto") not in ("auto", "primary", "economy")
                 or t.get("complexity") not in ("simple", "standard", "complex")):
             raise ValueError("invalid milestone or duplicate ID")
         ids.add(t["id"])
@@ -39,6 +42,60 @@ def waves(tasks: list[dict]) -> list[list[dict]]:
         result.append(ready)
         done.update(t["id"] for t in ready)
     return result
+
+
+def select_tasks(tasks, targets, overrides):
+    groups = waves(tasks)
+    selected = set(targets) if targets else {t["id"] for t in tasks}
+    for group in reversed(groups):
+        for task in group:
+            if task["id"] in selected:
+                selected.update(task["depends"])
+    picked = {t["id"]: t.copy() for t in tasks if t["id"] in selected}
+    if selected - picked.keys():
+        raise ValueError("unknown target: " + ", ".join(sorted(selected - picked.keys())))
+    for override in overrides:
+        name, _, tier = override.partition("=")
+        if name not in picked or tier not in ("economy", "primary"):
+            raise ValueError("use --tier SELECTED_TASK=primary or =economy")
+        picked[name]["tier"] = tier
+    return list(picked.values())
+
+
+def describe(groups, a, built):
+    paths = {}
+    peak = count = 0
+    diagram = ["flowchart TD"]
+    for i, group in enumerate(groups, 1):
+        print(f"Wave {i}: " + ", ".join(t["id"] for t in group))
+        active = sum(t["id"] not in built for t in group)
+        count += active
+        peak = max(peak, min(active, a.jobs))
+        for task in group:
+            name = task["id"]
+            longest = max((paths[d] for d in task["depends"]), key=len, default=[])
+            paths[name] = [*longest, name]
+            diagram.append(f'    task_{name}["{name}"]')
+            diagram.extend(f"    task_{d} --> task_{name}" for d in task["depends"])
+    print("Longest chain: " + " → ".join(max(paths.values(), key=len)))
+    print(f"Peak builders: {peak} · {count} remaining tasks")
+    if a.max_cost:
+        print(f"Builder thresholds: ${count * a.max_cost:.2f} combined; "
+              "planning, repairs and in-flight overruns extra.")
+    if a.graph:
+        with a.graph.open("x") as out:
+            out.write("\n".join(diagram) + "\n")
+
+
+def validate_prices(a, tasks):
+    from .providers.pricing import lookup
+
+    if not a.economy_model and any(t.get("tier") == "economy" for t in tasks):
+        raise ValueError("economy tasks require --economy-model")
+    for model, rates, flag in ((a.model, a.rates, "--rates"),
+                               (a.economy_model, a.economy_rates, "--economy-rates")):
+        if model and not rates and lookup(model) is None:
+            raise ValueError(f"unknown price for {model}; supply {flag} INPUT OUTPUT")
 
 
 def decompose(mc, brief: str, files: str) -> list[dict]:
@@ -135,8 +192,11 @@ class Delivery:
         _write(self.folder / "progress.json", self.progress)
 
     def build(self, task: dict, tree: Path, label: str, model: str) -> dict:
+        start = time.monotonic()
         plan = self.folder / f"{label}.json"
-        plan.write_text(json.dumps({"name": label, "milestone": [{
+        plan.write_text(json.dumps({"name": label, "final_timeout": self.a.check_timeout,
+                                    "milestone": [{
+            "timeout": self.a.check_timeout,
             "id": task["id"], "task": task["task"], "done": self.a.check, "retries": 1,
         }]}))
         cmd = [sys.executable, "-m", "lintel_harness.cli", "project", str(plan), "-w", str(tree),
@@ -163,7 +223,8 @@ class Delivery:
               and not git(tree, "status", "--porcelain").stdout)
         return dict(model=model, provider=self.a.provider, level=task["complexity"], ok=ok,
                     cost=None if state.get("cost_unknown") else state.get("spent_usd"),
-                    label=label, commit=record.get("commit"))
+                    label=label, commit=record.get("commit"),
+                    seconds=round(time.monotonic() - start, 2))
 
     def record(self, row: dict) -> None:
         self.records.append(row)
@@ -173,17 +234,19 @@ class Delivery:
     def verify(self, name: str) -> str:
         head = git(self.tree, "rev-parse", "HEAD").stdout
         fingerprint = _git_fingerprint(self.tree)
-        result = subprocess.run(["/bin/sh", "-c", self.a.check], cwd=self.tree, timeout=1800,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
-        (self.folder / f"{name}.txt").write_bytes(result.stdout)
+        timeout = getattr(self.a, "check_timeout", 1800)
+        result = run_bounded(["/bin/sh", "-c", self.a.check], cwd=self.tree,
+                             timeout=timeout, reap=True)
+        output = result.stdout + "\n" + result.stderr
+        (self.folder / f"{name}.txt").write_text(output)
         if (_git_fingerprint(self.tree) != fingerprint
                 or git(self.tree, "rev-parse", "HEAD").stdout != head
                 or git(self.tree, "status", "--porcelain").stdout):
             raise ValueError("verification changed the repository")
+        if result.timed_out:
+            raise ValueError(f"verification timed out after {timeout}s; inspect {name}.txt")
         if result.returncode:
-            tail = result.stdout.decode(errors="replace")[-6000:]
-            return f"exit {result.returncode}: " + redact(tail)
+            return f"exit {result.returncode}: " + redact(output[-6000:])
         return ""
 
     def repair(self, label: str, problem: str) -> None:
@@ -216,6 +279,10 @@ class Delivery:
                 tree = self.folder / label
                 git(self.root, "worktree", "add", "-b", self.branch + "-" + label, str(tree), tip)
                 model = route(self.a.model, self.a.economy_model, task["complexity"], self.history)
+                if task.get("tier") == "primary":
+                    model = self.a.model
+                elif task.get("tier") == "economy":
+                    model = self.a.economy_model
                 jobs.append((task, tree, label, model))
             failed = []
             with ThreadPoolExecutor(max_workers=self.a.jobs) as pool:
@@ -260,6 +327,10 @@ class Delivery:
                     raise ValueError("integration still fails after repair")
             state.update(head=_head(self.tree), verified_waves=index)
             state.pop("wave_base")
+            if getattr(self.a, "pause_after", None) == index:
+                state["paused"] = True
+                self.save()
+                return
             self.save()
 
 
@@ -269,6 +340,10 @@ def cmd_ship(a: argparse.Namespace) -> int:
         result = deliver(a)
         return result
     finally:
+        run = getattr(a, "active_run", None)
+        if run is not None and "head" in run.progress:
+            run.progress.pop("pid", None)
+            run.save()
         if a.notify:
             message = "Delivery finished" if not result else "Delivery needs attention"
             try:
@@ -281,13 +356,24 @@ def cmd_ship(a: argparse.Namespace) -> int:
 
 
 def deliver(a: argparse.Namespace) -> int:
+    import os
+
     from .config import ModelConfig
+    from .delivery_ops import resolve_delivery
     from .shipping_github import github, publish, reviews
     from .visual import capture, compare
 
     try:
         if not 1 <= a.jobs <= 8:
             raise ValueError("--jobs must be 1–8")
+        if not 1 <= a.check_timeout <= 86400:
+            raise ValueError("--check-timeout must be 1–86400 seconds")
+        if a.draft and (not a.publish or a.merge or a.review_pr):
+            raise ValueError("--draft requires --publish on a new PR without --merge")
+        if a.resume:
+            if a.target or a.tier:
+                raise ValueError("targets and model tiers are fixed when resuming")
+            a.resume = resolve_delivery(str(a.resume))
         root = Path(git(a.workspace, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
         base = git(root, "rev-parse", "HEAD").stdout.strip()
         if a.merge and not a.publish:
@@ -314,15 +400,22 @@ def deliver(a: argparse.Namespace) -> int:
                 a.review, brief = reviews(root, a.review_pr, base)
             mc = ModelConfig(provider=a.provider, model=a.model, base_url=a.base_url)
             tasks = decompose(mc, brief, git(root, "ls-tree", "-r", "--name-only", base).stdout)
+        tasks = select_tasks(tasks, a.target, a.tier)
         groups = waves(tasks)
-        for i, group in enumerate(groups, 1):
-            print(f"Wave {i}: " + ", ".join(t["id"] for t in group))
+        state = json.loads((a.resume / "progress.json").read_text()) if a.resume else {}
+        if not isinstance(state, dict):
+            raise ValueError("invalid delivery checkpoint")
+        if a.pause_after is not None and not (
+                state.get("verified_waves", 0) < a.pause_after < len(groups)):
+            raise ValueError("--pause-after must name an unfinished wave before the last")
+        if a.execute:
+            validate_prices(a, tasks)
+        describe(groups, a, state.get("built", {}))
         if a.save_plan:
             with a.save_plan.open("x") as stream:
                 json.dump(tasks, stream, indent=2)
         if not a.execute:
             if a.resume:
-                state = json.loads((a.resume / "progress.json").read_text())
                 print(f"Verified waves: {state['verified_waves']}/{len(groups)}")
                 print("Passed tasks: " + (", ".join(state["built"]) or "none"))
             print(json.dumps(tasks, indent=2))
@@ -332,6 +425,10 @@ def deliver(a: argparse.Namespace) -> int:
             "signature": _signature(tasks, a.check, a.site, a.preview, a.tolerance),
             "finished": False, "git_config": _git_fingerprint(root),
         })
+        if a.draft and a.review_pr:
+            raise ValueError("cannot publish a PR review as a draft")
+        progress.pop("error", None)
+        progress.update(pid=os.getpid(), paused=False)
         parent = (_home() / "deliveries").resolve()
         if parent.is_relative_to(root):
             raise ValueError("store delivery data outside the checkout")
@@ -340,9 +437,15 @@ def deliver(a: argparse.Namespace) -> int:
         print(f"Delivery: {folder}", flush=True)
         (folder / "plan.json").write_text(json.dumps(tasks, indent=2))
         run = Delivery(a, root, folder)
+        a.active_run = run
         run.progress = progress
+        progress.setdefault("head", base)
+        progress.setdefault("built", {})
+        progress.setdefault("merged", [])
+        progress.setdefault("verified_waves", 0)
         if a.resume:
             progress["resumed_from"] = str(a.resume.resolve())
+        run.save()
         if a.preview or a.site:
             fingerprint = _git_fingerprint(root)
             before = folder / "baseline"
@@ -352,6 +455,9 @@ def deliver(a: argparse.Namespace) -> int:
                 raise ValueError("baseline changed Git configuration")
         verify_only = progress.get("verified_waves") == len(groups)
         run.run(groups, base)
+        if progress["paused"]:
+            print(f"Paused after wave {a.pause_after}. Resume with --resume {folder.name}")
+            return 2
         if verify_only and run.verify("resume-check"):
             raise ValueError("resumed delivery failed verification")
         verified = git(run.tree, "rev-parse", "HEAD").stdout.strip()
@@ -373,5 +479,7 @@ def deliver(a: argparse.Namespace) -> int:
         return 0
     except (OSError, ProjectError, ProviderError, ValueError, KeyError, TypeError,
             subprocess.TimeoutExpired) as exc:
+        if getattr(a, "active_run", None):
+            a.active_run.progress["error"] = redact(str(exc))[-2000:]
         print(f"ship: {exc}", file=sys.stderr)
         return 1
