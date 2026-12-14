@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .messages import History
 from .parallel import _home, project_folder
-from .project import ProjectError, _git_fingerprint, git, redact
+from .project import ProjectError, _git_fingerprint, _head, git, redact
 from .providers import ProviderError, make_provider
 
 
@@ -69,6 +70,54 @@ def route(primary: str, economy: str | None, level: str, history: list[dict]) ->
     return min([primary, economy], key=score)
 
 
+def _write(path: Path, value) -> None:
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value, indent=2))
+    temp.replace(path)
+
+
+def _signature(tasks, check, site, preview, tolerance):
+    spec = json.dumps([tasks, check, site, preview, tolerance], sort_keys=True)
+    return hashlib.sha256(spec.encode()).hexdigest()
+
+
+def _resume(folder: Path, root: Path, base: str, tasks: list[dict],
+            args: argparse.Namespace) -> dict:
+    state = json.loads((folder / "progress.json").read_text())
+    if not isinstance(state, dict) or not isinstance(state.get("built"), dict):
+        raise ValueError("invalid delivery checkpoint")
+    if state["root"] != str(root) or state["base"] != base:
+        raise ValueError("resume from the original repository at the original base commit")
+    if state["git_config"] != _git_fingerprint(root):
+        raise ValueError("Git configuration changed since this delivery started")
+    if state["signature"] != _signature(tasks, args.check, args.site, args.preview, args.tolerance):
+        raise ValueError("resume requires the unchanged plan, check and visual options")
+    if state["finished"]:
+        raise ValueError("delivery already verified; inspect the existing integrated branch")
+    if state["review_pr"]:
+        from .shipping_github import reviews
+
+        args.review_pr = state["review_pr"]
+        args.review, _ = reviews(root, args.review_pr, base)
+    args.issue = state["issue"]
+    groups = waves(tasks)
+    count = state["verified_waves"]
+    if type(count) is not int or not 0 <= count <= len(groups):
+        raise ValueError("invalid verified wave count")
+    passed = [task["id"] for group in groups[:count] for task in group]
+    current = [task["id"] for task in groups[count]] if count < len(groups) else []
+    merged = state["merged"]
+    if (not isinstance(merged, list) or merged[:len(passed)] != passed
+            or merged != (passed + current)[:len(merged)]
+            or not set(merged) <= state["built"].keys() <= set(passed + current)):
+        raise ValueError("inconsistent merged tasks in delivery checkpoint")
+    for commit in {state["head"], state.get("wave_base", base), *state["built"].values()}:
+        if (not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit)
+                or git(root, "merge-base", "--is-ancestor", base, commit, check=False).returncode):
+            raise ValueError(f"missing or unrelated checkpoint commit: {commit}")
+    return state
+
+
 class Delivery:
     def __init__(self, args, root: Path, folder: Path):
         self.a, self.root, self.folder = args, root, folder
@@ -80,6 +129,10 @@ class Delivery:
             rows = json.loads(path.read_text())
             self.history.extend(r for r in rows if r["provider"] == args.provider)
         self.records = []
+        self.progress = {}
+
+    def save(self):
+        _write(self.folder / "progress.json", self.progress)
 
     def build(self, task: dict, tree: Path, label: str, model: str) -> dict:
         plan = self.folder / f"{label}.json"
@@ -115,7 +168,7 @@ class Delivery:
     def record(self, row: dict) -> None:
         self.records.append(row)
         self.history.append(row)
-        (self.folder / "routes.json").write_text(json.dumps(self.records, indent=2))
+        _write(self.folder / "routes.json", self.records)
 
     def verify(self, name: str) -> str:
         head = git(self.tree, "rev-parse", "HEAD").stdout
@@ -143,26 +196,49 @@ class Delivery:
             raise ValueError(f"{label} stopped; inspect {label}.log")
 
     def run(self, groups: list[list[dict]], base: str) -> None:
-        git(self.root, "worktree", "add", "-b", self.branch, str(self.tree), base)
+        state = self.progress
+        state.setdefault("head", base)
+        state.setdefault("built", {})
+        state.setdefault("merged", [])
+        state.setdefault("verified_waves", 0)
+        self.save()
+        git(self.root, "worktree", "add", "-b", self.branch, str(self.tree), state["head"])
         for index, group in enumerate(groups, 1):
-            tip = git(self.tree, "rev-parse", "HEAD").stdout.strip()
+            if index <= state["verified_waves"]:
+                continue
+            tip = state.setdefault("wave_base", _head(self.tree))
             jobs = []
             for task in group:
                 label = "task-" + task["id"]
+                if task["id"] in state["built"]:
+                    print(f"{label}: reusing {state['built'][task['id']][:10]}", flush=True)
+                    continue
                 tree = self.folder / label
                 git(self.root, "worktree", "add", "-b", self.branch + "-" + label, str(tree), tip)
                 model = route(self.a.model, self.a.economy_model, task["complexity"], self.history)
                 jobs.append((task, tree, label, model))
+            failed = []
             with ThreadPoolExecutor(max_workers=self.a.jobs) as pool:
-                pending = [pool.submit(self.build, *job) for job in jobs]
-                results = [future.result() for future in pending]
-            for row in results:
-                self.record(row)
-            failed = [row["label"] for row in results if not row["ok"]]
+                pending = {pool.submit(self.build, *job): job for job in jobs}
+                for future in as_completed(pending):
+                    task, _, label, _ = pending[future]
+                    try:
+                        row = future.result()
+                    except (OSError, ProjectError, ValueError) as exc:
+                        failed.append(f"{label}: {exc}")
+                        continue
+                    self.record(row)
+                    if not row["ok"]:
+                        failed.append(label)
+                        continue
+                    state["built"][task["id"]] = row["commit"]
+                    self.save()
             if failed:
                 raise ValueError(f"stopped before integration: {', '.join(failed)}; inspect logs")
-            for task, row in zip(group, results, strict=True):
-                commit = row["commit"]
+            for task in group:
+                if task["id"] in state["merged"]:
+                    continue
+                commit = state["built"][task["id"]]
                 merged = git(self.tree, "merge", "--no-edit", "--no-ff", commit, check=False)
                 if merged.returncode:
                     conflicts = git(self.tree, "diff", "--name-only", "--diff-filter=U").stdout
@@ -174,11 +250,17 @@ class Delivery:
                         raise ValueError(f"manual conflict resolution needed for {commit}")
                     self.repair("reconcile-" + task["id"], "Reapply this conflicting feature "
                                 f"on the integrated version: {task['task']}\n{conflicts}\n{patch}")
+                state["merged"].append(task["id"])
+                state["head"] = _head(self.tree)
+                self.save()
             problem = self.verify(f"wave-{index}")
             if problem:
                 self.repair(f"fix-{index}", problem)
                 if self.verify(f"recheck-{index}"):
                     raise ValueError("integration still fails after repair")
+            state.update(head=_head(self.tree), verified_waves=index)
+            state.pop("wave_base")
+            self.save()
 
 
 def cmd_ship(a: argparse.Namespace) -> int:
@@ -219,8 +301,9 @@ def deliver(a: argparse.Namespace) -> int:
         if (a.publish or a.preview or a.site) and not a.execute:
             raise ValueError("publish and visual verification require --execute")
         a.review = None
-        if a.plan:
-            tasks = json.loads(a.plan.read_text())
+        if a.resume or a.plan:
+            plan = a.resume / "plan.json" if a.resume else a.plan
+            tasks = json.loads(plan.read_text())
         else:
             brief = a.brief_file.read_text() if a.brief_file else a.brief
             if a.issue:
@@ -238,8 +321,17 @@ def deliver(a: argparse.Namespace) -> int:
             with a.save_plan.open("x") as stream:
                 json.dump(tasks, stream, indent=2)
         if not a.execute:
+            if a.resume:
+                state = json.loads((a.resume / "progress.json").read_text())
+                print(f"Verified waves: {state['verified_waves']}/{len(groups)}")
+                print("Passed tasks: " + (", ".join(state["built"]) or "none"))
             print(json.dumps(tasks, indent=2))
             return 0
+        progress = (_resume(a.resume, root, base, tasks, a) if a.resume else {
+            "root": str(root), "base": base, "issue": a.issue, "review_pr": a.review_pr,
+            "signature": _signature(tasks, a.check, a.site, a.preview, a.tolerance),
+            "finished": False, "git_config": _git_fingerprint(root),
+        })
         parent = (_home() / "deliveries").resolve()
         if parent.is_relative_to(root):
             raise ValueError("store delivery data outside the checkout")
@@ -248,6 +340,9 @@ def deliver(a: argparse.Namespace) -> int:
         print(f"Delivery: {folder}", flush=True)
         (folder / "plan.json").write_text(json.dumps(tasks, indent=2))
         run = Delivery(a, root, folder)
+        run.progress = progress
+        if a.resume:
+            progress["resumed_from"] = str(a.resume.resolve())
         if a.preview or a.site:
             fingerprint = _git_fingerprint(root)
             before = folder / "baseline"
@@ -255,7 +350,10 @@ def deliver(a: argparse.Namespace) -> int:
             capture(before, a.preview, folder / "before", a.site)
             if _git_fingerprint(root) != fingerprint:
                 raise ValueError("baseline changed Git configuration")
+        verify_only = progress.get("verified_waves") == len(groups)
         run.run(groups, base)
+        if verify_only and run.verify("resume-check"):
+            raise ValueError("resumed delivery failed verification")
         verified = git(run.tree, "rev-parse", "HEAD").stdout.strip()
         if a.preview or a.site:
             fingerprint = _git_fingerprint(run.tree)
@@ -268,9 +366,12 @@ def deliver(a: argparse.Namespace) -> int:
                 or git(run.tree, "status", "--porcelain").stdout):
             raise ValueError("preview left uncommitted changes")
         print(f"Verified: {run.branch} in {run.tree}")
+        progress["finished"] = True
+        run.save()
         if a.publish:
             publish(run, tasks, verified)
         return 0
-    except (OSError, ProjectError, ProviderError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ProjectError, ProviderError, ValueError, KeyError, TypeError,
+            subprocess.TimeoutExpired) as exc:
         print(f"ship: {exc}", file=sys.stderr)
         return 1

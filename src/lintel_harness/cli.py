@@ -608,6 +608,8 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--brief")
     source.add_argument("--brief-file", type=Path)
     source.add_argument("--plan", type=Path, help="saved delivery JSON")
+    source.add_argument("--resume", type=Path, metavar="DELIVERY",
+                        help="continue a stopped delivery in fresh worktrees")
     source.add_argument("--issue", type=int)
     source.add_argument("--review-pr", type=int)
     ship.add_argument("-w", "--workspace", type=Path, default=Path("."))
