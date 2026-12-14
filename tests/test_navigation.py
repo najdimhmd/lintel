@@ -5,6 +5,31 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_delivery_command_requires_explicit_local_consent(monkeypatch, tmp_path,
+                                                         site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio
+
+    Studio(demo).create({"workspace": str(tmp_path)})
+    result = drive(monkeypatch, tmp_path / "command", site, "/workspace", """
+      f.width = 390;
+      q("#jump").click();
+      const search = q("#switch-query");
+      search.value = "Deliver from"; search.dispatchEvent(new Event("input"));
+      search.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+      out.open = q("#ship-dialog").open;
+      q("#ship-brief").value = "Add search";
+      q("#ship-check").value = "pnpm test";
+      q("#ship-cost").value = "2";
+      out.blocked = !q("#ship-form").checkValidity();
+      q("#ship-confirm").click();
+      out.ready = q("#ship-form").checkValidity();
+      out.fits = q("#ship-start").getBoundingClientRect().bottom <=
+                 q("#ship-dialog").getBoundingClientRect().bottom;
+    """)
+    assert result == {"open": True, "blocked": True, "ready": True, "fits": True}
+
+
+@in_a_browser
 @pytest.mark.parametrize("path,section", [
     ("/workspace", "workspace"), ("/logs", "logs"), ("/", "builds"), (f"/p/{PLANES}", "builds")
 ])

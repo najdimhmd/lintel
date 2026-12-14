@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -91,13 +90,19 @@ class Delivery:
                "--yes", "--approval", "auto", "--provider", self.a.provider,
                "--model", model, "--env", "local", "--session-max-cost", str(self.a.max_cost)]
         rates = self.a.rates if model == self.a.model else self.a.economy_rates
+        state_folder = project_folder(tree, label)
+        if self.a.projects_dir:
+            state_folder = self.a.projects_dir / state_folder.name
+            cmd += ["--out", str(state_folder)]
+        if self.a.base_url:
+            cmd += ["--base-url", self.a.base_url]
         if rates:
             cmd += ["--price-input", str(rates[0]), "--price-output", str(rates[1])]
         print(f"{label}: {model}", flush=True)
         with (self.folder / f"{label}.log").open("wb") as log:
             code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log,
                                   stderr=subprocess.STDOUT).returncode
-        path = project_folder(tree, label) / "state.json"
+        path = state_folder / "state.json"
         state = json.loads(path.read_text()) if path.exists() else {}
         record = state.get("milestones", {}).get(task["id"], {})
         ok = (code == 0 and record.get("status") == "passed" and not record.get("no_changes")
@@ -217,15 +222,14 @@ def deliver(a: argparse.Namespace) -> int:
         if a.plan:
             tasks = json.loads(a.plan.read_text())
         else:
-            brief = a.brief
+            brief = a.brief_file.read_text() if a.brief_file else a.brief
             if a.issue:
                 issue = json.loads(github(root, "issue", "view", str(a.issue),
                                           "--json", "title,body"))
                 brief = issue["title"] + "\n" + issue["body"]
             if a.review_pr:
                 a.review, brief = reviews(root, a.review_pr, base)
-            mc = ModelConfig(provider=a.provider, model=a.model,
-                             base_url=os.getenv("LINTEL_BASE_URL"))
+            mc = ModelConfig(provider=a.provider, model=a.model, base_url=a.base_url)
             tasks = decompose(mc, brief, git(root, "ls-tree", "-r", "--name-only", base).stdout)
         groups = waves(tasks)
         for i, group in enumerate(groups, 1):

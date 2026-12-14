@@ -13,7 +13,10 @@ type Build = Project & {
   cost: string;
 };
 export const builds = live<Build[]>([]);
-const batchOf = (p: Build) => p.branch?.match(/^lintel\/(batch-[\w-]+)\//)?.[1];
+function batchOf(p: Build) {
+  return p.branch?.match(/^lintel\/(batch-[\w-]+)\//)?.[1]
+    ?? p.branch?.match(/^lintel\/(ship-[\w-]+?)(?:-task-|$)/)?.[1];
+}
 const filters: Record<string, (p: Build) => boolean> = {
   All: () => true,
   Attention: (p) => p.priority < 2,

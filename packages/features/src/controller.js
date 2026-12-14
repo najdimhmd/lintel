@@ -4,6 +4,7 @@ import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
 import {recent,chat} from './Conversation'
+import {alertsEnabled,toggleAlerts} from "./notifications"
 export function startWorkspace() {
   "use strict";
   const $ = id => document.getElementById(id);
@@ -695,10 +696,75 @@ export function startWorkspace() {
     button.dataset.caption = button.querySelector("small").textContent;
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
   });
+  function commands() {
+    return [
+      ["ship","Deliver from a brief",() => {
+        if (!sid || state?.id !== sid) return $("new-session").click();
+        $("ship-form").reset();
+        $("ship-form").dataset.session = sid;
+        $("ship-form").dataset.request = uid();
+        $("ship-context").textContent = `${state.workspace} · ${options.model}`;
+        $("ship-error").textContent = "";
+        $("ship-brief").value = $("prompt").value;
+        $("ship-cost").value = options.budget || "";
+        $("ship-dialog").showModal();
+      }],
+      ["new","New conversation",() => $("new-session").click()],
+      ["plan","Plan and launch a build",() => $("add-project").click()],
+      ["parallel","Start parallel builds",() => {
+        if (!sid) return $("new-session").click();
+        $("options-button").click();
+        $("mode").value = "project";
+        $("mode").onchange();
+        $("parallel-tools").open = true;
+        $("plan-file").focus();
+      }],
+      ["model","Switch model",() => $("model-trigger").click()],
+      ["options","Run options",() => $("options-button").click()],
+      ["preview","Open live preview",() => { inspectorOpen.publish(true); setView("preview"); }],
+      ["changes","Inspect changes",() => { inspectorOpen.publish(true); setView("changes"); }],
+      ["notifications", (alertsEnabled() ? "Disable" : "Enable") + " build notifications", async () => {
+        const on = await toggleAlerts();
+        notice(on ? "Build alerts enabled while Lintel is open." : "Build alerts disabled.");
+      }],
+      ["builds","Mission Control",() => location.assign("/")],
+      ["settings","Open settings",() => $("open-settings").click()],
+    ];
+  }
+  $("ship-form").onsubmit = async event => {
+    event.preventDefault();
+    const form = $("ship-form"), button = $("ship-start"), id = form.dataset.session;
+    if (button.disabled || id !== sid) return;
+    button.disabled = true;
+    try {
+      await api(route("/ship"), {
+        request_id:form.dataset.request, prompt:$("ship-brief").value,
+        check:$("ship-check").value, economy:$("ship-economy").value.trim(),
+        confirmed:$("ship-confirm").checked,
+        options:{mode:"task",execution:"local",approval:"auto",budget:Number($("ship-cost").value),
+          provider:options.provider, model:options.model, base_url:options.base_url}
+      });
+      $("ship-dialog").close();
+      if (id === sid) await refresh();
+    } catch (error) { $("ship-error").textContent = error.message; }
+    finally { button.disabled = false; }
+  };
   function switchResults() {
     const query = $("switch-query").value.trim().toLowerCase();
     const list = $("switch-results");
     const rows = [];
+    for (const [id,title,action] of commands()) {
+      if (!title.toLowerCase().includes(query)) continue;
+      const row = el("button");
+      row.append(el("span",title),el("small","Command"));
+      row.onclick = handle(async () => {
+        $("switch-dialog").close();
+        if (logs && !["settings","builds"].includes(id)) {
+          location.assign("/workspace?command=" + id + (sid ? "&session=" + encodeURIComponent(sid) : ""));
+        } else await action();
+      });
+      rows.push(row);
+    }
     for (const item of [...sessions, ...projects]) {
       const conversation = item.title != null;
       const title = conversation ? item.title : HW.projectName(item);
@@ -714,7 +780,7 @@ export function startWorkspace() {
       });
       rows.push(row);
     }
-    list.replaceChildren(...(rows.length ? rows : [el("p", "No matching conversations or projects.", "hint")]));
+    list.replaceChildren(...(rows.length ? rows : [el("p", "No matching commands, chats or projects.", "hint")]));
   }
   $("jump").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   $("jump").onclick = () => {
@@ -1174,6 +1240,20 @@ export function startWorkspace() {
     if (!sid && sessions.length && !projectId) sid = sessions[0].id;
     if (!$("prompt").value && !draft.length) await restoreDraft();
     sidebar(); await refresh();
+    const requested = params.get("command");
+    if (!logs && requested) {
+      const url = new URL(location.href);
+      url.searchParams.delete("command");
+      history.replaceState(null, "", url);
+      if (requested === "notifications") {
+        $("jump").click();
+        $("switch-query").value = "notifications";
+        switchResults();
+      } else {
+        const entry = commands().find(([id]) => id === requested);
+        if (entry) await entry[2]();
+      }
+    }
   }
   init().catch(() => { offline.publish("Could not connect. Retrying…"); }).then(() => {
     refreshProjects().catch(() => { recent.publish({sessions,projects:[],sid,failed:true,choose:id=>handle(()=>choose(id))()}); })

@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ from lintel_harness import shipping_github
 from lintel_harness.cli import main
 from lintel_harness.shipping import Delivery, route, waves
 from lintel_harness.visual import compare
+from lintel_harness.watch.studio import Studio
 from test_project import git, repo  # noqa: F401
 
 
@@ -105,7 +107,8 @@ def test_review_feedback_is_pinned(monkeypatch, tmp_path):
     assert "Add tests" in brief and "Fix empty results" in brief
 
 
-def test_ship_with_local_provider(repo, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("workspace", [False, True])
+def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # noqa: F811
     """Exercise the real planner, subprocess builders, reviews and Git integration offline."""
     class Endpoint(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -125,7 +128,7 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch):  # noqa: F811
                 message["tool_calls"] = [dict(id="test", type="function",
                                          function=dict(name="write_file", arguments=args))]
             reason = "tool_calls" if "tool_calls" in message else "stop"
-            payload = json.dumps(dict(id="local", created=1, model="gpt-4o", object="chat.completion",
+            payload = json.dumps(dict(id="local", created=1, model=data["model"], object="chat.completion",
                                  usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110),
                                  choices=[dict(message=message, index=0, finish_reason=reason)]))
             self.send_response(200)
@@ -140,12 +143,33 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("LINTEL_ENV_FILE", str(tmp_path / "empty"))
     monkeypatch.delenv("LINTEL_API_KEY_ENV", raising=False)
     original = git(repo, "rev-parse", "HEAD")
+    check = "test ! -f first.txt || test ! -f second.txt || test -f combined.txt"
+    studio = Studio(tmp_path / "custom-projects")
     try:
-        code = main(["ship", "--brief", "Make two files", "--provider", "local",
-                     "--model", "gpt-4o", "-w", str(repo), "--execute", "--yes",
-                     "--max-cost", "1", "--rates", "1", "2", "--check",
-                     "test ! -f first.txt || test ! -f second.txt || test -f combined.txt"])
+        if workspace:
+            sid = studio.create({"workspace": str(repo)})["id"]
+            body = dict(prompt="Make two files", check=check, request_id="1" * 32, options={
+                "provider": "local", "base_url": f"http://127.0.0.1:{endpoint.server_port}/v1",
+                "execution": "local", "approval": "auto", "model": "claude-sonnet-5-5",
+                "budget": 1})
+            with pytest.raises(ValueError, match="Confirm"):
+                studio.ship(sid, body)
+            body["confirmed"] = True
+            studio.ship(sid, body)
+            deadline = time.monotonic() + 120
+            while sid in studio.workers and time.monotonic() < deadline:
+                time.sleep(0.1)
+            state = studio.session(sid)
+            assert state["status"] == "completed", studio.console(sid, body["request_id"])
+            assert "Verified: lintel/ship-" in state["messages"][-1]["text"]
+            assert len(list(studio.base.glob("*/state.json"))) == 4
+            code = state["messages"][0]["exit_code"]
+        else:
+            code = main(["ship", "--brief", "Make two files", "--provider", "local",
+                         "--model", "gpt-4o", "-w", str(repo), "--execute", "--yes",
+                         "--max-cost", "1", "--rates", "1", "2", "--check", check])
     finally:
+        studio.close()
         endpoint.shutdown()
         endpoint.server_close()
     folder, = (tmp_path / "harness/deliveries").iterdir()
