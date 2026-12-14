@@ -5,6 +5,33 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_saved_view_recovery_and_export(monkeypatch, tmp_path, site):  # noqa: F811
+    result = drive(monkeypatch, tmp_path / "views", site, "/", """
+      await until(() => all(".buildIndex .resultRow").length === 2);
+      const win = f.contentWindow;
+      win.localStorage.setItem("lintel.build-views.v1", JSON.stringify({
+        startup:"Old project", views:[{name:"Old project",root:"/private/deleted",
+          query:"/private/code",mode:"All",batch:"",hours:24,exclude:"docs"}]
+      }));
+      await new Promise(resolve => {
+        f.addEventListener("load",resolve,{once:true});
+        win.location.reload();
+      });
+      out.missing = await until(() => flat(q(".buildIndex")).includes("Repository unavailable"));
+      q(".build-views summary").click();
+      const portable = decodeURIComponent(q(".build-views a").href.split(",")[1]);
+      out.safe = !portable.includes("/private") && JSON.parse(portable).hours === 24;
+      button(".build-views", /Clear filters/).click();
+      out.restored = await until(() => all(".buildIndex .resultRow").length === 2);
+      d().dispatchEvent(new KeyboardEvent("keydown", {key:"1",code:"Digit1",altKey:true,bubbles:true}));
+      out.key = await until(() => flat(q(".build-views summary")).includes("Old project"));
+      button(".build-views", /Delete view/).click();
+      out.deleted = await until(() => JSON.parse(win.localStorage.getItem("lintel.build-views.v1")).views.length === 0);
+    """)
+    assert result == dict(missing=True, safe=True, restored=True, key=True, deleted=True)
+
+
+@in_a_browser
 def test_snooze_choices_and_bulk_wake(monkeypatch, tmp_path, site, demo):  # noqa: F811
     from lintel_harness.watch.studio import Studio
 

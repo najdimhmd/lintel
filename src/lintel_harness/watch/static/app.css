@@ -404,6 +404,11 @@ button:disabled {cursor:not-allowed;opacity:.5}
 
 /* Build overview */
 .buildIndex {min-width:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.build-views {padding:8px 14px;font:13px/1.5 var(--sans);overflow-wrap:anywhere}
+.build-views summary {cursor:pointer;color:var(--ink)}
+.build-views>div {display:flex;align-items:end;flex-wrap:wrap;gap:10px;padding:12px 0}
+.build-views label {min-width:0;display:grid;gap:4px;flex:1 1 160px;color:var(--mut)}
+.build-views :is(select,input,button,a) {min-width:0;max-width:100%;padding:7px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
 .indexTools,.filters {display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .indexTools {padding:10px 14px;justify-content:space-between;gap:10px;background:var(--bg2)}
 .indexTools input {color:var(--ink);font:13px var(--sans);border:1px solid var(--line2);background:var(--panel);border-radius:8px;min-height:42px;padding:0 12px;max-width:100%}
