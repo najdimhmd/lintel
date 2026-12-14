@@ -3055,3 +3055,84 @@ def test_last_review_can_block_commit_until_more_rounds_allowed(tmp_path, repo):
     assert project(tmp_path, f, repo, again, reviewer=True, review_rounds=2,
                    require_clean_review=True).run() == DONE
     assert "You are reviewing work" in again.tasks[0] and subjects(repo)[0] == "m: m"
+
+
+@pytest.mark.parametrize("check", ["pip install --help", "sudo echo sample"])
+def test_refused_precheck_stops_without_model_or_unknown_cost(tmp_path, repo, check):
+    path = plan(tmp_path, SOLO.replace("test -f a.txt", check))
+    scripts = Scripts()
+    for _ in range(2):
+        build = project(tmp_path, path, repo, scripts)
+        build.cfg = HarnessConfig(approval="deny")
+        assert build.run() == STOPPED
+        assert not scripts.tasks and not build.state["cost_unknown"]
+        assert not build.state["milestones"]["m"].get("running")
+
+
+def test_feedback_survives_dirty_preflight_and_rejects_unchanged_tree(tmp_path, repo):
+    path = plan(tmp_path, SOLO)
+    assert project(tmp_path, path, repo, Scripts(write("a.txt", "a"))).run() == DONE
+    scratch = repo / "scratch"
+    scratch.write_text("user work")
+    with pytest.raises(ProjectError, match="uncommitted"):
+        project(tmp_path, path, repo, Scripts(), request_id="c"*32, feedback="Add b.txt").run()
+    assert scratch.read_text() == "user work"
+    scratch.unlink()
+    idle = project(tmp_path, path, repo, Scripts([say("Already done.")]))
+    assert idle.run() == STOPPED
+    assert idle.state["feedback"] == ["Add b.txt"]
+    fixed = project(tmp_path, path, repo, Scripts(write("b.txt", "b")))
+    assert fixed.run() == DONE
+    assert fixed.state["feedback"] == ["Add b.txt"] and (repo / "b.txt").is_file()
+
+
+def test_declined_final_download_pauses_after_completed_checks(tmp_path, repo):
+    path = plan(tmp_path, 'final = ["pip install --help", "false"]\n' + SOLO)
+    build = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")))
+    build.cfg = HarnessConfig(approval="interactive")
+    build._approve = lambda kind, detail: "pip install" not in detail
+    assert build.run() == STOPPED, build.logs
+    gate = state_of(build)["final"]
+    assert gate["passed"] is None and "declined" in gate["stopped_because"]
+    assert [check["passed"] for check in gate["checks"]] == [True]
+    assert "declined" in summary_line(state_of(build))
+
+
+def test_final_gate_reruns_after_runtime_change(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+
+    path = plan(tmp_path, 'final = ["test -f a.txt"]\n' + SOLO)
+    assert project(tmp_path, path, repo, Scripts(write("a.txt", "a"))).run() == DONE
+    opened = []
+
+    def start(folder):
+        opened.append(folder)
+        return LocalEnvironment(str(folder))
+
+    for target in ("docker", "local"):
+        rerun = project(tmp_path, path, repo, Scripts(), execution=target, env_factory=start)
+        assert rerun.run() == DONE
+        assert opened.pop() == repo
+
+
+def test_docker_review_start_failure_resumes_review_only(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+    from lintel_harness.environments.docker import DockerError
+
+    opened = []
+
+    def start(folder):
+        opened.append(folder)
+        if len(opened) == 2:
+            raise DockerError("Docker unavailable")
+        return LocalEnvironment(str(folder))
+
+    path = plan(tmp_path, SOLO)
+    options = dict(env_factory=start, reviewer=True, require_clean_review=True)
+    first = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")), **options)
+    assert first.run() == STOPPED
+    assert first.state["pending_patch"]
+    review = Scripts([say(verdict())])
+    again = project(tmp_path, path, repo, review, **options)
+    assert again.run() == DONE
+    assert len(review.tasks) == 1 and len(again.state["milestones"]["m"]["attempts"]) == 1

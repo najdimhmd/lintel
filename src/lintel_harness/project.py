@@ -33,6 +33,7 @@ from .costlog import recorded_cost
 from .director import (Direction, direct, failure_excerpt, learned_checks, read_lessons,
                        track_failure)
 from .environments.base import withhold_env
+from .environments.docker import DockerError
 from .terminal import open_terminal
 from .trajectory import write_new as _write_new
 
@@ -233,6 +234,14 @@ def _fresh_dir(parent: Path, name: str) -> Path:
     return d
 
 class ProjectError(Exception):
+    pass
+
+
+class CheckBlocked(ProjectError):
+    pass
+
+
+class DownloadDeclined(CheckBlocked):
     pass
 
 
@@ -1186,8 +1195,12 @@ class Project:
             gate = self.state.get("final") or {}
             if not gate.get("passed") or gate.get("commit") != _head(self.ws):
                 raise ProjectError("Run the final checks on this commit before requesting changes.")
+        if self.request_id and not self.state.get("pending_feedback"):
+            self.state["pending_feedback"] = self.feedback.strip()
+            self._save()
         self._check_history(preflight(self.ws, self.allow_main, False))
         self.state.setdefault("feedback", []).append(self.feedback.strip())
+        self.state.pop("pending_feedback", None)
         self._restore_feedback(self.state)
         self.state.pop("final", None)
         self._save()
@@ -1300,15 +1313,14 @@ class Project:
         return None
 
     def _check(self, env, command, timeout):
-        from .environments import ExecResult
         from .permissions import Decision, PermissionManager, classify_command, installs
 
         if classify_command(command) == Decision.DENY:
-            raise ProjectError("Destructive command blocked in a project check.")
+            raise CheckBlocked("Destructive command blocked in a project check.")
         if installs(command):
             guard = PermissionManager(self.cfg.approval, self._approve)
             if not guard.ask("check with a dependency download", command):
-                return ExecResult(1, "", "Download declined.")
+                raise DownloadDeclined("Download declined. Resume to retry the check.")
         return env.exec_agent(command, timeout=timeout)
 
     def _approve(self, kind: str, detail: str) -> bool:
@@ -1612,6 +1624,10 @@ class Project:
                     ceiling = self.state["spent_usd"] + self.session_max_cost
                     self.max_cost = min(self.max_cost or ceiling, ceiling)
                 self._prepare_brief()
+                if pending := self.state.get("pending_feedback"):
+                    if self.feedback and self.feedback.strip() != pending:
+                        raise ProjectError("Resume pending feedback before adding another change.")
+                    self.feedback = pending
                 if self.feedback:
                     if redo or self.brief_update or self.clear_brief or self.attachments:
                         raise ProjectError("Submit feedback separately from redo or brief edits.")
@@ -1751,7 +1767,9 @@ class Project:
                                "command again")
         head, was = _head(self.ws), self.state.get("final") or {}
         commands = [c for _, c, _ in checks]
-        if was.get("passed") and was.get("commit") == head and was.get("commands") == commands:
+        if (self.execution == was.get("execution", "local") == "local"
+                and was.get("passed") and was.get("commit") == head
+                and was.get("commands") == commands):
             self.log(f"final gate: passed on this commit ({head[:7]}) already")
             return DONE
         self.log(f"final gate: {len(checks)} check(s) on the finished work ({head[:7]})")
@@ -1773,6 +1791,11 @@ class Project:
                     output = f"{r.stdout}\n{r.stderr}".strip()
                 except KeyboardInterrupt as e:  # its command is dead: what it did still counts
                     stopped = e
+                except DownloadDeclined as exc:
+                    self.state["final"].update(checks=results, stopped_because=str(exc))
+                    self._save()
+                    self.log(f"stopped: {exc}")
+                    return STOPPED
                 except Exception as e:  # a check that cannot run has not passed
                     passed, verdict = False, f"{type(e).__name__}: {e}"
                 finally:
@@ -1811,7 +1834,8 @@ class Project:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             _put(folder / "check.txt", "\n\n".join(text))
-            self.state["final"] = {"commit": head, "passed": not failed, "commands": commands,
+            self.state["final"] = {"commit": head, "execution": self.execution,
+                                   "passed": not failed, "commands": commands,
                                    "checks": results, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
             if only_space:
                 self.state["final"]["no_space"] = True
@@ -1909,7 +1933,12 @@ class Project:
             m = self.plan.milestones[i]
             rec = self.state["milestones"].setdefault(m.id, {"status": "pending", "attempts": []})
             if rec.get("status") != "passed":
-                code = self._milestone(i, m, rec, branch)
+                try:
+                    code = self._milestone(i, m, rec, branch)
+                except (CheckBlocked, DockerError) as exc:
+                    if rec.get("running"):
+                        raise
+                    return self._stop(m, rec, STOPPED, str(exc))
                 if code != DONE:
                     return code
             if m.checkpoint and not rec.get("reviewed"):
@@ -2071,16 +2100,10 @@ class Project:
             direction = self._direction(m, rec)
             cfg = dataclasses.replace(cfg, skills=direction.skills)
             env = self.env_factory(self.ws)
-            self.state.pop("pending_patch", None)
-            rec["running"] = {"attempt": attempt, "run_dir": str(run_dir),
-                              **direction.record()}
-            self.log(f"  strategy: {direction.strategy}, skills: {', '.join(cfg.skills) or 'base'}")
-            self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
             res = check = low = None
             touched: list[str] = []
             made: list[str] = []
             try:
-                self._save()
                 if attempt == 1 and self._check(env, m.done, m.timeout).exit_code == 0:
                     rec["warning"] = ("the done-check already passed before any work, so it "
                                       "cannot tell whether this milestone was done")
@@ -2091,6 +2114,13 @@ class Project:
                 prompt = compose_prompt(self.plan, m, i, self.state, failure, dirty, cut_short,
                                         findings, self.owner_rules, self._reviewed(m, rounds))
                 prompt = self.brief.prompt() + direction.prompt() + prompt
+                self.state.pop("pending_patch", None)
+                rec["running"] = {"attempt": attempt, "run_dir": str(run_dir),
+                                  **direction.record()}
+                self.log(f"  strategy: {direction.strategy}, "
+                         f"skills: {', '.join(cfg.skills) or 'base'}")
+                self.state["dirty_from"] = m.id
+                self._save()
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
                                 echo=self.echo, end_status=False,
@@ -2276,6 +2306,8 @@ class Project:
             if hasattr(env, "collect_preview"):
                 env.collect_preview(str(out_dir))
             code, output = r.exit_code, f"{r.stdout}\n{r.stderr}".strip()
+        except CheckBlocked:
+            raise
         except Exception as e:  # evidence for a person: its failure never fails the work
             code, output = -1, f"{type(e).__name__}: {e}"
         finally:
@@ -2356,6 +2388,7 @@ class Project:
             env = self.env_factory(self.ws)
         except BaseException:
             rec.pop("running", None)
+            rec.update(pending_review=tree, retry_review=True)
             git(self.ws, "update-ref", "-d", ref)
             raise
         from .agent import Agent
@@ -2702,6 +2735,9 @@ class Project:
     def _commit(self, i: int, m: Milestone, rec: dict[str, Any], base: str) -> int:
         stage(self.ws)
         if git(self.ws, "diff", "--cached", "--quiet", base, check=False).returncode == 0:
+            if i >= len(self.original.milestones):
+                return self._stop(m, rec, STOPPED, "Feedback produced no file changes. "
+                                  "Check the request before continuing.")
             commit = base  # still a point in history that resume can check
             rec["no_changes"] = True
             self.log("  no file changes to commit")
@@ -2804,7 +2840,9 @@ def summary_line(state: dict[str, Any]) -> str:
     done = sum(1 for r in state["milestones"].values() if r.get("status") == "passed")
     spent = f"${state.get('spent_usd', 0):.2f}" + ("+" if state.get("cost_unknown") else "")
     gate = (state.get("final") or {}).get("passed")
-    final = ("" if gate is None else ", final gate stopped: the disk filled up"
+    reason = (state.get("final") or {}).get("stopped_because")
+    final = (f", final gate stopped: {reason}" if reason else ""
+             if gate is None else ", final gate stopped: the disk filled up"
              if (state.get("final") or {}).get("no_space")
              else f", final gate {'passed' if gate else 'FAILED'}")
     return f"{done} milestones passed{final}, {spent} spent (API-equivalent)"

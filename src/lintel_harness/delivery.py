@@ -52,8 +52,10 @@ def delivery(state):
         name = project_name(str(folder), state.get("image") or IMAGE)
         command = (f'(test "$(docker inspect -f \'{{{{.State.Running}}}}\' {name})" = false && '
                    f'docker start {name} && trap "docker stop {name}" EXIT && '
+                   'trap "exit 130" INT TERM HUP && '
                    f'echo "http://$(docker port {name} 8080/tcp)" && '
                    f'docker exec {name} sh -c {shlex.quote(run)})')
+        command = "sh -c " + shlex.quote(command)
         title = "Run in Docker · use the published port for web apps · Ctrl+C to stop"
     else:
         command = f"cd {shlex.quote(str(folder))} && {run}"
