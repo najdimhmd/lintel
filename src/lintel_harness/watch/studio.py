@@ -362,8 +362,28 @@ class Studio:
                                      "request_id": body.get("request_id")},
                                guided=guided, feedback=True)
 
+    def ship(self, sid: str, body: dict) -> dict:
+        """Launch an explicitly local automatic delivery through the session worker."""
+        options = self.options(body.get("options"))
+        check, economy = body.get("check"), body.get("economy", "")
+        if (options["execution"] != "local" or options["approval"] != "auto"
+                or not options["budget"] or body.get("confirmed") is not True):
+            raise ValueError("Confirm local execution, automatic tools and a per-build budget.")
+        if not isinstance(check, str) or not check.strip() or len(check) > 2000:
+            raise ValueError("Enter the full verification command.")
+        if not isinstance(economy, str) or len(economy) > 160 or economy.startswith("-"):
+            raise ValueError("Choose a valid economy model.")
+        from ..providers.pricing import lookup
+
+        for model in (options["model"], economy):
+            if model and lookup(model) is None:
+                raise ValueError(f"No built-in pricing for {model}. Use lintel ship with --rates.")
+        if options["mode"] != "task" or body.get("attachments"):
+            raise ValueError("Delivery accepts a text brief only.")
+        return self.submit(sid, body, shipping={"check": check, "economy": economy})
+
     def submit(self, sid: str, body: dict, *, guided: Path | None = None,
-               feedback=False, retry_final=None) -> dict:
+               feedback=False, retry_final=None, shipping=None) -> dict:
         request = body.get("request_id")
         if not isinstance(request, str) or not KEY.fullmatch(request):
             raise ValueError("a message needs a stable request id")
@@ -434,6 +454,8 @@ class Studio:
                        "attachments": attached, "time": time.time(), "status": "queued"}
             if guided:
                 message["guided"] = True
+            if shipping:
+                message["shipping"] = shipping
             if retry_final:
                 message["retry_final"] = retry_final
             if feedback:
@@ -556,6 +578,21 @@ class Studio:
         task = folder / (message["id"] + ".txt")
         prompt = message["text"]
         memory = self.memory(state["id"])
+        if shipping := message.get("shipping"):
+            if memory:
+                prompt = "Owner notes:\n" + memory + "\n\n" + prompt
+            task.write_text(prompt)
+            task.chmod(0o600)
+            args = [sys.executable, "-m", module, "ship", "-w", state["workspace"],
+                    "--brief-file", str(task), "--projects-dir", str(self.base.resolve()),
+                    "--provider", options["provider"], "--model", options["model"],
+                    "--execute", "--yes", "--check=" + shipping["check"],
+                    "--max-cost", str(options["budget"])]
+            if shipping["economy"]:
+                args += ["--economy-model", shipping["economy"]]
+            if options["base_url"]:
+                args += ["--base-url", options["base_url"]]
+            return args, run
         if options["mode"] == "project":
             if memory:
                 notes = folder / (message["id"] + "-memory.md")
@@ -646,6 +683,10 @@ class Studio:
                     self.save(state)
                 code = process.wait()
                 result = read_json(run / "result.json")
+                if message.get("shipping"):
+                    from ..project import redact
+
+                    result = {"final_text": redact(self.console(sid, key)[-6000:])}
                 if message.get("project_id"):
                     project = read_json(self.base / message["project_id"] / "state.json")
                     result = project_result(message, project, code, self.console(sid, key))

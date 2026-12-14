@@ -1019,20 +1019,60 @@ export function Workspace() {
           <Logs />
         </main>
       </div>
-      <Dialog id="switch-dialog" aria-label="Quick switch">
+      <Dialog id="switch-dialog" aria-label="Command palette">
         <div className="switch-head">
           <input
             type="search"
             id="switch-query"
             autoFocus
-            aria-label="Find a conversation or project"
-            placeholder="Search conversations and projects"
+            aria-label="Find a command, conversation or project"
+            placeholder="Search commands and chats"
           />
           <button data-close="" aria-label="Close quick switch">
             Esc
           </button>
         </div>
         <div id="switch-results"></div>
+      </Dialog>
+      <Dialog id="ship-dialog" aria-labelledby="ship-title">
+        <form id="ship-form">
+          <div className="ship-fields">
+          <h2 id="ship-title">Deliver from a brief</h2>
+          <p className="hint" id="ship-context" />
+          <label>
+            What should change?
+            <textarea id="ship-brief" required maxLength={24000} rows={4}
+              placeholder="Add CSV export with a download button and tests." />
+          </label>
+          <label>
+            Full test command
+            <input id="ship-check" required maxLength={2000} placeholder="pnpm test" />
+          </label>
+          <div className="option-grid">
+            <label>
+              USD per build or repair
+              <input id="ship-cost" required type="number" min="0.01" step="0.01" placeholder="5.00" />
+            </label>
+            <label>
+              Economy model (optional)
+              <input id="ship-economy" maxLength={160} placeholder="Same provider" />
+            </label>
+          </div>
+          <p className="hint">
+            Independent tasks run in parallel from committed HEAD. Lintel checks and
+            repairs the integrated branch. Planning costs extra. This is not a total budget.
+          </p>
+          <label className="choice">
+            <input type="checkbox" required id="ship-confirm" />
+            Allow automatic tools and tests on this computer for this delivery.
+          </label>
+          </div>
+          <p id="ship-error" role="alert" />
+          <div className="dialog-actions">
+            <button type="button" data-close="">Cancel</button>
+            <button className="primary" id="ship-start">Start delivery</button>
+          </div>
+        </form>
       </Dialog>
       <Dialog id="station-dialog" aria-labelledby="station-name">
         <p className="eyebrow">RECENT ACTIVITY</p>

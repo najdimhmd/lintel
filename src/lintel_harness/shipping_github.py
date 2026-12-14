@@ -7,7 +7,7 @@ from .project import git
 
 def github(root, *args):
     result = subprocess.run(["gh", *args], cwd=root, text=True, capture_output=True,
-                            stdin=subprocess.DEVNULL, timeout=90)
+                            stdin=subprocess.DEVNULL, timeout=1800 if "--watch" in args else 90)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "GitHub operation failed")
     return result.stdout.strip()

@@ -66,8 +66,9 @@ async function openWindow(origin) {
     },
   });
   const web = window.webContents;
-  web.session.setPermissionRequestHandler((_web, _permission, reply) =>
-    reply(false),
+  web.session.setPermissionRequestHandler((sender, permission, reply, details) =>
+    reply(sender === web && permission === "notifications" && details.isMainFrame &&
+      details.requestingUrl.startsWith(origin + "/")),
   );
   web.on("will-navigate", (event, url) => {
     if (new URL(url).origin !== origin) event.preventDefault();

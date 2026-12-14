@@ -3,8 +3,10 @@ import { Icon } from "@overbuilt/icons";
 import { Button, Dialog } from "@overbuilt/ui";
 import { useProjects } from "@overbuilt/react";
 import { projectName, STATUS } from "./ui.js";
+import { watchAlerts } from "./notifications";
 
 export function Navigation({ workspace }: { workspace: boolean }) {
+  useEffect(watchAlerts, []);
   const path = location.pathname,
     params = new URLSearchParams(location.search);
   const project = path.startsWith("/p/")
@@ -56,7 +58,16 @@ export function Navigation({ workspace }: { workspace: boolean }) {
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
   }, [workspace]);
-  const label = workspace ? "Quick switch" : "Find build";
+  const label = "Commands";
+  const actions = [
+    ["Deliver from a brief", "ship"],
+    ["New conversation", "new"],
+    ["Plan and launch a build", "plan"],
+    ["Start parallel builds", "parallel"],
+    ["Switch model", "model"],
+    ["Run options", "options"],
+    ["Build notifications", "notifications"],
+  ].filter(([name]) => name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <>
       <header className="app-header" id="app-header">
@@ -101,7 +112,7 @@ export function Navigation({ workspace }: { workspace: boolean }) {
       {!workspace && (
         <Dialog
           ref={dialog}
-          className="sheet"
+          className="sheet command-sheet"
           aria-label="Find a build"
           onClose={() => {
             setOpen(false);
@@ -110,7 +121,7 @@ export function Navigation({ workspace }: { workspace: boolean }) {
         >
           <div className="box">
             <header>
-              <h2>Find a build</h2>
+              <h2>Commands and builds</h2>
               <Button data-close="" aria-label="Close">
                 <Icon name="no" />
               </Button>
@@ -131,13 +142,18 @@ export function Navigation({ workspace }: { workspace: boolean }) {
             >
               <input
                 type="search"
-                placeholder="Search builds or folders"
+                placeholder="Search commands, builds or folders"
                 aria-label="Search builds"
                 value={query}
                 onChange={() => {}}
                 onInput={(e) => setQuery(e.currentTarget.value)}
               />
               <div className="nav-matches">
+                {actions.map(([name, command]) => (
+                  <a key={command} href={"/workspace?command=" + command}>
+                    <span>{name}</span><small>Workspace</small>
+                  </a>
+                ))}
                 {matches?.length
                   ? matches.map((p) => {
                       const [tone, label] = (
@@ -154,7 +170,7 @@ export function Navigation({ workspace }: { workspace: boolean }) {
                     ? "Loading builds…"
                     : projects === null
                       ? "Builds unavailable. Try again."
-                      : "No matching builds."}
+                       : actions.length ? null : "No matching builds."}
               </div>
             </div>
           </div>

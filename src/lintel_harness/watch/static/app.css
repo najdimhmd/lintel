@@ -371,6 +371,28 @@ button:disabled {cursor:not-allowed;opacity:.5}
 #switch-results button {display:flex;gap:12px;align-items:center;justify-content:space-between;width:100%;text-align:left;border-color:transparent;overflow-wrap:anywhere}
 #switch-results button:focus-visible {background:var(--panel2)}
 #switch-results small {color:var(--mut);flex:none}
+.workspace-page #switch-dialog[open],.builds-page .command-sheet[open],.workspace-page #ship-dialog[open] {animation:none;background:var(--panel);color:var(--ink)}
+.builds-page .command-sheet .box {background:var(--panel)}
+.command-sheet header [data-close] {min-width:44px;min-height:44px;margin-left:auto}
+#switch-results button:focus-visible,.command-sheet .nav-matches a:focus-visible {outline:2px solid var(--acc);outline-offset:-2px}
+#ship-dialog {width:min(540px,calc(100% - 28px));max-height:92dvh;overflow:hidden;padding:0}
+#ship-form {display:flex;flex-direction:column;min-width:0;max-height:calc(92dvh - 2px)}
+#ship-form .ship-fields {display:grid;gap:14px;padding:20px 24px;min-width:0;overflow:auto;overscroll-behavior:contain}
+#ship-form .ship-fields label {margin:0}
+#ship-form .dialog-actions {padding:12px 24px;border-top:1px solid var(--line);flex:none;flex-wrap:wrap}
+#ship-form .option-grid {gap:12px}
+@media (max-width:600px) {
+  #ship-form .ship-fields {padding:16px;gap:12px}
+  #ship-form .dialog-actions {padding:10px 16px}
+  #ship-form textarea {height:86px}
+}
+#ship-form :is(label,input,textarea) {display:block;min-width:0;width:100%}
+#ship-form textarea {margin-top:6px;padding:10px;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);resize:vertical;border:1px solid var(--line);border-radius:8px}
+#ship-form .choice {display:flex;align-items:flex-start;gap:10px;color:var(--ink);line-height:1.5}
+#ship-confirm[type=checkbox] {width:18px;height:18px;margin:0;flex:none}
+#ship-form :is(p,h2,.dialog-actions) {margin:0;overflow-wrap:anywhere}
+#ship-error:empty {display:none}
+#ship-error {color:var(--bad);padding:8px 20px;max-height:14dvh;overflow:auto}
 @media(max-width:600px) {#jump {display:none}}
 #recent-tools,#tool-trail {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #recent-tools {font-size:12px;padding-block:4px 8px;color:var(--mut)}
