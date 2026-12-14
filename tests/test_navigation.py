@@ -5,6 +5,75 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_snooze_choices_and_bulk_wake(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio
+
+    studio = Studio(demo)
+    for title in ["Today", "Later", "Custom"]:
+        studio.create({"workspace": str(tmp_path), "title": title})
+    result = drive(monkeypatch, tmp_path / "snooze", site, "/workspace", """
+      const open = async name => {
+        q(`[aria-label="Options for ${name}"]`).click();
+        await until(() => button("#thread-menu", /Snooze/));
+        button("#thread-menu", /Snooze/).click();
+        await until(() => q(".wake-time input"));
+      };
+      await open("Later");
+      button("#thread-menu", /Next business/).click();
+      await until(() => q(".reminders summary"));
+      q(".reminders summary").click();
+      await open("Today");
+      button("#thread-menu", /Tomorrow/).click();
+      await until(() => flat(q(".reminders summary")).includes("(2)"));
+      await open("Custom");
+      out.zone = !!flat(q(".wake-time small"));
+      const field = q(".wake-time input");
+      const setter = Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype,"value").set;
+      setter.call(field, "2099-05-15T10:00");
+      field.dispatchEvent(new Event("input", {bubbles:true}));
+      await until(() => !button("#thread-menu", /Set reminder/).hasAttribute("aria-disabled"));
+      button("#thread-menu", /Set reminder/).click();
+      await until(() => flat(q(".reminders summary")).includes("(3)"));
+      out.last = flat(all(".reminders>div").at(-1)).includes("Custom");
+      button(".reminders", /Unsnooze all/).click();
+      out.back = await until(() => !q(".reminders") && !!button("#sessions", /^Today/));
+    """)
+    assert result == dict(zone=True, last=True, back=True)
+    assert not any(s.get("snoozed_until") for s in studio.listing())
+
+
+@in_a_browser
+def test_due_digest_and_urgent_wakes(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    import time
+
+    from lintel_harness.watch.studio import Studio, write_json
+
+    studio = Studio(demo)
+    for title in ["Failed", "Budget", "Overdue one", "Overdue two"]:
+        row = studio.create({"workspace": str(tmp_path), "title": title})
+        studio.update(row["id"], {"snoozed_until": int(time.time()) + 1000})
+        folder = studio.folder(row["id"])
+        if title.startswith("Overdue"):
+            write_json(folder / "reminder.json", {"until": int(time.time()) - 20})
+        else:
+            row["status"] = "failed" if title == "Failed" else "detached"
+            studio.save(row)
+            if title == "Budget":
+                write_json(folder / "question.json", dict(id="a"*32, kind="approve",
+                           whole=True, text="Increase budget?"))
+    studio.create({"workspace": str(tmp_path), "title": "Home"})
+    result = drive(monkeypatch, tmp_path / "digest", site, "/workspace", """
+      out.digest = flat(q(".reminders summary"));
+      out.awake = !!button("#sessions", /Budget.*Approval needed/) && !!button("#sessions", /^Failed/);
+      q(".reminders summary").click();
+      button(".reminders", /Dismiss all/).click();
+      out.clear = await until(() => !q(".reminders"));
+    """)
+    assert result == dict(digest="Reminders due (2)", awake=True, clear=True)
+    assert not list(studio.root.glob("*/reminder.json"))
+
+
+@in_a_browser
 @pytest.mark.parametrize("dirty", [True, False])
 def test_approval_auto_navigation(monkeypatch, tmp_path, site, demo, dirty):  # noqa: F811
     from lintel_harness.watch.studio import Studio, write_json

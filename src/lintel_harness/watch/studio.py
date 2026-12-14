@@ -203,6 +203,15 @@ class Studio:
                         if question:
                             row["status"] = "Approval needed"
                             row["asked_at"] = question.get("t", row["updated"])
+                    reminder = self.folder(row["id"]) / "reminder.json"
+                    until = read_json(reminder).get("until")
+                    if until:
+                        if row["status"] in {"failed", "Approval needed", "over budget"}:
+                            reminder.unlink(missing_ok=True)
+                        elif until <= time.time():
+                            row["reminder_due"] = until
+                        else:
+                            row["snoozed_until"] = until
                     result.append(row)
             return sorted(result, key=lambda s: s["updated"], reverse=True)
 
@@ -776,6 +785,18 @@ class Studio:
             raise ValueError("expected a JSON object")
         with self.lock:
             state = self.session(sid)
+            if "snoozed_until" in body:
+                until = body["snoozed_until"]
+                reminder = self.folder(sid) / "reminder.json"
+                if until is None:
+                    reminder.unlink(missing_ok=True)
+                elif type(until) is not int or not time.time() < until < 253402300800:
+                    raise ValueError("Choose a future reminder time.")
+                elif state["status"] in {"failed", "over budget"} or self.question(state):
+                    raise ValueError("Resolve the pending request or failure before snoozing.")
+                else:
+                    write_json(reminder, {"until": until})
+                return state
             if state["status"] == "detached":
                 raise ValueError("Edit this conversation in the Workspace running it.")
             if "title" in body:

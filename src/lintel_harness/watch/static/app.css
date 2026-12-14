@@ -1169,6 +1169,16 @@ html[data-desktop=mac]:root { --header-height:48px }
 }
 @keyframes menu-in {from {opacity:0;scale:.97}}
 .thread-menu hr {border:0;border-top:1px solid var(--line);margin:4px -5px}
+#thread-menu {max-height:calc(100dvh - 16px);overflow:auto}
+#thread-menu .wake-time {display:grid;gap:6px;padding:10px;font:13px var(--sans);color:var(--ink)}
+.reminders {margin:6px 0;font:13px/1.4 var(--sans);color:var(--ink)}
+.reminders summary,.reminders button {padding:8px;cursor:pointer;overflow-wrap:anywhere}
+.reminders button {display:block;max-width:100%;text-align:left;color:inherit;background:transparent;border:0;white-space:normal}
+.reminders button:hover {background:var(--panel2)}
+.reminders>div {display:flex;align-items:center;justify-content:space-between}
+.sidebar #sessions .reminders>div>button:first-child {display:block;flex:1;min-width:0;width:auto;white-space:normal}
+.sidebar #sessions .reminders>div>button:last-child {width:36px;min-width:36px;justify-content:center}
+.reminders small {display:block;color:var(--mut)}
 #thread-menu .menu-item {
   display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:7px;background:transparent;
   box-shadow:none;color:var(--ink);font:450 13px var(--sans);text-align:left;cursor:pointer

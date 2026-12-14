@@ -3,6 +3,7 @@ import { Harness } from "@overbuilt/sdk";
 const pref = "lintel.notifications";
 const api = new Harness();
 type Item = {
+  snoozed_until?: number;
   id: string;
   title?: string;
   name?: string;
@@ -60,6 +61,7 @@ export function watchAlerts() {
         const key = (sessions ? "chat:" : "build:") + item.id;
         const last = previous.get(key);
         previous.set(key, status);
+        if (item.snoozed_until) continue;
         const label = outcomes.get(status);
         if (!label || last === status || (!last && !(item.updated > since))) continue;
         const url = (sessions ? "/workspace?session=" : "/p/") + encodeURIComponent(item.id);

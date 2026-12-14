@@ -158,7 +158,10 @@ function Folder({
   );
 }
 export function Sidebar() {
-  const { sessions, projects, sid } = recent.useValue();
+  const { sessions, projects, sid, act, choose: openThread } = recent.useValue();
+  const snoozed = sessions.filter(s => s.snoozed_until)
+    .sort((a,b) => a.snoozed_until! - b.snoozed_until!);
+  const due = sessions.filter(s => s.reminder_due);
   const [filter, setFilter] = useState("");
   const [rowMenu, setRowMenu] = useState<MenuAt | null>(null);
   const [renaming, setRenaming] = useState("");
@@ -168,6 +171,7 @@ export function Sidebar() {
     trigger = useRef<HTMLButtonElement>(null);
   const groups = new Map<string, Session[]>();
   for (const session of sessions) {
+    if (session.snoozed_until) continue;
     if (!groups.has(session.workspace)) groups.set(session.workspace, []);
     groups.get(session.workspace)!.push(session);
   }
@@ -279,6 +283,26 @@ export function Sidebar() {
           </Button>
         )}
         <nav id="sessions" aria-label="Conversations">
+          {due.length > 0 && <details className="reminders">
+            <summary>Reminders due ({due.length})</summary>
+            {due.map(s => <button key={s.id} onClick={() => openThread?.(s.id)}>{s.title}</button>)}
+            <button onClick={() => due.forEach(s => act?.(s.id, "snooze", null))}>Dismiss all reminders</button>
+          </details>}
+          {snoozed.length > 0 && <details className="reminders">
+            <summary>Snoozed ({snoozed.length})</summary>
+            {snoozed.map(s => <div key={s.id}>
+              <button onClick={() => openThread?.(s.id)}>{s.title}
+                <small>{new Date(s.snoozed_until! * 1000).toLocaleString()}</small>
+              </button>
+              <button aria-label={`Options for ${s.title}`} onClick={e => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setRowMenu({session:s, x:rect.left, y:rect.bottom});
+              }}>•••</button>
+            </div>)}
+            {[...new Set(snoozed.map(s => s.workspace))].map(path =>
+              <button key={path} title={path} onClick={() => snoozed.filter(s => s.workspace === path)
+                .forEach(s => act?.(s.id, "snooze", null))}>Unsnooze all in {path.split("/").pop()}</button>)}
+          </details>}
           {[...groups].map(([path, rows]) =>
             !selected || selected === path ? (
               <Folder

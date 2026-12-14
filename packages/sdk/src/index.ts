@@ -8,6 +8,8 @@ export interface Project {
   passed: number;
 }
 export interface Session {
+  snoozed_until?: number;
+  reminder_due?: number;
   updated?: number;
   id: string;
   title: string;

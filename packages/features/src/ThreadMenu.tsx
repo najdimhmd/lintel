@@ -20,6 +20,14 @@ const icons = {
 
 export type MenuAt = { session: Session; x: number; y: number };
 
+function morning(business: boolean) {
+  const date = new Date();
+  date.setHours(9, 0, 0, 0);
+  do { date.setDate(date.getDate() + 1); }
+  while (business && [0, 6].includes(date.getDay()));
+  return date;
+}
+
 export function ThreadMenu({
   at,
   close,
@@ -32,6 +40,9 @@ export function ThreadMenu({
   const { act } = recent.useValue();
   const box = useRef<HTMLDivElement>(null);
   const [confirmDelete, setConfirm] = useState(false);
+  const [snooze, setSnooze] = useState(false);
+  const [custom, setCustom] = useState("");
+  const wake = (date: Date) => act?.(s.id, "snooze", Math.floor(date.getTime() / 1000));
   const [pos, setPos] = useState({ left: at.x, top: at.y });
   const s = at.session;
   const active = ["running", "queued", "stopping", "Approval needed"].includes(s.status);
@@ -44,7 +55,7 @@ export function ThreadMenu({
       top: Math.max(8, Math.min(at.y, innerHeight - h - 8)),
     });
     el.querySelector<HTMLElement>("[role=menuitem]:not([aria-disabled=true])")?.focus();
-  }, [at]);
+  }, [at, snooze]);
   useEffect(() => {
     const away = (e: Event) => {
       if (!box.current?.contains(e.target as Node)) close();
@@ -103,6 +114,24 @@ export function ThreadMenu({
         items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
       }}
     >
+      {snooze ? <>
+        {item(icons.resume, "Tomorrow at 9 AM", () => wake(morning(false)))}
+        {item(icons.resume, "Next business day at 9 AM", () => wake(morning(true)))}
+        <label className="wake-time">Custom time
+          <input type="datetime-local" value={custom} onChange={e => setCustom(e.target.value)} />
+          <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
+        </label>
+        {item(icons.pin, "Set reminder", () => wake(new Date(custom)), {
+          disabled: !(new Date(custom).getTime() > Date.now()),
+        })}
+        {item(null, "Back", () => setSnooze(false), {keep:true})}
+      </> : <>
+      {s.snoozed_until ? <>
+        <div className="wake-time"><strong>{s.title}</strong>Until {new Date(s.snoozed_until * 1000).toLocaleString()}</div>
+        {item(icons.resume, "Unsnooze", () => act?.(s.id, "snooze", null))}
+      </> : item(icons.resume, "Snooze…", () => setSnooze(true), {
+        keep:true, disabled:["Approval needed", "failed", "over budget"].includes(s.status),
+      })}
       {item(icons.pin, s.pinned ? "Unpin" : "Pin to top", () => act?.(s.id, "pin", !s.pinned))}
       {item(icons.rename, "Rename", () => rename(s.id))}
       <hr />
@@ -120,6 +149,7 @@ export function ThreadMenu({
         confirmDelete ? run(() => act?.(s.id, "delete")) : () => setConfirm(true),
         { danger: true, disabled: active || s.status === "detached", keep: true },
       )}
+      </>}
     </div>
   );
 }
