@@ -115,8 +115,6 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .sidebar nav a small,.sidebar nav button small {display:block;margin-block-start:3px;font-size:11px;color:var(--mut)}
 .sidebar nav a[data-running=true] {border-color:color-mix(in srgb,var(--acc) 40%,var(--line));background:color-mix(in srgb,var(--acc) 6%,var(--panel))}
 .sidebar .empty-conversations {padding:6px 8px;color:var(--mut);font-size:12px}
-.workspace-page .sidebar footer {margin-block-start:auto;border-block-start:1px solid var(--line);padding:16px 8px 0;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut)}
-.local-dot {width:6px;height:6px;border-radius:50%;background:var(--acc);flex:none}
 .workspace-page .topbar {padding:24px 28px 20px;min-height:88px}
 .workspace-page h1 {font-size:18px;line-height:1.4;font-weight:600}
 .workspace-page .topbar p {font-size:12px;line-height:1.5}
@@ -182,7 +180,6 @@ button:disabled {cursor:not-allowed;opacity:.5}
   .sidebar .sidebar-section nav {flex-direction:row;max-height:none;overflow:auto;gap:6px}
   .sidebar nav a,.sidebar nav button {flex:0 0 180px}
   .sidebar .sidebar-section h3 {margin-inline:0}
-  .workspace-page .sidebar footer {display:none}
   .workspace-page .topbar {padding-block:20px 16px}
   .workspace-page .tabs button,.workspace-page .tabs a {padding-inline:12px}
   .workspace-page .working-area {display:block}
@@ -497,7 +494,7 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .workspace-page .composer-tools #send {margin-inline-start:auto}
 .workspace-page #scene {border-radius:19px}
 #run-status[data-live=true] {color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent);border-color:transparent}
-#run-status[data-live=true]::before,.workspace-page .local-dot {background:var(--ok)}
+#run-status[data-live=true]::before {background:var(--ok)}
 .workspace-page .right-pane,.workspace-page .conversation {background:var(--bg2)}
 .workspace-page.logs-mode #console,.workspace-page #full-log pre,.workspace-page .event time {font-family:var(--mono)}
 .workspace-page .log-tools,.workspace-page #full-log:not(:empty),.workspace-page #log-empty {padding:18px;background:var(--panel);border-radius:20px;box-shadow:var(--raised-shadow)}

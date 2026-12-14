@@ -1469,7 +1469,8 @@ def test_nothing_a_build_wrote_becomes_markup_a_style_or_a_link(site, demo, monk
           if (/zq9/.test(a.value) && !/^(title|aria-label)$/.test(a.name)) found.push(e.tagName + " " + a.name + "=" + a.value.slice(0, 40));
         }
       }
-      if (all("script").length !== 3) found.push("scripts: " + all("script").length);
+      const scripts = all("script").map(s => s.getAttribute("src"));
+      if (scripts.join(",") !== "/theme.js,/ui.js,/settings.js,/room.js") found.push("scripts: " + scripts);
       return found;
     };
     out.bad = []; out.text = "";

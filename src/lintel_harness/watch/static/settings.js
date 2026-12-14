@@ -71,7 +71,7 @@
   }
   function reset() {
     if (!confirm("Restore device defaults? Your saved themes will be kept.")) return;
-    Object.assign(v, defaults, { palette: "Lintel", mode: "dark" });
+    Object.assign(v, defaults, { picks: { light: "Lintel", dark: "Lintel" }, mode: "dark" });
     persist("reset");
   }
   const dialog = h(
@@ -179,7 +179,9 @@
       throw Error("Choose a unique name and two six-digit hex colors.");
     if (old) v.custom.splice(v.custom.indexOf(old), 1, t);
     else v.custom.push(t);
-    v.palette = t.name;
+    if (old) {
+      for (const mode of ["light", "dark"]) if (v.picks[mode] === old.name) v.picks[mode] = t.name;
+    } else v.picks[document.documentElement.dataset.theme] = t.name;
     persist("palette");
     draw();
   }
@@ -246,28 +248,34 @@
       "div.tiles.gallery",
       themes().map((t) => {
         const pick = h(
-          "button.pick",
-          { "aria-label": t.name, "aria-pressed": String(v.palette === t.name) },
-          h(
-            "div.swatches",
-            ["light", "dark"].map((k) => {
-              const swatch = h("span." + k, h("i"), h("b"), h("em"));
-              for (const [key, value] of Object.entries(paletteColors(t.name, k)))
-                swatch.style.setProperty("--sample-" + key, value);
-              return swatch;
-            })
-          ),
-          h("span", t.name)
+          "div.swatches",
+          ["light", "dark"].map((mode) => {
+            const label = t.name + " " + mode;
+            const swatch = h(
+              "button.pick." + mode,
+              {
+                "aria-label": label,
+                title: "Use " + t.name + " in " + mode + " mode",
+                "aria-pressed": String(v.picks[mode] === t.name),
+              },
+              icon(mode === "light" ? "sun" : "moon"),
+              icon("ok")
+            );
+            for (const [key, value] of Object.entries(paletteColors(t.name, mode)))
+              swatch.style.setProperty("--sample-" + key, value);
+            swatch.onclick = () => {
+              v.picks[mode] = t.name;
+              persist("palette");
+              for (const b of dialog.querySelectorAll(".pick." + mode))
+                b.setAttribute("aria-pressed", String(b === swatch));
+            };
+            return swatch;
+          })
         );
-        pick.onclick = () => {
-          v.palette = t.name;
-          persist("palette");
-          for (const b of dialog.querySelectorAll(".pick"))
-            b.setAttribute("aria-pressed", String(b === pick));
-        };
         return h(
           "div.tile",
           pick,
+          h("span.tile-name", t.name),
           h(
             "div.actions",
             action("Duplicate " + t.name, () => edit(t), "duplicate"),
@@ -280,7 +288,8 @@
                     () => {
                       if (!confirm("Delete " + t.name + "?")) return;
                       v.custom = v.custom.filter((x) => x !== t);
-                      if (v.palette === t.name) v.palette = "Lintel";
+                      for (const mode of ["light", "dark"])
+                        if (v.picks[mode] === t.name) v.picks[mode] = "Lintel";
                       persist("palette");
                       draw();
                     },
@@ -333,7 +342,12 @@
         h(
           "h2",
           "Themes",
-          action("Create theme", () => edit(themes().find((t) => t.name === v.palette)), "edit", true),
+          action(
+            "Create theme",
+            () => edit(themes().find((t) => t.name === v.picks[document.documentElement.dataset.theme])),
+            "edit",
+            true
+          ),
           action("Add theme", () => file.click())
         ),
         gallery()

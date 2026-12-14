@@ -53,7 +53,7 @@
     },
   };
   const fields = {
-    density: ["Comfortable", "Compact"],
+    density: ["Compact", "Comfortable"],
     recent: [6, 3, 10, 20],
     details: true,
     motion: true,
@@ -101,16 +101,22 @@
       )
         values[k] = x;
     }
+    if (!data.picks) values.density = defaults.density;
     values.custom = [];
     for (const t of Array.isArray(data.custom) ? data.custom : []) {
       if (valid(t) && !Object.hasOwn(palettes, t.name) && !values.custom.some((c) => c.name === t.name))
         values.custom.push({ name: t.name, light: t.light, dark: t.dark });
     }
-    values.palette =
-      typeof data.palette === "string" &&
-      (Object.hasOwn(palettes, data.palette) || values.custom.some((c) => c.name === data.palette))
-        ? data.palette
-        : "Lintel";
+    // Migrate the original shared selection to both schemes on first load.
+    values.picks = {};
+    for (const mode of ["light", "dark"]) {
+      const name = data.picks?.[mode] ?? data.palette;
+      values.picks[mode] =
+        typeof name === "string" &&
+        (Object.hasOwn(palettes, name) || values.custom.some((c) => c.name === name))
+          ? name
+          : "Lintel";
+    }
     values.mode = document.cookie.match(/(?:^|; *)room=(light|dark|system)(?:;|$)/)?.[1] || "dark";
   }
   function paletteColors(name, mode) {
@@ -147,7 +153,8 @@
     root.dataset.theme = mode;
     root.dataset.density = v.density;
     for (const k of ["details", "motion", "wrap", "status"]) root.dataset[k] = v[k];
-    const colors = v.palette === "Lintel" ? {} : paletteColors(v.palette, mode);
+    const name = v.picks[mode];
+    const colors = name === "Lintel" ? {} : paletteColors(name, mode);
     for (const k of Object.keys(graphite.dark)) root.style.setProperty("--" + k, colors[k] || "");
     const vars = {
       sans: v.font === "System" ? "" : v.font + ", sans-serif",

@@ -42,16 +42,18 @@ def test_header_on_each_surface(monkeypatch, tmp_path, site, path, section):  # 
 @in_a_browser
 def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
     seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
-        out.footer = !flat(q(".sidebar footer")) && !!q(".local-dot");
+        out.footer = !q(".sidebar footer,.local-dot") && !!q("#connection");
         const input = (el, value) => { el.value = value; el.dispatchEvent(new Event("input")); };
         q("#prompt").value = "keep my draft";
         q("#open-settings").click();
         q("[data-theme-choice=dark]").click();
-        q(".pick[aria-label=Graphite]").click();
+        q('.pick[aria-label="Graphite dark"]').click();
         const bg = () => d().documentElement.style.getPropertyValue("--bg");
         out.dark = bg().includes("0.19168");
         q("[data-theme-choice=light]").click();
-        out.light = bg().includes("oklch") && !bg().includes("0.19168");
+        out.light = !bg() && q('.light.pick[aria-pressed=true]').ariaLabel === "Lintel light";
+        q('.pick[aria-label="Patina light"]').click();
+        out.square = all(".pick").every(b => b.offsetHeight === b.offsetWidth);
         input(q(".settings-search input"), "Enter to send");
         q("[data-pref=enter]").click();
         q("#settings-close").click();
@@ -60,17 +62,18 @@ def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
         out.newline = q("#prompt").dispatchEvent(e);
         await new Promise(resolve => { f.onload = resolve; f.src = "/logs"; });
         q("#open-settings").click();
-        out.saved = q(".pick[aria-pressed=true]").ariaLabel === "Graphite" &&
+        out.saved = q(".dark.pick[aria-pressed=true]").ariaLabel === "Graphite dark" &&
+          q(".light.pick[aria-pressed=true]").ariaLabel === "Patina light" &&
           !f.contentWindow.Lintel.values.enter;
         q('[aria-label="Duplicate Amethyst"]').click();
         q("#theme-editor input").value = "Violet";
         q("#theme-editor button[type=submit]").click();
-        out.created = q(".pick[aria-pressed=true]").ariaLabel;
+        out.created = q(".light.pick[aria-pressed=true]").ariaLabel;
         out.safe = !f.contentWindow.Lintel.valid({name:"bad",dark:"url(x)",light:"#ffffff"});
         f.contentWindow.confirm = () => true;
         q('[aria-label="Restore device defaults"]').click();
         out.reset = !bg() && f.contentWindow.Lintel.values.enter &&
-          !!q('.pick[aria-label="Violet"]');
+          !!q('.pick[aria-label="Violet light"]');
     """)
     assert seen == dict(footer=True, dark=True, light=True, draft="keep my draft",
-                        newline=True, saved=True, created="Violet", safe=True, reset=True)
+                        newline=True, saved=True, created="Violet light", square=True, safe=True, reset=True)

@@ -3,8 +3,6 @@ body, #settings .setting-row, #settings .sample, .workspace-page .message .messa
 #settings .setting-row:has(select) {flex-wrap:wrap}
 html[data-motion=false] * {transition:none!important;animation:none!important}
 html[data-details=false] #sessions small,html[data-status=false] .message-meta span {display:none}
-html[data-density=Compact] .sidebar :is(button,a),html[data-density=Compact] #composer {padding-block:5px;min-height:30px}
-html[data-density=Compact] .sidebar {gap:8px}
 .workspace-page :is(#messages,#composer) {width:100%;max-width:var(--chat-width);margin-inline:auto}
 .workspace-page #preview-frame-wrap.mobile {width:var(--preview-size)}
 .workspace-page #composer,body dialog:not(#settings),.builds-page .sheet {background:color-mix(in srgb,var(--panel) var(--glass-alpha),transparent)}
@@ -57,19 +55,18 @@ html[data-wrap=false] body :is(pre,pre code,.event) {white-space:pre;overflow:au
 .mock em {right:5%;top:9%;height:44%;width:20%;border:1px solid;box-shadow:0 2px 6px #0002;background:radial-gradient(circle at 16% 20%,#47cb98 3%,transparent 4%),radial-gradient(circle at 16% 50%,#9291fa 3%,transparent 4%),radial-gradient(circle at 16% 80%,#f4bd53 3%,transparent 4%),linear-gradient(currentColor,currentColor) center 20%/45% 5% no-repeat,linear-gradient(currentColor,currentColor) center/45% 5% no-repeat,linear-gradient(currentColor,currentColor) center 80%/45% 5% no-repeat}
 .mock u {bottom:8%;left:26%;right:6%;height:15%;border:1px solid;background:radial-gradient(circle at 94% 50%,#7977f7 3%,transparent 4%),linear-gradient(currentColor,currentColor) 8% center/32% 25% no-repeat}
 .gallery {gap:9px}
-.tile {position:relative}
-#settings .tile .pick {display:block;padding:20px 12px 12px;text-align:left;width:100%;border:0}
-.pick>span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:30px}
-.tile:has(.actions button:nth-child(2)) .pick>span {margin-right:98px}
-.swatches {display:flex;gap:0;margin-bottom:11px;border:1px solid var(--edge);border-radius:7px;overflow:hidden}
-.swatches span {position:relative;display:block;flex:1;background:var(--sample-bg);height:66px;overflow:hidden}
-.swatches span:before {content:"";position:absolute;inset:11px -1px -8px 13%;background:var(--sample-panel);border:1px solid color-mix(in srgb,var(--sample-ink) 12%,transparent);border-radius:6px 0 0;box-shadow:0 2px 6px #0001}
-.swatches :is(i,b,em) {position:absolute;border-radius:3px;background:var(--sample-acc);left:23%;height:5px;top:22px;width:34%}
-.swatches b {background:var(--sample-ink);opacity:.7;width:55%;top:34px;height:3px}
-.swatches em {top:43px;width:43%;height:3px;background:var(--sample-ink);opacity:.35;box-shadow:0 9px var(--sample-ink)}
-#settings .tile .pick[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--acc)}
-#settings .tile .pick:hover {background:var(--bg2)}
-#settings .tile .pick {padding-top:12px}
+.tile {position:relative;padding:17px 12px 12px}
+.tile-name {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:24px}
+.tile:has(.actions button:nth-child(2)) .tile-name {margin-right:98px}
+.swatches {display:flex;justify-content:center;gap:clamp(10px,1.4vw,22px);margin-bottom:15px}
+#settings .gallery .tile button.pick {display:block;position:relative;width:min(43%,66px);aspect-ratio:1;border-radius:10px;padding:0;min-height:0;
+color:var(--sample-ink);border:1px solid color-mix(in srgb,var(--sample-ink) 12%,transparent);
+background:linear-gradient(135deg,transparent 48%,color-mix(in srgb,var(--sample-acc) 42%,var(--sample-panel)) 48% 66%,var(--sample-acc) 66%),linear-gradient(135deg,var(--sample-panel),var(--sample-bg));box-shadow:0 2px 3px #0001}
+#settings .gallery .tile button.pick[aria-pressed=true] {outline:2px solid var(--acc);outline-offset:3px}
+#settings .gallery .tile button.pick:is(:hover,:focus-visible) {box-shadow:0 0 0 2px var(--mut)}
+#settings .pick svg {position:absolute;left:10%;top:10%;width:29%;height:29%}
+#settings .pick svg:last-child {left:auto;top:auto;right:-4px;bottom:-4px;background:var(--ink);color:var(--panel);width:18px;height:18px;padding:2px;border-radius:5px;stroke-width:3}
+#settings .pick[aria-pressed=false] svg:last-child {display:none}
 .actions {position:absolute;right:8px;bottom:10px;gap:0}
 .setting-row {display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;min-height:67px}
 .setting-row+.setting-row {border-top:1px solid var(--edge)}
@@ -105,6 +102,29 @@ html[data-wrap=false] body :is(pre,pre code,.event) {white-space:pre;overflow:au
 
 .setting-row {flex-wrap:wrap;padding:12px}
 .setting-row:has(input[type=checkbox]) {flex-wrap:nowrap}
-#settings .tile:has(.actions button:nth-child(2)) .pick {padding-bottom:40px}
-.tile:has(.actions button:nth-child(2)) .pick>span {margin-right:0}
+#settings .tile:has(.actions button:nth-child(2)) {padding-bottom:40px}
+.tile:has(.actions button:nth-child(2)) .tile-name {margin-right:0}
+}
+
+/* Compact desktop layout keeps phone controls at their normal touch sizes. */
+@media(min-width:1000px) {
+  html[data-density=Compact] {--header-height:48px;--control-height:34px;--control-radius:9px}
+  html[data-density=Compact] .workspace-page {
+    & .shell {grid-template-columns:214px minmax(0,1fr)}
+    & .sidebar {padding:15px 12px;gap:10px}
+    & .sidebar-heading p {display:none}
+    & .sidebar-heading h2 {font-size:16px}
+    & #work-list {margin-top:6px;gap:12px}
+    & .sidebar :is(button,a),& .tabs :is(button,a),& .composer-tools button,& .panel-heading button {min-height:32px;padding-block:5px}
+    & .topbar {padding:10px 16px 6px;min-height:54px}
+    & .topbar h1,& .panel-heading h2 {font-size:18px}
+    & .tabs {padding:0 16px 8px}
+    & .working-area {margin:0 9px 9px;gap:9px}
+    & .right-pane,& .conversation {padding:12px 16px;border-radius:15px}
+    & .message {padding-block:8px}
+    & .message .message-meta {min-height:28px}
+    & #composer {padding:10px 13px;border-radius:16px}
+    & #prompt {height:68px;min-height:54px}
+    & .composer-hint {margin-top:5px}
+  }
 }
