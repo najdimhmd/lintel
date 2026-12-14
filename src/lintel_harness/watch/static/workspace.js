@@ -165,6 +165,18 @@
         const button = el("button", "Copy"); button.onclick = handle(() => copy(message.text));
         meta.append(el("strong", message.role === "user" ? "You" : "Assistant"), el("span", message.status), button);
         box.append(meta, messageBody(message));
+        if (!logs && message.text) {
+          const mine = message.role === "user";
+          const reuse = el("button", mine ? "Reuse prompt" : "Quote reply", "reuse-text");
+          reuse.onclick = () => {
+            const input = $("prompt");
+            const text = mine ? message.text : message.text.replace(/^/gm, "> ") + "\n\n";
+            input.value += (input.value ? "\n\n" : "") + text;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+          };
+          meta.insertBefore(reuse, button);
+        }
         if (message.project_id) {
           const link = el("a", "Open milestone workshop ↗", "file");
           link.href = "/p/" + encodeURIComponent(message.project_id);
