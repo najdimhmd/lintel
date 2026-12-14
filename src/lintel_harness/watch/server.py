@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from ..config import shipped
 from . import data
+from .chat import format_message
 from .studio import Studio, local_url
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -244,7 +245,13 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     self._json({"sessions": studio.listing(), "token": token,
                                 "skills": studio.skills()})
                 elif len(parts) == 3:
-                    self._json(studio.session(parts[2]))
+                    session = studio.session(parts[2])
+                    if query.get("format") == ["markdown"]:
+                        for message in session["messages"]:
+                            text = message.get("text", "")
+                            if 0 < len(text) <= 50_000:
+                                message["formatted"] = format_message(text)
+                    self._json(session)
                 elif len(parts) == 4 and parts[3] == "changes":
                     self._json(studio.changes(parts[2]))
                 elif len(parts) == 5 and parts[3] == "events":

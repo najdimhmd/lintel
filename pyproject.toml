@@ -23,6 +23,7 @@ dependencies = [
     "openai>=1.40",
     "jsonschema>=4.20",
     "markdownify>=0.13",
+    "markdown-it-py>=3",
     "beautifulsoup4>=4.12",
     "ruff>=0.6",
     "pyflakes>=3.2",

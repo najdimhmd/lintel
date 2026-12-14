@@ -121,6 +121,7 @@
   async function choose(id, creating = false) {
     $("browse-work").setAttribute("aria-expanded", "false");
     watchingId = null;
+    historyIndex = -1;
     const firstDraft = creating && !sid && !logs;
     if (projectId || (logs && creating)) { location.href = (creating ? "/workspace" : "/logs") + "?session=" + id; return; }
     if (sid !== id && !firstDraft) resetProjectOptions();
@@ -133,6 +134,29 @@
     if (selectedView !== "workspace") setView("workspace");
     $("changes-output").textContent = "Select Changes to inspect this conversation.";
     await refresh(); sidebar();
+  }
+  const proseTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "s",
+    "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td"]);
+  function messageBody(message) {
+    const plain = () => el("div", message.text, "message-text");
+    if (!message.formatted) return plain();
+    const body = el("div", null, "message-text chat-prose");
+    let parent = body;
+    for (const [kind, value, start] of message.formatted) {
+      if (kind === "open" && proseTags.has(value)) {
+        const child = el(value);
+        if (value === "ol" && start != null) child.start = start;
+        parent.append(child); parent = child;
+      } else if (kind === "close" && parent !== body) parent = parent.parentNode;
+      else if (kind === "text") parent.append(value);
+      else if (kind === "code") parent.append(el("code", value));
+      else if (kind === "block") {
+        const pre = el("pre"); pre.append(el("code", value)); parent.append(pre);
+      } else if (kind === "break") parent.append(el("br"));
+      else if (kind === "rule") parent.append(el("hr"));
+      else return plain();
+    }
+    return parent === body ? body : plain();
   }
   function renderSession(next) {
     state = next;
@@ -157,7 +181,19 @@
         const box = el("article", null, "message " + message.role), meta = el("div", null, "message-meta");
         const button = el("button", "Copy"); button.onclick = handle(() => copy(message.text));
         meta.append(el("strong", message.role === "user" ? "You" : "Assistant"), el("span", message.status), button);
-        box.append(meta, el("div", message.text, "message-text"));
+        box.append(meta, messageBody(message));
+        if (!logs && message.text) {
+          const mine = message.role === "user";
+          const reuse = el("button", mine ? "Reuse prompt" : "Quote reply", "reuse-text");
+          reuse.onclick = () => {
+            const input = $("prompt");
+            const text = mine ? message.text : message.text.replace(/^/gm, "> ") + "\n\n";
+            input.value += (input.value ? "\n\n" : "") + text;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+            input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+          };
+          meta.insertBefore(reuse, button);
+        }
         if (message.project_id) {
           const link = el("a", "Open milestone workshop ↗", "file");
           link.href = "/p/" + encodeURIComponent(message.project_id);
@@ -199,7 +235,7 @@
     if (projectId) { await projectLogs(); return; }
     const id = sid;
     if (id) {
-      const next = await api("/api/workspace/" + id);
+      const next = await api("/api/workspace/" + id + (logs ? "" : "?format=markdown"));
       if (sid !== id) return;
       renderSession(next);
       const pid = next.messages.find(m => m.id === runKey)?.project_id;
@@ -820,7 +856,31 @@
     } finally { busy = false; $("send").disabled = false; }
   });
   $("prompt").oninput = handle(async () => { requestId = uid(); await saveDraft(); });
-  $("prompt").onkeydown = event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); } };
+  let historyIndex = -1;
+  $("prompt").addEventListener("input", () => { historyIndex = -1; });
+  $("prompt").addEventListener("keydown", event => {
+    const input = event.currentTarget;
+    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+        !["ArrowUp", "ArrowDown"].includes(event.key) || input.selectionStart !== input.selectionEnd) return;
+    const prompts = (state?.messages || []).filter(m => m.role === "user").reverse();
+    const up = event.key === "ArrowUp";
+    if (historyIndex < 0 && (input.value || !up)) return;
+    if (historyIndex >= 0 && (input.value !== prompts[historyIndex]?.text ||
+        input.selectionStart !== input.value.length)) { historyIndex = -1; return; }
+    const index = historyIndex + (up ? 1 : -1);
+    if (index >= prompts.length) return;
+    event.preventDefault();
+    input.value = prompts[index]?.text || "";
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    historyIndex = index;
+  });
+  $("prompt").onkeydown = event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
+        event.shiftKey || event.altKey || event.defaultPrevented) return;
+    event.preventDefault();
+    if (!event.repeat && $("prompt").value.trim()) $("composer").requestSubmit();
+  };
   $("attach").onclick = () => $("files").click(); $("files").onchange = handle(async () => { await addFiles($("files").files); $("files").value = ""; });
   $("prompt").onpaste = handle(async event => { if (event.clipboardData.files.length) { event.preventDefault(); await addFiles(event.clipboardData.files); } });
   $("composer").ondragover = event => { event.preventDefault(); $("composer").classList.add("dragging"); };

@@ -1786,6 +1786,7 @@ def test_parallel_stations_match_started_tools(monkeypatch, tmp_path, site, demo
             dict(type="tool_start", turn=1, index=2, call_id="read", name="read_file",
                  arguments={"path": "booking.py"}))
     seen = drive(monkeypatch, tmp_path, site, f"/p/{PLANES}", """
+        await until(() => all(".call.going").length === 2);
         out.active = all(".spot.on").map(el => el.dataset.p).sort();
         out.tests = flat(q(".p-bench .plate b"));
         out.terminal = flat(q(".p-terminal .plate b"));
