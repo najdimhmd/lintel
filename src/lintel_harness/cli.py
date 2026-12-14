@@ -11,6 +11,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from . import __version__
 from .config import ActionSpace, Approval, HarnessConfig, ModelConfig, Tier, shipped
 from .environments.base import withhold_env
 
@@ -505,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     FROM_FILE[:] = load_env_file()  # before the options: their defaults read LINTEL_MODEL
     withhold_named_key()
     ap = argparse.ArgumentParser(prog="lintel", description=__doc__)
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd")
 
     for name, help_text in (
