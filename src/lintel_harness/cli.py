@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import errno
 import math
-import hashlib
 import json
 import os
 import re
@@ -292,10 +291,8 @@ def cmd_project(a: argparse.Namespace) -> int:
 
     try:
         plan = load_plan(Path(a.plan))
-        ws_id = hashlib.sha256(os.path.realpath(a.workspace).encode()).hexdigest()[:8]
-        state_home = Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")).expanduser()
-        out = Path(a.out) if a.out else state_home / "lintel" / "projects" / (
-            re.sub(r"[^A-Za-z0-9._-]+", "-", plan.name) + f"-{ws_id}")
+        from .parallel import project_folder
+        out = Path(a.out) if a.out else project_folder(Path(a.workspace), plan.name)
         from .watch.studio import read_json
 
         saved = read_json(out / "state.json")
@@ -601,6 +598,26 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("-v", "--verbose", action="store_true")
     add_model_args(e)
     e.set_defaults(fn=cmd_eval)
+
+    from .parallel import cmd_parallel, cmd_report
+
+    report = sub.add_parser("morning", help="summarize a batch (defaults to the latest)")
+    report.add_argument("batch", nargs="?", type=Path)
+    report.set_defaults(fn=cmd_report)
+    parallel = sub.add_parser("parallel", aliases=["autopilot"],
+                              help="build independent plans in separate Git worktrees")
+    parallel.add_argument("plans", nargs="+", type=Path)
+    parallel.add_argument("-w", "--workspace", type=Path, default=Path("."))
+    parallel.add_argument("-j", "--jobs", type=int, default=2,
+                          help="simultaneous builds (default 2)")
+    parallel.add_argument("--dry-run", action="store_true",
+                          help="validate plans and show the base commit")
+    parallel.add_argument("--yes", action="store_true", help="approve all plan checkpoints")
+    parallel.add_argument("--approval", choices=["auto"], help="allow unattended tool execution")
+    parallel.add_argument("--env", choices=["local", "docker"], default="docker")
+    parallel.add_argument("--max-cost", type=usd, help="USD threshold per plan")
+    parallel.add_argument("--budget", type=usd, help="split a batch budget equally among plans")
+    parallel.set_defaults(fn=cmd_parallel)
 
     pr = sub.add_parser("project", help="build a repo milestone by milestone from a plan file")
     pr.add_argument("plan", help="plan file (.toml or .json) listing the milestones")
