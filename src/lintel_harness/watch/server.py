@@ -100,6 +100,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                  answers: bool = False,
                  studio: Studio | None = None) -> type[BaseHTTPRequestHandler]:
     busy = threading.BoundedSemaphore(BUSY)
+    live_reload = answers and os.getenv("LINTEL_LIVE_RELOAD") == "1"
     token = secrets.token_urlsafe(24)  # handed to the page itself; an answer must carry it
 
     class Handler(BaseHTTPRequestHandler):
@@ -271,6 +272,17 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     self._json({"sessions": studio.listing(), "token": token,
                                 "skills": studio.skills(), "runtime": defaults(),
                                 "configuration": catalog.configuration()})
+                elif parts == ["api", "workspace", "deliveries"]:
+                    from ..delivery_ops import folders, report
+
+                    deliveries = []
+                    for folder in folders()[:30]:
+                        try:
+                            state = json.loads((folder / "progress.json").read_text())
+                            deliveries.append(report(folder, state))
+                        except (OSError, ValueError, KeyError, TypeError):
+                            continue
+                    self._json({"deliveries": deliveries})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
                     session["memory"] = studio.memory(parts[2])
@@ -382,17 +394,27 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 return origin == "null"
             return urlsplit(origin).netloc != (self.headers.get("Host") or "").lower()
 
+        def _page(self, name: str, policy: str = CSP) -> None:
+            body = _read(STATIC / name) or b""
+            if live_reload:
+                body = body.replace(b"</body>", b'<script src="/_dev/live.js"></script></body>')
+            self._send(200, body, "text/html; charset=utf-8", policy)
+
         def _route(self) -> None:
             url = urlsplit(self.path)
             path, query = unquote(url.path), parse_qs(url.query)
             parts = [p for p in path.split("/") if p]
-            if parts[:2] == ["api", "workspace"]:
+            if live_reload and path == "/_dev/live.js":
+                self._file(STATIC / "live.js")
+            elif live_reload and path == "/_dev/assets":
+                files = [*PAGES.values(), STATIC / "index.html", STATIC / "workspace.html"]
+                self._json({p.name: str(p.stat().st_mtime_ns) for p in files if p.is_file()})
+            elif parts[:2] == ["api", "workspace"]:
                 self._workspace_get(parts, query)
             elif path in ("/workspace", "/logs"):
-                body = _read(STATIC / "workspace.html")
                 policy = CSP + ("; frame-src 'self' http://localhost:* http://127.0.0.1:* "
                                 "https://localhost:* https://127.0.0.1:* http://[::1]:*")
-                self._send(200, body or b"", "text/html; charset=utf-8", policy)
+                self._page("workspace.html", policy)
             elif parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
                     self._json({"root": str(base), **data.listing(base),
@@ -425,7 +447,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
             elif dev and path == "/_audit.html":
                 self._file(KIT / "audit.html", audit=True)
             elif path == "/" or (len(parts) == 2 and parts[0] == "p" and data.SAFE.match(parts[1])):
-                self._file(STATIC / "index.html")
+                self._page("index.html")
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
 
