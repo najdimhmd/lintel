@@ -204,3 +204,115 @@ def test_feedback_uses_current_and_original_limits(monkeypatch, previous, curren
     monkeypatch.setenv("LINTEL_EXECUTION", "docker")
     assert Studio.feedback_options(original)["approval"] != "auto"
     assert original["options"]["approval"] == previous
+
+
+def preview_session(tmp_path):
+    from lintel_harness.delivery import launch
+
+    ws = tmp_path / "web"
+    ws.mkdir()
+    (ws / "index.html").write_text("Welcome")
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(ws)})
+    run = "a" * 32
+    options = studio.options({"mode": "project", "execution": "docker", "approval": "interactive"})
+    state.update(status="completed", current=run, messages=[
+        {"id": run, "role": "user", "options": options},
+        {"id": "b" * 32, "role": "assistant", "run": run,
+         "delivery": {"preview_command": launch(ws, True)}}])
+    studio.save(state)
+    return studio, state, {"action": "start", "run": run}
+
+
+def test_preview_requires_latest_docker_project_and_current_command(tmp_path):
+    studio, state, body = preview_session(tmp_path)
+    sid = state["id"]
+    with pytest.raises(ValueError, match="latest"):
+        studio.preview_action(sid, {**body, "run": "old"})
+    for key, value in [("approval", "deny"), ("execution", "local"), ("mode", "task")]:
+        options = state["messages"][0]["options"]
+        previous = options[key]
+        options[key] = value
+        studio.save(state)
+        with pytest.raises(ValueError, match="No Docker preview"):
+            studio.preview_action(sid, body)
+        options[key] = previous
+    studio.save(state)
+    (Path(state["workspace"]) / "index.html").unlink()
+    with pytest.raises(ValueError, match="changed"):
+        studio.preview_action(sid, body)
+    assert not studio.previews
+
+
+def test_preview_missing_container_never_downloads(tmp_path, monkeypatch):
+    studio, state, body = preview_session(tmp_path)
+    calls = []
+    monkeypatch.setattr(backend, "docker", lambda *args, **kw: calls.append(args[0]) or "")
+    sid = state["id"]
+    studio.preview_action(sid, body)
+    studio.previews[sid].worker.join(timeout=3)
+    result = studio.preview_status(sid, body["run"])
+    assert calls == ["ps"] and result["state"] == "error"
+    assert "missing" in result["message"]
+
+
+def test_stop_preview_during_start_and_repeated_clicks(tmp_path, monkeypatch):
+    from lintel_harness.watch.preview import Preview
+
+    ready = threading.Event()
+    release = threading.Event()
+    studio, state, body = preview_session(tmp_path)
+    sid = state["id"]
+
+    def wait(self):
+        ready.set()
+        release.wait(5)
+        self.status = {"state": "stopped"}
+
+    monkeypatch.setattr(Preview, "_serve", wait)
+    try:
+        studio.preview_action(sid, body)
+        assert ready.wait(2)
+        first = studio.previews[sid]
+        studio.preview_action(sid, body)
+        assert studio.previews[sid] is first
+        with pytest.raises(ValueError, match="preview"):
+            studio.remove(sid)
+        state["queue"] = ["c" * 32]
+        studio.save(state)
+        studio.preview_action(sid, {**body, "action": "stop"})
+        assert studio.preview_status(sid, body["run"])["state"] == "stopping"
+    finally:
+        release.set()
+        studio.close()
+    assert not first.worker.is_alive()
+
+
+@pytest.mark.skipif(os.getenv("LINTEL_DOCKER_TEST") != "1", reason="opt-in live Docker engine")
+def test_real_preview_ready_stops_before_next_build_and_on_shutdown(tmp_path):
+    from urllib.request import urlopen
+
+    studio, state, body = preview_session(tmp_path)
+    workspace, sid = state["workspace"], state["id"]
+    name = backend.project_name(workspace, runtime.IMAGE)
+    try:
+        backend.ProjectContainer(runtime.IMAGE, workspace, lambda *_: True).close()
+        for index in range(2):
+            studio.preview_action(sid, body)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                result = studio.preview_status(sid, body["run"])
+                if result["state"] != "starting":
+                    break
+                time.sleep(0.1)
+            assert result["state"] == "ready", result
+            with urlopen(result["url"], timeout=3) as response:
+                assert response.read() == b"Welcome"
+            if index == 0:
+                studio.stop_previews(workspace)
+            else:
+                studio.close()
+            assert backend.docker("inspect", "--format", "{{.State.Running}}", name) == "false"
+    finally:
+        studio.close()
+        subprocess.run(["docker", "rm", "-f", name], check=False)

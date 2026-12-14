@@ -25,7 +25,12 @@ export interface Message {
   text: string;
   formatted?: [string, string, number?][];
   project_id?: string;
-  delivery?: { title: string; command: string; budget: string; runtime?: string };
+  retry_final?: boolean | string;
+  delivery?: {
+    title: string; command: string; budget: string; runtime?: string;
+    preview_command?: string;
+    preview?: { state: string; url?: string; message?: string };
+  };
   attachments?: { name: string; file: string; type: string }[];
 }
 

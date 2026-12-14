@@ -1251,3 +1251,20 @@ input:not([dir]),textarea:not([dir]) {direction:ltr;text-align:start}
 .delivery textarea {width:100%;border-radius:14px;resize:vertical;font:15px/1.5 var(--sans)}
 .delivery small {color:var(--mut)}
 .delivery button {justify-self:start;border-radius:18px}
+.delivery summary {cursor:pointer;color:var(--mut);font:550 13px/1.6 var(--sans)}
+.preview-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.preview-actions a {font-size:13px;color:var(--acc);padding:5px}
+.preview-info {display:flex;align-items:center;gap:7px;color:var(--mut);margin:10px 0;overflow-wrap:anywhere;font:13px/1.5 var(--sans)}
+.preview-info[data-status=ready]::before,.preview-info[data-status=starting]::before,.preview-info[data-status=reconnecting]::before {content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.preview-info[data-status=error],.delivery [role=alert] {color:var(--warn)}
+@media (prefers-reduced-motion:no-preference) {
+  .preview-info:is([data-status=starting],[data-status=reconnecting])::before {background:var(--acc);animation:run-pulse 1s ease-in-out infinite}
+}
+.workspace-page .conversation .message .delivery button {margin:0}
+.workspace-page .conversation .message .delivery textarea {box-sizing:border-box;min-height:72px;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.workspace-page .conversation .message .delivery textarea:focus {border-color:var(--acc);outline:2px solid color-mix(in srgb,var(--acc) 18%,transparent)}
+.workspace-page .delivery form {padding-top:8px}
+.workspace-page .delivery form label {margin:0;color:var(--ink);font-weight:500}
+#preview-panel[data-managed=true] :is(#preview-form,.preview-tools + .hint) {display:none}
+#preview-panel[data-managed=true] .preview-tools {gap:4px}
+#preview-panel[data-managed=true] .preview-tools :is(a,button) {font-size:12px;padding-inline:8px}

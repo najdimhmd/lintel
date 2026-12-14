@@ -216,6 +216,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     from ..planner import Planner
 
                     result = Planner(studio).request(body)
+                elif len(parts) == 4 and parts[3] == "retry-final":
+                    result = studio.retry_final(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "feedback":
                     result = studio.feedback(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "answer":
@@ -232,12 +234,17 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     with studio.lock:
                         studio.start(parts[2])
                         result = studio.session(parts[2])
+                elif len(parts) == 4 and parts[3] == "app-preview":
+                    result = studio.preview_action(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "preview":
                     url = local_url(str(body.get("url", "")))
                     if urlsplit(url).port == self.server.server_port:
                         raise ValueError("choose the app's port, not the workspace server's port")
                     with studio.lock:
                         result = studio.session(parts[2])
+                        active = studio.preview_status(parts[2], result.get("current"))
+                        if active["state"] in ("starting", "ready", "reconnecting", "stopping"):
+                            raise ValueError("Stop the Docker preview before opening another URL.")
                         result["preview"] = url
                         studio.save(result)
                 else:
@@ -262,6 +269,11 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     session = studio.session(parts[2])
                     if session["messages"] and session["messages"][-1].get("delivery"):
                         last = session["messages"][-1]
+                        if last["delivery"].get("preview_command"):
+                            preview = studio.preview_status(parts[2], last["run"])
+                            last["delivery"]["preview"] = preview
+                            if preview["state"] == "ready":
+                                session["preview"] = preview["url"]
                         original = next((m for m in session["messages"]
                                          if m["id"] == last.get("run")), None)
                         if original and original.get("options"):

@@ -1,5 +1,5 @@
 import {configure,setEndpoint,toggle,enabled,wasEnabled} from "./Providers"
-import {panel,offline,runConfig,runProgress} from './workspaceState'
+import {panel,offline,runConfig,runProgress,inspectorOpen} from './workspaceState'
 import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
@@ -196,6 +196,21 @@ export function startWorkspace() {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
       flushSync(()=>chat.publish({workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
+        preview: async (run,action) => {
+          if (sid !== next.id) return;
+          if (action !== "show") await api(route("/app-preview"), {run,action});
+          if (sid !== next.id) return;
+          if (action !== "stop") {
+            inspectorOpen.publish(true);
+            setView("preview");
+          }
+          await refresh();
+        },
+        retryFinal: async run => {
+          if (sid !== next.id) return;
+          await api(route("/retry-final"), {run,request_id:uid()});
+          if (sid === next.id) await refresh();
+        },
         feedback: async (run,prompt) => {
           if (sid !== next.id) return;
           await api(route("/feedback"), {run,prompt,request_id:uid()});
@@ -221,6 +236,15 @@ export function startWorkspace() {
         $("preview-status").textContent = "No address selected";
       }
     }
+    const app = next.messages.at(-1)?.delivery?.preview;
+    const managed = ["starting","reconnecting","stopping","ready"].includes(app?.state);
+    $("preview-panel").dataset.managed = String(managed);
+    if (app?.state === "stopping") $("preview-status").textContent = "Stopping…";
+    else if (app?.state === "ready") $("preview-status").textContent = "Live · " + new URL(app.url).host;
+    else if (app?.state === "starting") $("preview-status").textContent = "Starting in Docker…";
+    else if (app?.state === "reconnecting") $("preview-status").textContent = "Reconnecting…";
+    else if (app?.state === "error") $("preview-status").textContent = "Preview unavailable";
+    else if (!next.preview) $("preview-status").textContent = "No address selected";
     const key = logs ? $("log-run").value : next.current || userRuns.at(-1)?.id;
     if (logs) logState(key, "No messages in this conversation yet. Select a project or conversation with a run.");
     if (key && key !== runKey) { resetRun(); runKey = key; startStream(); }
@@ -1109,7 +1133,8 @@ export function startWorkspace() {
     clearTimeout(pollTimer);
     await poll();
     clearTimeout(pollTimer);
-    const watching = liveStatus(state?.status) || projectId || projectSnapshot?.status === "running";
+    const preview = state?.messages.at(-1)?.delivery?.preview;
+    const watching = ["starting","stopping","reconnecting"].includes(preview?.state) || liveStatus(state?.status) || projectId || projectSnapshot?.status === "running";
     pollTimer = setTimeout(schedule, document.hidden ? 10000 : watching ? 1000 : 3000);
   }
   document.addEventListener("visibilitychange", schedule);

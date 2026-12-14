@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from .. import runtime
 from ..media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
 from ..skills import CATALOG, select
+from .preview import Preview
 
 KEY = re.compile(r"^[a-f0-9]{32}$")
 ACTIVE = {"queued", "running", "stopping"}
@@ -121,6 +122,7 @@ class Studio:
         self.lock = threading.RLock()
         self.processes: dict[str, subprocess.Popen] = {}
         self.workers: set[str] = set()
+        self.previews: dict[str, Preview] = {}
         self.closed = False
 
     def folder(self, sid: str) -> Path:
@@ -252,6 +254,77 @@ class Studio:
             options["approval"] = runtime.approval(target)
         return options
 
+    def preview_status(self, sid: str, run: str):
+        with self.lock:
+            preview = self.previews.get(sid)
+            if not preview or preview.run != run:
+                return {"state": "idle"}
+            if preview.cancel.is_set() and preview.worker.is_alive():
+                return {"state": "stopping"}
+            return preview.status
+
+    def preview_action(self, sid, body):
+        from ..delivery import launch
+
+        with self.lock:
+            state = self.session(sid)
+            run = body.get("run")
+            action = body.get("action")
+            old = self.previews.get(sid)
+            if action == "stop":
+                if old and old.run == run:
+                    old.cancel.set()
+                    return {"state": "stopping"}
+                return {"state": "idle"}
+            if (not run or run != state.get("current") or action != "start"
+                    or state["status"] != "completed" or state["queue"]
+                    or state["messages"][-1].get("run") != run):
+                raise ValueError("Choose the latest completed build.")
+            if old and old.worker.is_alive():
+                return old.status
+            self.available(state, preview=True)
+            options = next(m["options"] for m in state["messages"] if m["id"] == run)
+            delivery = state["messages"][-1].get("delivery", {})
+            workspace = state["workspace"]
+            if (options.get("execution") != "docker" or options.get("mode") != "project"
+                    or options.get("approval") == "deny" or not delivery.get("preview_command")):
+                raise ValueError("No Docker preview available.")
+            command = launch(Path(workspace), True)
+            if not command or command != delivery["preview_command"]:
+                raise ValueError("The launch command changed. Rebuild before previewing.")
+            if any(p.workspace == workspace and p.worker.is_alive()
+                   for p in self.previews.values()):
+                raise ValueError("This project is already previewing in another conversation.")
+            preview = Preview(workspace, options["image"], command, run)
+            self.previews[sid] = preview
+            preview.worker.start()
+            return preview.status
+
+    def stop_previews(self, workspace):
+        with self.lock:
+            selected = [(sid, p) for sid, p in self.previews.items() if p.workspace == workspace]
+        for sid, preview in selected:
+            preview.stop()
+            with self.lock:
+                if self.previews.get(sid) is preview:
+                    del self.previews[sid]
+
+    def retry_final(self, sid, body):
+        with self.lock:
+            state = self.session(sid)
+            if any(m["id"] == body.get("request_id") for m in state["messages"]):
+                return state
+            run = body.get("run")
+            if (not run or state.get("current") != run or state["status"] != "paused"
+                    or state["queue"] or not state["messages"][-1].get("retry_final")):
+                raise ValueError("Only the latest paused Docker checks can be retried.")
+            original = next(m for m in state["messages"] if m["id"] == run)
+            options = self.feedback_options(original)
+            guided = Path(options["plan"]) if original.get("guided") else None
+            return self.submit(sid, {"prompt": "Retry final checks", "options": options,
+                                     "request_id": body.get("request_id")},
+                               guided=guided, retry_final=run)
+
     def feedback(self, sid, body):
         with self.lock:
             state = self.session(sid)
@@ -271,7 +344,7 @@ class Studio:
                                guided=guided, feedback=True)
 
     def submit(self, sid: str, body: dict, *, guided: Path | None = None,
-               feedback=False) -> dict:
+               feedback=False, retry_final=None) -> dict:
         request = body.get("request_id")
         if not isinstance(request, str) or not KEY.fullmatch(request):
             raise ValueError("a message needs a stable request id")
@@ -283,7 +356,7 @@ class Studio:
             state = self.session(sid)
             if any(m.get("id") == request for m in state["messages"]):
                 return state
-        if not guided or feedback:
+        if not guided or feedback or retry_final:
             runtime.require(options["execution"])
         files = body.get("attachments") or []
         if not isinstance(files, list) or len(files) > MAX_ATTACHMENTS:
@@ -342,6 +415,8 @@ class Studio:
                        "attachments": attached, "time": time.time(), "status": "queued"}
             if guided:
                 message["guided"] = True
+            if retry_final:
+                message["retry_final"] = retry_final
             if feedback:
                 message["feedback"] = True
             state["messages"].append(message)
@@ -350,7 +425,7 @@ class Studio:
             self.start(sid)
             return self.session(sid)
 
-    def available(self, state: dict) -> None:
+    def available(self, state: dict, *, preview=False) -> None:
         if self.closed:
             raise ValueError("workspace service is shutting down")
         if state["id"] in self.workers:
@@ -360,7 +435,7 @@ class Studio:
             if other["workspace"] == state["workspace"] and self.detached(other):
                 raise ValueError("a process from an earlier server is still running in this "
                                  "workspace; wait for it to exit before starting another run")
-        if len(self.workers) >= 2:
+        if not preview and len(self.workers) >= 2:
             raise ValueError("two conversations are running; resume this queue when one finishes")
         for other in self.workers:
             if self.session(other)["workspace"] == state["workspace"]:
@@ -407,7 +482,9 @@ class Studio:
             args += [options["plan"], "--out", str(self.base / message["project_id"]),
                      "--review-rounds", str(options.get("review_rounds", 2)),
                      "--workspace-request", message["id"]]
-            if message.get("feedback"):
+            if message.get("retry_final"):
+                args += ["--retry-final", message["retry_final"]]
+            elif message.get("feedback"):
                 args += ["--feedback-file", str(task)]
             elif not message.get("guided") or message["attachments"]:
                 args += ["--brief-file", str(task)]
@@ -452,7 +529,13 @@ class Studio:
     def work(self, sid: str) -> None:
         try:
             while not self.closed:
+                queued = self.session(sid)
+                if not queued["queue"]:
+                    break
+                self.stop_previews(queued["workspace"])
                 with self.lock:
+                    if self.closed:
+                        break
                     state = self.session(sid)
                     if not state["queue"]:
                         break
@@ -503,9 +586,13 @@ class Studio:
                     state["messages"].append({"id": uuid.uuid4().hex, "role": "assistant",
                                               "text": text, "time": time.time(), "status": status,
                                               "run": key})
+                    if (status == "paused" and message.get("project_id")
+                            and project.get("workspace_run", {}).get("id") == key
+                            and (project.get("final") or {}).get("retry_docker")):
+                        state["messages"][-1]["retry_final"] = True
                     if (status == "completed" and message.get("project_id")
                             and project.get("workspace")):
-                        from ..delivery import delivery
+                        from ..delivery import delivery, launch
                         from ..project import redact
 
                         budget = message["options"].get("budget")
@@ -517,6 +604,12 @@ class Studio:
                             reply["text"] += "\n\n" + redact(str(summary))[:3000]
                         amount = f"${budget} {limit}" if budget else "No spending limit"
                         reply["delivery"] = {**delivery(project), "budget": amount}
+                        if (message["options"].get("execution") == "docker"
+                                and message["options"]["approval"] != "deny"):
+                            with contextlib.suppress(OSError):
+                                cmd = launch(Path(state["workspace"]), True)
+                                if cmd:
+                                    reply["delivery"]["preview_command"] = cmd
                     state["status"] = status
                     state.pop("pid", None)
                     self.save(state)
@@ -566,6 +659,10 @@ class Studio:
             state = self.session(sid)
             if sid in self.workers or state.get("status") in ACTIVE | {"detached"}:
                 raise ValueError("stop this conversation before deleting it")
+            preview = self.previews.get(sid)
+            if preview and preview.worker.is_alive():
+                raise ValueError("Stop the preview before deleting this conversation.")
+            self.previews.pop(sid, None)
             shutil.rmtree(self.folder(sid))
             return {"id": sid, "deleted": True}
 
@@ -703,9 +800,15 @@ class Studio:
         return self.folder(sid) / "runs" / key / "events.jsonl"
 
     def close(self) -> None:
-        self.closed = True
+        with self.lock:
+            self.closed = True
+            previews = list(self.previews.values())
+        for preview in previews:
+            preview.cancel.set()
         for sid in list(self.processes):
             self.cancel(sid)
+        for preview in previews:
+            preview.worker.join(timeout=6)
 
     @staticmethod
     def skills() -> list[dict]:

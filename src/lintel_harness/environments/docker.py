@@ -119,7 +119,7 @@ def project_name(folder: str, image: str) -> str:
 class ProjectContainer(DockerEnvironment):
     """Keep installed tools while stopping all processes between stages."""
 
-    def __init__(self, image: str, folder: str, approve):
+    def __init__(self, image: str, folder: str, approve, *, existing_only=False):
         ShellEnvironment.__init__(self, "/workspace")
         folder = os.path.realpath(folder)
         if (not os.path.isdir(folder) or Path(folder) in (Path.home(), *Path.home().parents)
@@ -136,14 +136,16 @@ class ProjectContainer(DockerEnvironment):
                 fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise DockerError("Another Docker run is using this workspace.") from exc
-            self._open(folder, approve)
+            self._open(folder, approve, existing_only)
         except BaseException:
             os.close(self.lock)
             raise
 
-    def _open(self, folder, approve):
+    def _open(self, folder, approve, existing_only):
         image = self.image
         found = docker("ps", "-aq", "--filter", f"name=^/{self.name}$")
+        if not found and existing_only:
+            raise DockerError("Project container missing. Rebuild the project before previewing.")
         if not found:
             cached = docker("image", "ls", "--quiet", "--no-trunc", image)
             if not cached:

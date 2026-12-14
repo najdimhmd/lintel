@@ -127,22 +127,72 @@ export const chat = live<{
   markdown: boolean;
   sid: string;
   copy: (text: string) => void;
+  preview: (run: string, action: "start" | "stop" | "show") => Promise<void>;
+  retryFinal: (run: string) => Promise<void>;
   feedback: (run: string, prompt: string) => Promise<void>;
 } | null>(null);
+function RetryFinal({run}: {run: string}) {
+  const current = chat.useValue()!;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return <section className="delivery">
+    <p>Start Docker to retry the checks on this commit. The builder will stay off.</p>
+    <Button disabled={busy} onClick={async () => {
+      setBusy(true);
+      setError("");
+      try { await current.retryFinal(run); }
+      catch (e) { setError(String(e)); }
+      finally { setBusy(false); }
+    }}>{busy ? "Checking Docker…" : "Retry final checks"}</Button>
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
 function Delivery({message}: {message: Message}) {
   const current = chat.useValue()!;
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
   const info = message.delivery!;
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const app = info.preview;
+  const live = app?.state === "ready";
+  const pending = app && ["starting", "reconnecting", "stopping"].includes(app.state);
+  async function preview(action: "start" | "stop" | "show") {
+    setPreviewBusy(true);
+    setPreviewError("");
+    try { await current.preview(message.run!, action); }
+    catch (e) { setPreviewError(String(e)); }
+    finally { setPreviewBusy(false); }
+  }
   return <section className="delivery">
-    <strong>{info.title}</strong>
-    <pre>{info.command}</pre>
-    <Button onClick={() => current.copy(info.command)}>Copy command</Button>
+    {app && <>
+      <div className="preview-actions">
+        <Button className="primary" disabled={busy || previewBusy || !!pending}
+          onClick={() => preview(live ? "show" : "start")}>
+          {live ? "Show preview" : pending ? "Connecting…" : "Preview in Docker"}
+        </Button>
+        {(live || pending) && <Button disabled={busy || previewBusy || app.state === "stopping"}
+          onClick={() => preview("stop")}>Stop preview</Button>}
+        {live && <a href={app.url} target="_blank" rel="noopener noreferrer">Open tab ↗</a>}
+      </div>
+      {previewError && <p role="alert">{previewError}</p>}
+      <div className="preview-info" data-status={app.state} role="status">
+        {live ? app.url : app.state === "starting" ? "Waiting for the app to respond…"
+          : app.state === "reconnecting" ? "Reconnecting to the app…"
+          : app.state === "stopping" ? "Stopping preview…" : app.message || info.preview_command}
+      </div>
+    </>}
+    <details open={!app}>
+      <summary>{app ? "Run in Terminal" : info.title}</summary>
+      <pre>{info.command}</pre>
+      <Button onClick={() => current.copy(info.command)}>Copy command</Button>
+    </details>
     <form onSubmit={async event => {
       event.preventDefault();
       if (busy || !text.trim()) return;
       setBusy(true);
+      setError("");
       try { await current.feedback(message.run!, text); }
       catch (e) { setError(String(e)); }
       finally { setBusy(false); }
@@ -212,6 +262,8 @@ export function Messages({ children }: { children: ReactNode }) {
     const body = (
       <>
         <Prose message={m} markdown={markdown} />
+        {m.retry_final === true && m.run && i === messages.length - 1 && location.pathname !== "/logs" &&
+          <RetryFinal key={m.run} run={m.run} />}
         {m.delivery && m.run && i === messages.length - 1 && location.pathname !== "/logs" &&
           <Delivery key={m.run} message={m} />}
         {m.project_id && (
