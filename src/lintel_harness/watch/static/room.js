@@ -674,9 +674,13 @@
       once(rows, JSON.stringify(items), function () { keep(rows, function () {
         fill(rows, list.map(function (p,i) {
           var msg = items[i][6];
-          return h("a.resultRow", {href:"/p/" + p.id, "data-f":"result:" + p.id, title:p.workspace + " · " + p.branch},
+          var action = p.asking ? "Answer question" : p.status === "yours" ? "Review build" :
+            p.status === "failed" ? "Inspect failure" : "";
+          return h("a.resultRow", {"data-attention":action ? p.status : "", href:"/p/" + p.id, "data-f":"result:" + p.id, title:p.workspace + " · " + p.branch},
             p.asking ? W.pill("warn", "question") : W.statusPill(p.status), h("b", W.readableName(p.name)),
-            h("span.reason", {title:msg}, msg), h("span", p.passed + " / " + p.milestones), h("span", items[i][7]), icon("disclose"));
+            h("span.reason", {title:msg}, msg),
+            h("span.count", p.passed + " / " + p.milestones + " passed"), h("span.cost", items[i][7]),
+            h("span.openBuild", action, icon("disclose")));
         }));
       }); });
     }

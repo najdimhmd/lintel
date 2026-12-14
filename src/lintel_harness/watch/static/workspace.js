@@ -73,7 +73,7 @@
     } finally { attached--; drawAttachments(); await saveDraft(); }
   }
   function sidebar() {
-    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace]), projects.map(item => [item.id, item.name, item.status, item.passed, item.milestones])]);
+    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace]), projects.map(item => [item.id, item.name, item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
     $("sessions").replaceChildren(...sessions.map(item => {
@@ -87,7 +87,23 @@
       if (item.id === projectId) link.setAttribute("aria-current", "page");
       link.dataset.running = String(item.status === "running");
       link.title = "Build: " + item.name;
-      link.append(el("span", HW.projectName(item)), el("small", item.status + " · " + item.passed + " / " + item.milestones + " milestones"));
+      const state = item.asking ? "question" : item.status;
+      const labels = {question: "Answer needed", yours: "Review needed", running: "Running",
+        failed: "Failed", stopped: "Stopped", waiting: "Waiting", passed: "Passed"};
+      link.dataset.state = state;
+      const meta = el("small", null, "build-meta");
+      meta.append(el("strong", labels[state] || state));
+      if (item.milestones) {
+        meta.append(el("span", item.passed + " / " + item.milestones));
+      }
+      link.append(el("span", HW.projectName(item)), meta);
+      if (item.milestones) {
+        const progress = el("progress");
+        progress.max = item.milestones;
+        progress.value = item.passed;
+        progress.setAttribute("aria-label", HW.projectName(item) + " milestones passed");
+        link.append(progress);
+      }
       return link;
     }));
     if (!projects.length) $("project-shortcuts").append(el("p", "No project builds yet", "empty-conversations"));
@@ -304,8 +320,9 @@
     $("logs-link").href = path;
     projectSnapshot = project;
     const listed = projects.find(item => item.id === pid);
-    if (listed && (listed.status !== project.status || listed.passed !== project.passed)) {
-      Object.assign(listed, {status: project.status, passed: project.passed, milestones: project.milestones});
+    if (listed && (listed.status !== project.status || listed.passed !== project.passed ||
+        listed.milestones !== project.milestones || !!listed.asking !== !!project.asking)) {
+      Object.assign(listed, {status: project.status, asking: project.asking, passed: project.passed, milestones: project.milestones});
       sidebar();
     }
     $("watching").hidden = !watchingId;

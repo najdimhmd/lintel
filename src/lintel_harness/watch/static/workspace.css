@@ -32,3 +32,18 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);bo
 
 .message .message-meta {flex-wrap:wrap}
 .message .reuse-text + button {margin-inline-start:0}
+/* Keep the state and milestone count visible even when a project name is long. */
+#project-shortcuts a {--state:var(--mut);padding:10px 12px;flex:none}
+#project-shortcuts a[data-state=running] {--state:var(--acc)}
+#project-shortcuts a[data-state=failed] {--state:var(--bad)}
+#project-shortcuts a:is([data-state=yours],[data-state=question]) {--state:var(--warn)}
+#project-shortcuts a[data-state=passed] {--state:var(--ok)}
+#project-shortcuts a>span {font-size:14px;font-weight:600}
+#project-shortcuts .build-meta {display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-variant-numeric:tabular-nums}
+#project-shortcuts strong {color:var(--state);font-weight:550}
+#project-shortcuts progress {display:block;width:100%;height:4px;margin-top:8px;border:none;appearance:none;border-radius:4px;overflow:hidden;background:var(--line)}
+#project-shortcuts progress::-webkit-progress-bar {background:var(--line)}
+#project-shortcuts progress::-webkit-progress-value {background:var(--state)}
+#project-shortcuts progress::-moz-progress-bar {background:var(--state)}
+.workspace-page #composer:focus-within {border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 14%,transparent)}
+.workspace-page .conversation .message .message-text {font-size:15px;line-height:1.6}

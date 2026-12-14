@@ -603,8 +603,13 @@ def test_without_a_fallback_a_step_flagged_twice_fails_as_flagged(tmp_path, monk
 
 
 def test_transient_errors_back_off_and_retry(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    # Subprocess polling also sleeps. Only intercept the provider's clock.
     waits = []
-    monkeypatch.setattr("lintel_harness.providers.base.time.sleep", waits.append)
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=waits.append)
+    monkeypatch.setattr("lintel_harness.providers.base.time", clock)
     binary, log = fake_claude(tmp_path, [failed("API Error: 529 Overloaded", 529),
                                          failed("API Error: Connection error."), reply(STEP)],
                               monkeypatch)
