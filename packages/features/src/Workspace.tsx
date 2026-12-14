@@ -122,7 +122,7 @@ function NewConversationPalette() {
         ))}
         {!items.length && (
           <p className="palette-empty">
-            {known.length ? "No matching projects." : "No projects yet."} Type a full path, such as /Users/you/project, to use another folder.
+            {known.length ? "No matching projects." : "No projects yet."} Enter a folder path such as ~/Projects/sample.
           </p>
         )}
       </div>
