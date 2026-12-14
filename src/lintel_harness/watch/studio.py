@@ -444,6 +444,66 @@ class Studio:
             self.start(sid)
             return self.session(sid)
 
+    def parallel(self, sid: str, body: dict) -> dict:
+        """Start two independent plans with the usual Workspace approvals and stop controls."""
+        from ..project import ProjectError, git, load_plan
+
+        options = self.options(body.get("options"))
+        if options["mode"] != "project" or not options["budget"]:
+            raise ValueError("Choose Project plan and a positive per-build budget.")
+        names = [options["plan"], body.get("second")]
+        if any(not isinstance(name, str) or not name.strip() for name in names):
+            raise ValueError("Choose two plans.")
+        runtime.require(options["execution"])
+        with self.lock:
+            original = self.session(sid)
+            self.available(original)
+            if self.workers:
+                raise ValueError("Both Workspace worker slots must be free.")
+            ws = Path(original["workspace"])
+            paths = [(ws / name).resolve() for name in names]
+            if len(set(paths)) != 2 or not all(p.is_relative_to(ws) for p in paths):
+                raise ValueError("Choose different plan files inside this workspace.")
+            batch = "batch-" + uuid.uuid4().hex[:12]
+            home = self.root.parent / (self.root.name + "-trees") / batch
+            try:
+                root = Path(git(ws, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+                if root != ws:
+                    raise ValueError("Open the Git repository root to start parallel builds.")
+                if home.resolve().is_relative_to(root):
+                    raise ValueError("Store Workspace data outside the project repository.")
+                base = git(root, "rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
+                for path in paths:
+                    rel = path.relative_to(root).as_posix()
+                    if git(root, "show", f"{base}:{rel}", binary=True).stdout != path.read_bytes():
+                        raise ValueError("Commit both plans before launching parallel builds.")
+                    spec = load_plan(path)
+                    if options["visual_review"] and not any(m.preview for m in spec.milestones):
+                        raise ValueError("Both plans need previews for visual review.")
+                home.mkdir(parents=True, mode=0o700)
+                jobs = []
+                for i, path in enumerate(paths, 1):
+                    tree = home / str(i)
+                    git(root, "worktree", "add", "-b", f"lintel/{batch}/{i}", str(tree), base)
+                    source = tree / path.relative_to(root)
+                    if not source.resolve().is_relative_to(tree):
+                        raise ValueError("Plan must stay inside its worktree.")
+                    spec = load_plan(source)
+                    jobs.append((tree, source, spec.name))
+            except ProjectError as exc:
+                raise ValueError(str(exc)) from exc
+            sessions = []
+            memory = self.memory(sid)
+            for project, source, name in jobs:
+                child = self.create({"workspace": str(project), "title": name})
+                if memory:
+                    self.memory(child["id"], {"previous": "", "text": memory})
+                request = {"request_id": uuid.uuid4().hex, "prompt": f"Build {name}",
+                           "options": {**options, "plan": str(source.relative_to(project))}}
+                self.submit(child["id"], request, guided=source)
+                sessions.append(child["id"])
+            return {"batch": batch, "sessions": sessions}
+
     def available(self, state: dict, *, preview=False) -> None:
         if self.closed:
             raise ValueError("workspace service is shutting down")

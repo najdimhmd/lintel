@@ -168,6 +168,8 @@ export function startWorkspace() {
     modal.oncancel = event => event.preventDefault();
   }
   function renderSession(next) {
+    if (state?.id !== next.id || !next.preview) pinMode(false);
+    $("preview-pin").disabled = !next.preview;
     state = next;
     $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
     document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
@@ -537,9 +539,46 @@ export function startWorkspace() {
     }
   }
   function openPreview(url) {
+    pinMode(false);
+    $("preview-pin").disabled = false;
     $("preview-frame").src = url; $("preview-external").href = url;
     $("preview-status").textContent = "Preview requested · " + new URL(url).host;
   }
+  function pinMode(active) {
+    $("preview-target").hidden = !active;
+    $("preview-pin").setAttribute("aria-pressed", String(active));
+    $("preview-pin").textContent = active ? "Cancel selection" : "Point to change";
+    $("pin-hint").textContent = active ? "Click the area to describe in chat. Esc cancels." : "";
+    if (active && matchMedia("(max-width:700px)").matches) $("preview-pin").scrollIntoView({block:"start"});
+  }
+  $("preview-pin").onclick = () => pinMode($("preview-target").hidden);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") pinMode(false);
+  });
+  $("preview-target").onclick = event => {
+    const frame = $("preview-frame");
+    pinMode(false);
+    if (!frame.getAttribute("src")) return;
+    const box = frame.getBoundingClientRect();
+    const x = Math.round(event.detail ? event.clientX - box.left - frame.clientLeft : frame.clientWidth / 2);
+    const y = Math.round(event.detail ? event.clientY - box.top - frame.clientTop : frame.clientHeight / 2);
+    const url = new URL(frame.src), session = sid;
+    const viewport = `${frame.clientWidth}×${frame.clientHeight}`;
+    const channel = new MessageChannel();
+    const finish = (selector = "") => {
+      clearTimeout(timeout);
+      channel.port1.close();
+      if (sid !== session || frame.src !== url.href) return;
+      const input = $("prompt");
+      input.value += (input.value ? "\n" : "") + `Preview ${url.origin}${url.pathname} · ${viewport} · (${x}, ${y}) from top left${selector ? " · " + selector : ""}: `;
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+      setView("workspace");
+      input.focus();
+    };
+    const timeout = setTimeout(finish, 250);
+    channel.port1.onmessage = ({data}) => finish(typeof data === "string" && /^[\w.:()> -]{1,400}$/.test(data) ? data : "");
+    frame.contentWindow.postMessage({type:"lintel:point",x,y}, url.origin, [channel.port2]);
+  };
   async function changes() {
     if (!sid) return;
     const id = sid;
@@ -620,6 +659,10 @@ export function startWorkspace() {
     $("approval").value = $("execution").value === runtime.execution ? runtime.approval : "interactive";
   };
   function optionsForm() {
+    $("parallel-tools").hidden = !sid;
+    $("parallel-tools").open = false;
+    $("parallel-plan").value = "";
+    $("parallel-status").textContent = "";
     const memory = $("project-memory");
     $("memory-label").hidden = !sid || state?.id !== sid;
     memory.dataset.session = sid || "";
@@ -963,6 +1006,23 @@ export function startWorkspace() {
   }; $("welcome-new").onclick = $("new-session").onclick;
   $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });
   $("options-button").onclick = () => runConfig.current().advanced();
+  $("start-parallel").onclick = async () => {
+    const button = $("start-parallel"), status = $("parallel-status");
+    if (!sid || button.disabled || !$("options-form").reportValidity()) return;
+    button.disabled = true;
+    status.textContent = "Preparing worktrees…";
+    try {
+      const result = await api(route("/parallel"), {
+        second:$("parallel-plan").value.trim(),
+        options:{mode:"project",plan:$("plan-file").value.trim(),budget:Number($("budget").value),
+          execution:$("execution").value,provider:$("provider").value,model:$("model").value,
+          approval:$("approval").value,base_url:$("endpoint").value,
+          review_rounds:Number($("review-rounds").value),visual_review:$("visual-review").checked}
+      });
+      location.assign("/?batch=" + encodeURIComponent(result.batch));
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
+  };
   $("options-form").onsubmit = handle(async event => {
     event.preventDefault();
     const memory = $("project-memory");
