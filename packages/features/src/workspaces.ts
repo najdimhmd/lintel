@@ -9,12 +9,99 @@ const KEY = "lintel.workspaces.v1";
 function load(): string[] {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) || "[]");
-    return Array.isArray(saved) ? saved.filter((p) => typeof p === "string") : [];
+    return Array.isArray(saved)
+      ? saved.filter((p) => typeof p === "string")
+      : [];
   } catch {
     return [];
   }
 }
 const added = live<string[]>(load());
+type Identity = { mark?: string; color?: string };
+type Preferences = {
+  pins: string[];
+  labels: Record<string, Identity>;
+  compact: boolean;
+};
+const identityKey = "lintel.project-identity.v1";
+function identities(): Preferences {
+  try {
+    const data = JSON.parse(localStorage.getItem(identityKey) || "null");
+    if (Array.isArray(data?.pins) && data.labels) return data;
+  } catch {
+    /* Use defaults. */
+  }
+  return { pins: [], labels: {}, compact: false };
+}
+export const identity = live<Preferences>(identities());
+export function customize(change: Partial<Preferences>) {
+  const value = { ...identity.current(), ...change };
+  if (!value.pins.length) value.compact = false;
+  localStorage.setItem(identityKey, JSON.stringify(value));
+  identity.publish(value);
+}
+export function projectLabel(path: string, paths: string[]) {
+  const parts = path.split("/").filter(Boolean);
+  for (let n = 1; n <= parts.length; n++) {
+    const suffix = parts.slice(-n).join("/");
+    if (
+      !paths.some(
+        (other) =>
+          other !== path && (other === suffix || other.endsWith("/" + suffix)),
+      )
+    )
+      return suffix;
+  }
+  return path;
+}
+export function useFolderInfo(paths: string[]) {
+  const [info, setInfo] = useState<
+    Record<string, { exists: boolean; worktree: boolean }>
+  >({});
+  const signature = JSON.stringify([...new Set(paths)].sort());
+  useEffect(() => {
+    let active = true;
+    if (signature === "[]") return;
+    client
+      .request<{ token: string }>("/api/workspace")
+      .then(({ token }) =>
+        client.request<typeof info>(
+          "/api/workspace/folders",
+          { paths: JSON.parse(signature) },
+          token,
+        ),
+      )
+      .then((value) => {
+        if (active) setInfo(value);
+      })
+      .catch(() => {
+        if (active) setInfo({});
+      });
+    return () => {
+      active = false;
+    };
+  }, [signature]);
+  return info;
+}
+export async function relink(from: string, to: string) {
+  const path = to.trim().replace(/(.)\/+$/, "$1");
+  const { token } = await client.request<{ token: string }>("/api/workspace");
+  const result = await client.request<Record<string, { exists: boolean }>>(
+    "/api/workspace/folders",
+    { paths: [path] },
+    token,
+  );
+  if (!result[path]?.exists) throw Error("Choose an existing directory.");
+  const { pins, labels } = identity.current();
+  const next = { ...labels, [path]: labels[from] ?? labels[path] ?? {} };
+  delete next[from];
+  customize({
+    pins: [...new Set(pins.map((p) => (p === from ? path : p)))],
+    labels: next,
+  });
+  removeWorkspace(from);
+  addWorkspace(path);
+}
 function store(next: string[]) {
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
@@ -69,6 +156,7 @@ function useListings(enabled: boolean) {
 }
 
 export function useKnownWorkspaces(enabled = true): KnownWorkspace[] {
+  const { pins } = identity.useValue();
   const { sessions, projects } = useListings(enabled);
   const manual = added.useValue();
   const map = new Map<string, KnownWorkspace>();
@@ -97,6 +185,9 @@ export function useKnownWorkspaces(enabled = true): KnownWorkspace[] {
       w.updated = Math.max(w.updated, p.updated ?? 0);
     }
   for (const path of manual) entry(path).added = true;
+  for (const path of pins) entry(path);
+  const paths = [...map.keys()];
+  for (const item of map.values()) item.name = projectLabel(item.path, paths);
   return [...map.values()].sort(
     (a, b) => b.updated - a.updated || a.name.localeCompare(b.name),
   );

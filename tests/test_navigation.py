@@ -5,6 +5,46 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_project_pins_and_worktree_labels(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    import subprocess
+
+    from lintel_harness.watch.studio import Studio
+
+    root = tmp_path / "main" / "store"
+    linked = tmp_path / "second" / "store"
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=t@t",
+                    "commit", "--allow-empty", "-qm", "base"], check=True)
+    subprocess.run(["git", "-C", str(root), "worktree", "add", "--detach", str(linked)], check=True)
+    studio = Studio(demo)
+    row = studio.create({"workspace": str(linked), "title": "Review"})
+    row["status"] = "detached"
+    studio.save(row)
+    studio.create({"workspace": str(root), "title": "Home"})
+    result = drive(monkeypatch, tmp_path / "pins", site, "/workspace", """
+      q("#open-settings").click();
+      await until(() => button("#settings", /^Projects/));
+      button("#settings", /^Projects/).click();
+      out.labels = await until(() => flat(q(".project-list")).includes("second/store · Worktree"));
+      for (const name of ["main/store","second/store"]) {
+        q(`[aria-label="Pin ${name}"]`).click();
+        await until(() => q(`[aria-label="Unpin ${name}"]`));
+      }
+      q("#settings-close").click();
+      const pins = () => all(".project-pins button").slice(1);
+      out.count = flat(pins()[1]).includes("1 running");
+      pins()[1].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowUp",altKey:true,bubbles:true}));
+      out.moved = await until(() => flat(pins()[0]).includes("second/store"));
+      button(".project-pins", /Pins only/).click();
+      out.compact = await until(() => q("#sessions").hidden);
+      button(".project-pins", /Show all/).click();
+      out.restored = await until(() => !q("#sessions").hidden);
+    """)
+    assert result == dict(labels=True, count=True, moved=True, compact=True, restored=True)
+
+
+@in_a_browser
 def test_group_search_and_archive_guard(monkeypatch, tmp_path, site, demo):  # noqa: F811
     from lintel_harness.watch.studio import Studio, write_json
 

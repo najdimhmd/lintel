@@ -4,7 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@overbuilt/ui";
 import { Icon } from "@overbuilt/icons";
 import { recent, Projects } from "./Conversation";
-import { hue } from "./workspaces";
+import {
+  hue,
+  customize,
+  identity,
+  projectLabel,
+  useFolderInfo,
+} from "./workspaces";
 import { ThreadMenu, type MenuAt } from "./ThreadMenu";
 import { ChatGroups, useChatGroups } from "./ChatGroups";
 import type { Session } from "@overbuilt/sdk";
@@ -33,7 +39,13 @@ const states: Record<string, string> = {
   "awaiting review": "Review needed",
   interrupted: "Interrupted",
 };
-function RenameField({ session, done }: { session: Session; done: () => void }) {
+function RenameField({
+  session,
+  done,
+}: {
+  session: Session;
+  done: () => void;
+}) {
   const { act } = recent.useValue();
   const [value, setValue] = useState(session.title);
   const field = useRef<HTMLInputElement>(null);
@@ -64,12 +76,14 @@ function RenameField({ session, done }: { session: Session; done: () => void }) 
 }
 function Folder({
   path,
+  name,
   rows,
   openMenu,
   renaming,
   setRenaming,
 }: {
   path: string;
+  name: string;
   rows: Session[];
   openMenu: (at: MenuAt) => void;
   renaming: string;
@@ -81,7 +95,7 @@ function Folder({
   useEffect(() => {
     if (current) expand(true);
   }, [current, sid]);
-  const name = path.split("/").filter(Boolean).pop() || path;
+  const label = identity.useValue().labels[path];
   return (
     <div className="project-group">
       <Button
@@ -90,8 +104,12 @@ function Folder({
         title={path}
         onClick={() => expand(!expanded)}
       >
-        <b style={{ "--hue": hue(name) } as React.CSSProperties}>
-          {name.slice(0, 2).toUpperCase()}
+        <b
+          style={
+            { "--hue": hue(name), color: label?.color } as React.CSSProperties
+          }
+        >
+          {label?.mark || name.slice(0, 2).toUpperCase()}
         </b>
         <span>{name}</span>
         {!expanded && rows.length}
@@ -102,7 +120,11 @@ function Folder({
           .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
           .map((s) =>
             renaming === s.id ? (
-              <RenameField key={s.id} session={s} done={() => setRenaming("")} />
+              <RenameField
+                key={s.id}
+                session={s}
+                done={() => setRenaming("")}
+              />
             ) : (
               <div
                 className="thread-row"
@@ -121,7 +143,11 @@ function Folder({
                   aria-current={s.id === sid}
                   onClick={() => choose(s.id)}
                 >
-                  {s.pinned && <span className="thread-pin" aria-label="Pinned">●</span>}
+                  {s.pinned && (
+                    <span className="thread-pin" aria-label="Pinned">
+                      ●
+                    </span>
+                  )}
                   <span>{s.title}</span>
                   {states[s.status] ? (
                     <em className="thread-state" data-state={s.status}>
@@ -146,7 +172,11 @@ function Folder({
                     openMenu({ session: s, x: r.left, y: r.bottom + 4 });
                   }}
                 >
-                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="currentColor"
+                  >
                     <circle cx="6" cy="12" r="1.6" />
                     <circle cx="12" cy="12" r="1.6" />
                     <circle cx="18" cy="12" r="1.6" />
@@ -159,10 +189,17 @@ function Folder({
   );
 }
 export function Sidebar() {
-  const { sessions, projects, sid, act, choose: openThread } = recent.useValue();
-  const snoozed = sessions.filter(s => s.snoozed_until)
-    .sort((a,b) => a.snoozed_until! - b.snoozed_until!);
-  const due = sessions.filter(s => s.reminder_due);
+  const {
+    sessions,
+    projects,
+    sid,
+    act,
+    choose: openThread,
+  } = recent.useValue();
+  const snoozed = sessions
+    .filter((s) => s.snoozed_until)
+    .sort((a, b) => a.snoozed_until! - b.snoozed_until!);
+  const due = sessions.filter((s) => s.reminder_due);
   const [filter, setFilter] = useState("");
   const [rowMenu, setRowMenu] = useState<MenuAt | null>(null);
   const [renaming, setRenaming] = useState("");
@@ -172,6 +209,7 @@ export function Sidebar() {
     trigger = useRef<HTMLButtonElement>(null);
   const groups = new Map<string, Session[]>();
   const model = useChatGroups();
+  const { pins, labels, compact } = identity.useValue();
   for (const session of sessions) {
     if (session.snoozed_until || model.groupOf(session)) continue;
     if (!groups.has(session.workspace)) groups.set(session.workspace, []);
@@ -179,10 +217,12 @@ export function Sidebar() {
   }
   const paths = [
     ...new Set([
-      ...sessions.map(s=>s.workspace),
+      ...pins,
+      ...sessions.map((s) => s.workspace),
       ...projects.map((p) => p.workspace).filter(Boolean),
     ]),
   ];
+  const info = useFolderInfo(paths);
   const matches = paths.filter((path) =>
     path.toLowerCase().includes(query.trim().toLowerCase()),
   );
@@ -253,7 +293,11 @@ export function Sidebar() {
             }}
           />
         </label>
-        <Button id="add-project" aria-haspopup="dialog" aria-controls="project-guide">
+        <Button
+          id="add-project"
+          aria-haspopup="dialog"
+          aria-controls="project-guide"
+        >
           <Icon name="plus" />
           Add project
         </Button>
@@ -269,7 +313,7 @@ export function Sidebar() {
             onClick={() => choose(path)}
           >
             <Icon name="folder" />
-            <span>{path.split("/").pop() || path}</span>
+            <span>{projectLabel(path, paths)}</span>
           </Button>
         ))}
         {!matches.length && query && <p>No matching projects</p>}
@@ -278,39 +322,135 @@ export function Sidebar() {
         Recent work
       </button>
       <div id="work-list">
+        {pins.length > 0 && (
+          <div className="project-pins">
+            <button
+              aria-pressed={compact}
+              onClick={() => customize({ compact: !compact })}
+            >
+              {compact ? "Show all projects" : "Pins only"}
+            </button>
+            {pins.map((path, index) => {
+              const running =
+                sessions.filter(
+                  (s) =>
+                    s.workspace === path &&
+                    ["running", "detached"].includes(s.status),
+                ).length +
+                projects.filter(
+                  (p) =>
+                    p.workspace === path &&
+                    p.status === "running" &&
+                    !p.id.startsWith("workspace-"),
+                ).length;
+              return (
+                <button
+                  key={path}
+                  title={`${path} · Alt+↑ / ↓ to reorder`}
+                  aria-pressed={selected === path}
+                  onClick={() => choose(selected === path ? "" : path)}
+                  onKeyDown={(e) => {
+                    if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key))
+                      return;
+                    e.preventDefault();
+                    const to = index + (e.key === "ArrowUp" ? -1 : 1);
+                    if (to < 0 || to >= pins.length) return;
+                    const next = pins.slice();
+                    next.splice(index, 1);
+                    next.splice(to, 0, path);
+                    customize({ pins: next });
+                  }}
+                >
+                  <b style={{ color: labels[path]?.color }}>
+                    {labels[path]?.mark || "◆"}
+                  </b>
+                  <span>
+                    {projectLabel(path, paths)}
+                    {info[path]?.worktree ? " · Worktree" : ""}
+                    {info[path]?.exists === false ? " · Missing" : ""}
+                  </span>
+                  <small>{running} running</small>
+                </button>
+              );
+            })}
+          </div>
+        )}
         {selected && (
           <Button className="clear-filter" onClick={() => setFilter("")}>
             {selected.split("/").pop()}
             <Icon name="no" />
           </Button>
         )}
-        <nav id="sessions" aria-label="Conversations">
-          <ChatGroups model={model} root={selected} options={(session,x,y)=>setRowMenu({session,x,y})}/>
-          {due.length > 0 && <details className="reminders">
-            <summary>Reminders due ({due.length})</summary>
-            {due.map(s => <button key={s.id} onClick={() => openThread?.(s.id)}>{s.title}</button>)}
-            <button onClick={() => due.forEach(s => act?.(s.id, "snooze", null))}>Dismiss all reminders</button>
-          </details>}
-          {snoozed.length > 0 && <details className="reminders">
-            <summary>Snoozed ({snoozed.length})</summary>
-            {snoozed.map(s => <div key={s.id}>
-              <button onClick={() => openThread?.(s.id)}>{s.title}
-                <small>{new Date(s.snoozed_until! * 1000).toLocaleString()}</small>
+        <nav id="sessions" aria-label="Conversations" hidden={compact}>
+          {!compact && (
+            <ChatGroups
+              model={model}
+              root={selected}
+              options={(session, x, y) => setRowMenu({ session, x, y })}
+            />
+          )}
+          {due.length > 0 && (
+            <details className="reminders">
+              <summary>Reminders due ({due.length})</summary>
+              {due.map((s) => (
+                <button key={s.id} onClick={() => openThread?.(s.id)}>
+                  {s.title}
+                </button>
+              ))}
+              <button
+                onClick={() => due.forEach((s) => act?.(s.id, "snooze", null))}
+              >
+                Dismiss all reminders
               </button>
-              <button aria-label={`Options for ${s.title}`} onClick={e => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                setRowMenu({session:s, x:rect.left, y:rect.bottom});
-              }}>•••</button>
-            </div>)}
-            {[...new Set(snoozed.map(s => s.workspace))].map(path =>
-              <button key={path} title={path} onClick={() => snoozed.filter(s => s.workspace === path)
-                .forEach(s => act?.(s.id, "snooze", null))}>Unsnooze all in {path.split("/").pop()}</button>)}
-          </details>}
+            </details>
+          )}
+          {snoozed.length > 0 && (
+            <details className="reminders">
+              <summary>Snoozed ({snoozed.length})</summary>
+              {snoozed.map((s) => (
+                <div key={s.id}>
+                  <button onClick={() => openThread?.(s.id)}>
+                    {s.title}
+                    <small>
+                      {new Date(s.snoozed_until! * 1000).toLocaleString()}
+                    </small>
+                  </button>
+                  <button
+                    aria-label={`Options for ${s.title}`}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setRowMenu({ session: s, x: rect.left, y: rect.bottom });
+                    }}
+                  >
+                    •••
+                  </button>
+                </div>
+              ))}
+              {[...new Set(snoozed.map((s) => s.workspace))].map((path) => (
+                <button
+                  key={path}
+                  title={path}
+                  onClick={() =>
+                    snoozed
+                      .filter((s) => s.workspace === path)
+                      .forEach((s) => act?.(s.id, "snooze", null))
+                  }
+                >
+                  Unsnooze all in {path.split("/").pop()}
+                </button>
+              ))}
+            </details>
+          )}
           {[...groups].map(([path, rows]) =>
-            !selected || selected === path ? (
+            (!compact || pins.includes(path)) &&
+            (!selected || selected === path) ? (
               <Folder
                 key={path}
                 path={path}
+                name={
+                  projectLabel(path, paths) +
+                  (info[path]?.worktree ? " · Worktree" : "")
+                }
                 rows={rows}
                 openMenu={setRowMenu}
                 renaming={renaming}
@@ -318,7 +458,8 @@ export function Sidebar() {
               />
             ) : null,
           )}
-          {(!sessions.length || (selected && !sessions.some(s=>s.workspace===selected))) && (
+          {(!sessions.length ||
+            (selected && !sessions.some((s) => s.workspace === selected))) && (
             <p className="empty-conversations">
               Your conversations will appear here.
             </p>
@@ -327,6 +468,7 @@ export function Sidebar() {
         <section
           className="sidebar-section sidebar-builds"
           hidden={
+            compact ||
             !projects.some((p) => !selected || p.workspace === selected)
           }
         >
