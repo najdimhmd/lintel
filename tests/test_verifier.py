@@ -345,3 +345,13 @@ def test_skipped_entries_count_and_link_checks_have_a_deadline(tmp_path: Path, m
     monkeypatch.setattr(verifier, "SNAPSHOT_SECONDS", -1.0)
     v = verify(task, ws, tmp_path / "v2")
     assert v.status == "invalid_submission" and "took over" in v.detail
+
+
+def test_local_verifier_uses_harness_python(tmp_path, monkeypatch):
+    ws = workspace(tmp_path, "swe-lru", solved=True)
+    other = tmp_path / "python3"
+    other.write_text("#!/bin/sh\nexit 42\n")
+    other.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    result = verify(TASKS["swe-lru"], ws, tmp_path / "verify")
+    assert result.passed, result.report()
