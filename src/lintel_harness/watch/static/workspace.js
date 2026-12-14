@@ -10,13 +10,16 @@
   let visible = 150, follow = true, busy = false, version = "", selectedView = "workspace", attached = 0;
   let projectsUpdated = 0, sidebarVersion = "";
   let streamEpoch = 0, lastActivity = Date.now(), lastPlace = "board", options;
+  let watchingId, projectSnapshot, projectVersion = "", maker = "", streamLost = false, lastMood = "sleep";
+  let completedCalls = [], trailVersion = "";
+  const liveStatus = status => ["running", "queued", "stopping"].includes(status);
   const defaults = {provider: "claude-code", model: "claude-opus-5-5", approval: "deny", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
   try { options = {...defaults, ...JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}")}; } catch (_) { options = {...defaults}; }
   const uid = () => crypto.randomUUID().replaceAll("-", "");
   function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
   function connected(ok, text) { $("connection").dataset.connected = String(ok); $("connection").textContent = text; }
   async function api(path, body) {
-    const result = await fetch(path, body === undefined ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type": "application/json", "X-Watch-Token": token}, body: JSON.stringify(body)});
+    const result = await fetch(path, body === undefined ? {cache: "no-store", signal: AbortSignal.timeout?.(15000)} : {method: "POST", headers: {"Content-Type": "application/json", "X-Watch-Token": token}, body: JSON.stringify(body)});
     const value = await result.json();
     if (!result.ok) throw new Error(value.error || "Request failed (" + result.status + ")");
     return value;
@@ -80,7 +83,8 @@
     }));
     if (!sessions.length) $("sessions").append(el("p", "No conversations yet", "empty-conversations"));
     $("project-shortcuts").replaceChildren(...projects.slice(0, 6).map(item => {
-      const link = el("a"); link.href = "/p/" + encodeURIComponent(item.id);
+      const link = el("a"); link.href = (logs ? "/logs?project=" : "/p/") + encodeURIComponent(item.id);
+      if (item.id === projectId) link.setAttribute("aria-current", "page");
       link.dataset.running = String(item.status === "running");
       link.title = "Build: " + item.name;
       link.append(el("span", HW.projectName(item)), el("small", item.status + " · " + item.passed + " / " + item.milestones + " milestones"));
@@ -93,13 +97,26 @@
     const value = await api("/api/projects");
     projects = (value.projects || []).slice().sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || (b.updated || 0) - (a.updated || 0));
     sidebar();
+    if (!logs && !sid && !watchingId && projects[0]?.status === "running") {
+      watchingId = projects[0].id;
+      await projectView(watchingId);
+    }
   }
-  async function choose(id) {
-    if (projectId) { location.href = "/logs?session=" + id; return; }
-    if (sid !== id) resetProjectOptions();
+  async function choose(id, creating = false) {
+    $("browse-work").setAttribute("aria-expanded", "false");
+    watchingId = null;
+    const firstDraft = creating && !sid && !logs;
+    if (projectId || (logs && creating)) { location.href = (creating ? "/workspace" : "/logs") + "?session=" + id; return; }
+    if (sid !== id && !firstDraft) resetProjectOptions();
     await saveDraft().catch(() => {}); sid = id; state = null; version = ""; resetRun();
     history.replaceState(null, "", (logs ? "/logs" : "/workspace") + "?session=" + sid);
-    await restoreDraft(); await refresh(); sidebar();
+    if (firstDraft) {
+      await saveDraft();
+      await draftStore({}, "new");
+    } else await restoreDraft();
+    if (selectedView !== "workspace") setView("workspace");
+    $("changes-output").textContent = "Select Changes to inspect this conversation.";
+    await refresh(); sidebar();
   }
   function renderSession(next) {
     state = next;
@@ -109,7 +126,7 @@
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
     $("stop").hidden = !["running", "queued", "stopping"].includes(next.status);
     $("send").textContent = $("stop").hidden ? "Send ↑" : "Queue ↑";
-    $("run-status").textContent = next.status;
+    if (!streamLost) $("run-status").textContent = next.status;
     if (next.error) notice(next.error);
     if (next.status === "interrupted" || next.status === "detached") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
     if (next.queue.length && !["running", "queued", "stopping"].includes(next.status)) {
@@ -140,7 +157,7 @@
       if (nearBottom || next.messages.length < 3) $("messages").scrollTop = $("messages").scrollHeight;
       const old = $("log-run").value;
       $("log-run").replaceChildren(...next.messages.filter(m => m.role === "user").map(m => { const option = el("option", new Date(m.time * 1000).toLocaleTimeString() + " · " + m.text.slice(0, 65)); option.value = m.id; return option; }));
-      $("log-run").value = old || next.current || next.messages.findLast(m => m.role === "user")?.id || "";
+      $("log-run").value = next.messages.some(m => m.role === "user" && m.id === old) ? old : next.current || next.messages.findLast(m => m.role === "user")?.id || "";
     }
     const userRuns = next.messages.filter(m => m.role === "user");
     const known = userRuns.filter(m => m.result?.cost_usd != null);
@@ -149,46 +166,84 @@
     $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "No recorded cost yet";
     $("spend").title = "API-equivalent estimate. Subscription cost is not an invoice. Running work may not be included yet.";
     if (document.activeElement !== $("preview-url")) $("preview-url").value = next.preview || "";
-    if (next.preview && !$("preview-frame").getAttribute("src")) openPreview(next.preview);
+    if (!logs && (next.preview || "") !== ($("preview-frame").getAttribute("src") || "")) {
+      if (next.preview) openPreview(next.preview);
+      else {
+        $("preview-frame").removeAttribute("src"); $("preview-external").removeAttribute("href");
+        $("preview-status").textContent = "No address selected";
+      }
+    }
     const key = logs ? $("log-run").value : next.current || userRuns.at(-1)?.id;
+    if (logs) logState(key, "No messages in this conversation yet. Select a project or conversation with a run.");
     if (key && key !== runKey) { resetRun(); runKey = key; startStream(); }
-    if (!["running", "queued", "stopping"].includes(next.status)) active.clear();
+    if (!liveStatus(next.status)) active.clear();
     drawWorker();
   }
   async function refresh() {
     if (projectId) { await projectLogs(); return; }
     const id = sid;
-    if (id) { const next = await api("/api/workspace/" + id); if (sid !== id) return; renderSession(next); }
-    connected(true, "Connected · local");
+    if (id) {
+      const next = await api("/api/workspace/" + id);
+      if (sid !== id) return;
+      renderSession(next);
+      const pid = next.messages.find(m => m.id === runKey)?.project_id;
+      if (pid) await projectView(pid);
+    } else if (watchingId) await projectView(watchingId);
+    if (streamLost) return;
+    connected(true, stream ? "Connected · live events" : "Connected · local");
+  }
+  function logState(key, message) {
+    $("log-empty").hidden = !!key;
+    $("log-empty").textContent = key ? "" : message;
+    for (const selector of [".log-tools", "#log-scope", "#console-panel"]) document.querySelector(selector).hidden = !key;
   }
   function resetRun() {
+    $("console").textContent = ""; $("log-download").hidden = true; $("more-logs").hidden = true;
+    $("log-scope").textContent = "Each recorded event appears once. Repeated calls stay separate.";
+    projectSnapshot = null; projectVersion = ""; maker = ""; streamLost = false;
+    $("watching").hidden = true; $("progress-strip").hidden = true; $("feed-title").textContent = "Activity"; $("follow").hidden = false;
+    lastActivity = Date.now(); completedCalls = []; drawTrail();
     streamEpoch++; if (stream) stream.close(); stream = null; runKey = null; offset = 0; events = []; identities = new Set(); active.clear(); phase = "idle"; visible = 150;
     $("activity").replaceChildren(); $("full-log").replaceChildren(); $("project-link").hidden = true;
   }
   function startStream() {
     if (!sid || !runKey) return;
     const message = state.messages.find(m => m.id === runKey);
-    if (message?.project_id) { projectView(message.project_id).catch(error => notice(error.message)); return; }
+    if (message?.project_id) return;
     const epoch = ++streamEpoch, key = runKey, sessionId = sid;
     $("log-download").hidden = false; $("log-download").href = route("/download/" + key);
     stream = new EventSource(route("/stream/" + key) + "?after=" + offset);
     function consume(event) {
       if (epoch !== streamEpoch) return;
+      streamLost = false;
       connected(true, "Connected · live events");
       const packet = JSON.parse(event.data); offset = packet.offset;
+      if (packet.project_id) {
+        stream.close(); stream = null; refresh().catch(() => disconnected()); return;
+      }
       for (const record of packet.events) {
         const identity = record.id;
         if (identity && identities.has(identity)) continue;
         if (identity) identities.add(identity);
-        events.push(record); lastActivity = Date.now();
+        events.push(record); lastActivity = record.time ? record.time * 1000 : Date.now();
+        if (record.type === "run_start") maker = /claude/i.test(record.model) ? "claude" : /gpt|openai/i.test(record.model) ? "openai" : "";
         if (record.type === "tool_start") { active.set(record.call_id, record); phase = "tool"; }
-        if (record.type === "tool_result") active.delete(record.call_id);
+        if (record.type === "tool_result") {
+          const call = active.get(record.call_id);
+          if (call) {
+            completedCalls.push({...call, error: record.is_error || (record.exit_code != null && record.exit_code !== 0)});
+            if (completedCalls.length > 100) completedCalls.shift();
+          }
+          active.delete(record.call_id);
+        }
         if (record.type === "model_start") phase = "thinking";
         if (record.type === "model_call") phase = "responding";
         if (record.type === "run_end") { phase = "done"; active.clear(); }
       }
       if (events.length > 10000) { events = events.slice(-10000); identities = new Set(events.map(e => e.id).filter(Boolean)); $("log-scope").textContent = "Showing the latest 10,000 events. Download includes the complete recorded log."; }
-      drawEvents(); drawWorker();
+      if (packet.events.length) { drawEvents(); drawTrail(); }
+      if (event.type === "finish") active.clear();
+      drawWorker();
       if (event.type === "finish") {
         stream.close(); stream = null; active.clear();
         api("/api/workspace/" + sessionId + "/console/" + key).then(value => { if (epoch === streamEpoch) $("console").textContent = value.text; }).catch(() => {});
@@ -196,31 +251,63 @@
       }
     }
     stream.addEventListener("activity", consume); stream.addEventListener("finish", consume);
-    stream.onerror = () => { if (epoch === streamEpoch) { connected(false, "Reconnecting · activity may be stale"); active.clear(); drawWorker(); } };
+    stream.onerror = () => { if (epoch === streamEpoch) { streamLost = true; disconnected(); } };
   }
   async function projectView(pid) {
+    const epoch = streamEpoch;
     const project = await api("/api/projects/" + encodeURIComponent(pid));
-    if (state?.messages.find(m => m.id === runKey)?.project_id !== pid) return;
-    $("project-link").hidden = false; $("project-link").href = "/p/" + encodeURIComponent(pid);
-    $("activity-title").textContent = project.passed + " / " + project.milestones + " milestones passed";
-    $("activity-detail").textContent = "Project status: " + project.status + ". Open the milestone workshop for tests, review, and run logs.";
+    if (epoch !== streamEpoch || (watchingId || state?.messages.find(m => m.id === runKey)?.project_id) !== pid) return;
     $("log-download").hidden = true;
-    $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."));
-    const link = el("a", "Open project logs ↗"); link.href = "/logs?project=" + encodeURIComponent(pid); $("full-log").append(link);
-    const agent = project.agents?.[0]; active.clear();
-    if (agent?.strategy) {
-      const focus = [agent.strategy, ...(agent.skills || [])].join(" · ");
-      $("activity-detail").textContent = [agent.title, focus, ...(agent.checks || [])].filter(Boolean).join(" · ");
+    if (logs) {
+      const link = el("a", "Open project logs ↗"); link.href = "/logs?project=" + encodeURIComponent(pid);
+      $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."), link);
+      return;
     }
-    for (const call of agent?.active_calls || []) active.set(call.call_id || call.what, call);
-    if (agent) moveWorker(agent.phase === "checking" ? "bench" : agent.doing?.place || "board", "think");
-    $("activity").replaceChildren(...(project.stones || []).map(stone => el("div", (stone.title || stone.id) + " · " + (stone.stage || stone.status), "event")));
-    $("parallel").textContent = active.size > 1 ? active.size + " concurrent tools" : "";
+    projectSnapshot = project;
+    const listed = projects.find(item => item.id === pid);
+    if (listed && (listed.status !== project.status || listed.passed !== project.passed)) {
+      Object.assign(listed, {status: project.status, passed: project.passed, milestones: project.milestones});
+      sidebar();
+    }
+    $("watching").hidden = !watchingId;
+    if (watchingId) $("watching").textContent = "Watching " + HW.projectName(project);
+    $("project-link").hidden = false; $("project-link").href = "/p/" + encodeURIComponent(pid);
+    $("progress-strip").hidden = !project.milestones;
+    $("milestone-progress").max = project.milestones || 1;
+    $("milestone-progress").value = project.passed;
+    $("milestone-count").textContent = project.passed + " / " + project.milestones + " milestones passed";
+    const stones = project.stones || [];
+    const signature = JSON.stringify(stones.map(s => [s.id, s.title, s.status, s.stage, s.found]));
+    if (signature !== projectVersion) {
+      projectVersion = signature;
+      $("feed-title").textContent = "Milestones"; $("follow").hidden = true;
+      $("activity").replaceChildren(...stones.map(stone => {
+        const row = el("div", null, "event milestone");
+        const label = stone.status === "running" ? stone.stage : stone.status;
+        row.append(el("span", stone.title || stone.id), el("small", label));
+        row.dataset.status = stone.status; return row;
+      }));
+    }
+    active.clear();
+    const agent = project.agents?.[0];
+    if (agent) {
+      completedCalls = (agent.turns || []).flatMap(turn => turn.calls
+        .map((call, i) => ({...call, error: call.error || (call.exit != null && call.exit !== 0), id: [agent.stage, agent.name, turn.turn, i].join("/")})))
+        .filter(c => c.seconds != null).slice(-100);
+      drawTrail();
+    }
+    if (project.status === "running" && project.final?.state === "running") {
+      active.set("final", {place: "bench", what: "Running final checks"});
+    } else if (project.status === "running" && agent) {
+      if (agent.phase === "checking") active.set("check", {place: "bench", what: "Checking the milestone"});
+      else for (const call of agent.active_calls || []) active.set(call.call_id || call.what, call);
+    }
+    drawWorker();
   }
   async function projectLogs() {
     const base = "/api/projects/" + encodeURIComponent(projectId);
     const project = await api(base);
-    $("title").textContent = project.name + " · Logs"; $("workspace-path").textContent = project.workspace;
+    $("title").textContent = HW.projectName(project) + " · Logs"; $("workspace-path").textContent = project.workspace;
     $("back-workspace").href = "/p/" + encodeURIComponent(projectId); $("back-workspace").textContent = "Back to milestone workshop ↗";
     const runs = (project.stones || []).flatMap(stone => stone.runs.map(run => ({...run, title: stone.title || stone.id})));
     for (const agent of project.agents || []) if (!runs.some(r => r.stage === agent.stage && r.name === agent.name)) runs.push({...agent, kind: agent.role});
@@ -231,7 +318,8 @@
       $("log-run").value = runs.some(r => r.stage + "/" + r.name === old) ? old : runs.length ? runs.at(-1).stage + "/" + runs.at(-1).name : "";
     }
     const key = $("log-run").value;
-    if (!key) { $("full-log").textContent = "No agent run has been recorded yet."; return; }
+    logState(key, "No agent run has been recorded yet.");
+    if (!key) { resetRun(); connected(true, "Connected · local"); return; }
     if (key !== runKey) { resetRun(); runKey = key; projectGeneration = ""; }
     const encoded = key.split("/").map(encodeURIComponent).join("/");
     const packet = await api(base + "/events/" + encoded + "?after=" + offset + "&generation=" + encodeURIComponent(projectGeneration));
@@ -242,7 +330,8 @@
     if (events.length > 10000) { events = events.slice(-10000); identities = new Set(events.map(e => e.id).filter(Boolean)); $("log-scope").textContent = "Latest 10,000 events shown; download contains the complete log."; }
     $("log-download").href = base + "/download/" + encoded; $("log-download").hidden = false;
     $("console").textContent = "Builder and reviewer output is recorded in the selected run above. Done-check output is available in the milestone workshop.";
-    drawEvents(); connected(true, "Connected · recorded events");
+    if (packet.reset || packet.events.length) drawEvents();
+    connected(true, "Connected · recorded events");
   }
   function station(record) {
     if (record.place) return record.place;
@@ -250,32 +339,86 @@
     if (/plan/.test(name)) return "board";
     if (/write|edit|patch/.test(name)) return "desk";
     if (/browser|web|search_web|fetch/.test(name)) return "window";
-    if (/bash|exec|shell/.test(name)) return /(^|[\s;&|])(pytest|jest|vitest|test|ruff|mypy|tsc)([\s;&|]|$)|npm (run )?test|cargo test|go test|python\S* -m pytest/.test(command) ? "bench" : "terminal";
+    if (/bash|exec|shell/.test(name)) return /(^|[\s/;&|(])(pytest|py\.test|tox|nox|jest|vitest|mocha|rspec|phpunit|ctest)\b|\b(go|cargo|npm|pnpm|yarn|bun|dotnet|mix|gradle|mvn|make|just)\s+(run\s+)?test|\bunittest\b/.test(command) ? "bench" : "terminal";
     return "shelf";
   }
   function describe(record) {
     const args = record.arguments || {};
-    return record.what || args.command || args.cmd || args.path || args.file_path || args.url || args.query || record.text || record.error || record.reason || record.stop_reason || record.name || record.type;
+    return record.brief || record.what || args.command || args.cmd || args.path || args.file_path || args.url || args.query || record.text || record.error || record.reason || record.stop_reason || record.name || record.type;
+  }
+  const actions = {bench: "Running checks", desk: "Editing files", terminal: "Running a command", shelf: "Reading files", window: "Browsing the web", board: "Updating the plan"};
+  const moods = {desk: "write", shelf: "read", terminal: "type", bench: "type", window: "look", board: "think"};
+  function drawTrail() {
+    const recent = completedCalls.slice(-4);
+    const version = JSON.stringify(recent.map(c => [c.id, c.error]));
+    if (trailVersion === version) return;
+    trailVersion = version;
+    $("recent-tools").hidden = !recent.length;
+    $("tool-trail").replaceChildren(...recent.map(call => {
+      const place = station(call);
+      const label = document.querySelector('.station[data-place="' + place + '"] strong').textContent;
+      const item = el("span", (call.error ? "× " : "✓ ") + label);
+      item.title = (call.error ? "Error · " : "Finished · ") + describe(call);
+      item.classList.toggle("error", !!call.error);
+      return item;
+    }));
   }
   function moveWorker(place, mood) {
-    lastPlace = place;
+    lastPlace = place; lastMood = mood;
     const target = document.querySelector('.station[data-place="' + place + '"]');
-    if (!target) return;
-    const worker = $("worker"), x = target.offsetLeft + target.offsetWidth / 2 - 35, y = target.offsetTop + target.offsetHeight - 7;
-    worker.style.transition = "transform .5s ease-in-out"; worker.style.transform = "translate(" + x + "px," + y + "px)";
-    const buddy = worker.firstChild; if (buddy) { buddy.className = buddy.className.replace(/mood-\S+/g, ""); buddy.classList.add("mood-" + mood); }
-    document.querySelectorAll(".station").forEach(button => button.classList.toggle("active", active.size > 0 && Array.from(active.values()).some(record => station(record) === button.dataset.place)));
+    if (!target || selectedView !== "workspace" || logs) return;
+    const worker = $("worker"), x = target.offsetLeft + (target.offsetWidth - worker.offsetWidth) / 2;
+    const y = target.offsetTop + target.offsetHeight - 4;
+    worker.style.transform = "translate(" + x + "px," + y + "px)";
+    HW.set(worker.firstChild, "mood", mood);
+    worker.dataset.at = place;
+  }
+  function showActivity(status, agent, current) {
+    const running = liveStatus(status);
+    const location = current ? station(current) : "board";
+    const role = agent?.role === "reviewer" ? "reviewer" : "builder";
+    const buddy = $("worker").firstChild;
+    HW.set(buddy, "r", role); HW.set(buddy, "b", HW.tone(agent?.start?.maker || maker));
+    $("role-label").textContent = running ? [role, agent?.strategy, ...(agent?.skills || [])].filter(Boolean).join(" / ") : "Workshop";
+    $("run-status").textContent = status; $("run-status").dataset.live = String(running);
+    $("parallel").textContent = running && active.size > 1 ? active.size + " tools" : "";
+    const places = new Set(running ? Array.from(active.values(), station) : []);
+    document.querySelectorAll(".station").forEach(button => {
+      const on = places.has(button.dataset.place);
+      button.classList.toggle("active", on);
+      if ($("station-dialog").open && $("station-dialog").dataset.place === button.dataset.place) stationDetails(button);
+      button.querySelector("small").textContent = on ? "Active now" : button.dataset.caption;
+    });
+    const mood = !running ? (status === "failed" ? "sad" : "sleep") : current ? moods[location] : role === "reviewer" ? "look" : "think";
+    moveWorker(running ? location : "board", mood);
+  }
+  function disconnected() {
+    connected(false, "Disconnected · reconnecting");
+    showActivity("Offline");
+    $("activity-title").textContent = "Waiting for a connection";
+    $("activity-label").textContent = "Activity paused";
+    $("activity-detail").textContent = "The run may still be working.";
   }
   function drawWorker() {
-    if (state?.messages.find(m => m.id === runKey)?.project_id) return;
-    const running = state && ["running", "queued", "stopping"].includes(state.status);
-    const current = active.values().next().value;
-    const place = current ? station(current) : "board";
-    const moods = {desk: "write", shelf: "read", terminal: "type", bench: "type", window: "look", board: "think"};
-    moveWorker(place, running && current ? moods[place] : running ? "think" : "sleep");
-    $("parallel").textContent = active.size > 1 ? active.size + " concurrent tools" : "";
-    $("activity-title").textContent = current ? ({bench: "Checking the work", desk: "Building", terminal: "At the terminal", shelf: "Exploring files", window: "Looking things up", board: "Planning"}[place]) : running ? (phase === "thinking" ? "Thinking through the next step" : "Waiting for the next event") : "Ready when you are";
-    $("activity-detail").textContent = current ? String(describe(current)).slice(0, 220) : running ? "The agent has not reported an active tool. Last event " + Math.floor((Date.now() - lastActivity) / 1000) + "s ago." : "Movement follows recorded tool starts and finishes.";
+    if (logs || streamLost) return;
+    const project = projectSnapshot;
+    if (!project && state?.messages.find(m => m.id === runKey)?.project_id) return;
+    const status = project?.status || state?.status || "Idle";
+    const running = liveStatus(status);
+    const agent = running && project?.agents?.[0];
+    const current = running && active.values().next().value;
+    const action = current && actions[station(current)];
+    const last = events.at(-1);
+    showActivity(status, agent, current);
+    const title = agent?.title || (project && HW.projectName(project));
+    $("activity-title").textContent = title || action || (running ? "Working on your task" : state ? "Task overview" : "Ready when you are");
+    const label = action || (running ? (agent?.doing?.state === "thinking" || phase === "thinking" ? "Waiting for the model" : "Waiting for the next event") : "No active tools");
+    $("activity-label").textContent = current && !project ? current.name : label;
+    $("activity-detail").textContent = current ? String(describe(current)).slice(0, 220)
+      : agent?.doing?.state === "tool" ? "Last requested · " + describe(agent.doing)
+      : project ? agent?.checks?.[0] || "Open the workshop for checks and review findings."
+      : running ? "Last update " + Math.max(0, Math.floor((Date.now() - lastActivity) / 1000)) + "s ago"
+      : last ? "Last event · " + last.type.replaceAll("_", " ") : "Tool activity will appear here.";
   }
   function eventNode(record) {
     const node = el("details", null, "event" + (record.is_error || /error|failed/.test(record.type) ? " error" : ""));
@@ -297,40 +440,123 @@
     $("preview-frame").src = url; $("preview-external").href = url;
     $("preview-status").textContent = "Preview requested · " + new URL(url).host;
   }
-  async function changes() { if (!sid) return; $("changes-output").textContent = "Reading changes…"; $("changes-output").textContent = (await api(route("/changes"))).text; }
+  async function changes() {
+    if (!sid) return;
+    const id = sid;
+    $("changes-output").textContent = "Reading changes…";
+    const result = await api(route("/changes"));
+    if (sid === id) $("changes-output").textContent = result.text;
+  }
   function setView(name) {
     selectedView = name; for (const view of ["workspace", "preview", "changes"]) $(view === "workspace" ? "workshop-panel" : view + "-panel").hidden = view !== name;
     document.querySelectorAll("[data-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === name)));
     if (name === "changes") changes().catch(error => notice(error.message));
     if (name === "workspace") drawWorker();
   }
+  function runSummary() {
+    const project = options.mode === "project";
+    const parts = [project ? "Next project" : "Next task", options.model, options.budget ? "$" + options.budget + " limit" : "No budget limit"];
+    if (project && options.plan) parts.push(options.plan);
+    if (options.visual_review) parts.push("Visual review");
+    if (options.learn_from) parts.push("Reuse checks");
+    if (options.clear_brief) parts.push("Replace brief");
+    if (options.approval === "auto") parts.push("Auto-approval");
+    $("run-summary").replaceChildren(...parts.map(part => el("span", part)));
+  }
   function resetProjectOptions() {
     delete options.visual_review;
     delete options.clear_brief;
     delete options.review_rounds;
     delete options.learn_from;
+    runSummary();
   }
   $("mode").onchange = () => {
-    $("project-controls").hidden = $("project-controls").disabled = $("mode").value !== "project";
+    const task = $("mode").value === "task";
+    $("plan-label").hidden = $("plan-file").disabled = task;
+    $("project-controls").hidden = $("project-controls").disabled = task;
+    $("mode-detail").textContent = task ? "Run one task without an independent reviewer." : "Build and review each milestone against your brief.";
+  };
+  $("provider").onchange = () => {
+    const local = $("provider").value === "local";
+    $("endpoint-label").hidden = !local && !$("endpoint").value;
+    $("endpoint").required = local;
+  };
+  $("skills").onchange = () => {
+    const count = $("skills").querySelectorAll("input:checked").length;
+    $("skill-count").textContent = count ? count + " selected" : "None selected";
   };
   function optionsForm() {
     for (const [id, key] of [["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
-    $("mode").onchange();
+    $("mode").onchange(); $("provider").onchange();
     $("learn-from").replaceChildren(new Option("Current project only", ""), ...projects.map(p => new Option(HW.projectName(p) + " · " + p.name, p.id)));
     $("learn-from").value = options.learn_from || "";
     $("review-rounds").value = options.review_rounds ?? 2;
     $("visual-review").checked = !!options.visual_review;
     $("clear-brief").checked = !!options.clear_brief;
-    $("skills").replaceChildren(el("legend", "Optional task guidance"), ...skills.map(skill => {
-      const label = el("label"), input = el("input"); input.type = "checkbox"; input.value = skill.name; input.checked = options.skills.includes(skill.name); label.append(input, el("span", skill.name + " — " + skill.description)); return label;
+    $("skills").replaceChildren(...skills.map(skill => {
+      const label = el("label"), input = el("input"); input.type = "checkbox"; input.value = skill.name; input.checked = options.skills.includes(skill.name); label.className = "choice";
+      const text = el("span", skill.name.replaceAll("-", " ")); text.append(el("small", skill.description));
+      label.append(input, text); return label;
     }));
+    $("skills").onchange();
+    $("guidance").open = false;
   }
-  $("worker").append(HW.buddy("anthropic", "builder", "rest"));
-  document.querySelectorAll(".station").forEach(button => button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place)));
+  runSummary();
+  $("browse-work").onclick = () => {
+    const button = $("browse-work");
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  };
+  $("worker").append(HW.buddy("", "builder", "sleep"));
+  document.querySelectorAll(".station").forEach(button => {
+    button.dataset.caption = button.querySelector("small").textContent;
+    button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
+  });
+  function switchResults() {
+    const query = $("switch-query").value.trim().toLowerCase();
+    const list = $("switch-results");
+    const rows = [];
+    for (const item of [...sessions, ...projects]) {
+      const conversation = item.title != null;
+      const title = conversation ? item.title : HW.projectName(item);
+      const type = conversation ? "Conversation" : "Project";
+      if (![title, item.name, type, item.workspace].join(" ").toLowerCase().includes(query)) continue;
+      const row = el("button");
+      row.append(el("span", title), el("small", type + " · " + item.status));
+      row.title = item.workspace;
+      row.onclick = handle(async () => {
+        $("switch-dialog").close();
+        if (conversation) await choose(item.id);
+        else location.href = (logs ? "/logs?project=" : "/p/") + encodeURIComponent(item.id);
+      });
+      rows.push(row);
+    }
+    list.replaceChildren(...(rows.length ? rows : [el("p", "No matching conversations or projects.", "hint")]));
+  }
+  $("jump").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+  $("jump").onclick = () => {
+    $("switch-query").value = ""; switchResults(); $("switch-dialog").showModal();
+    $("switch-results").scrollTop = 0;
+  };
+  $("switch-query").oninput = switchResults;
+  $("switch-dialog").onkeydown = event => {
+    if (event.key === "Escape") { event.preventDefault(); $("switch-dialog").close(); return; }
+    const rows = [$("switch-query"), ...$("switch-results").querySelectorAll("button")];
+    const i = rows.indexOf(document.activeElement);
+    if (event.key === "Enter" && i === 0) { event.preventDefault(); rows[1]?.click(); }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      rows[(i + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length].focus();
+    }
+  };
+  document.addEventListener("keydown", event => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+      event.preventDefault(); $("jump").click();
+    }
+  });
   $("new-session").onclick = () => $("new-dialog").showModal(); $("welcome-new").onclick = $("new-session").onclick;
   document.querySelectorAll("[data-close]").forEach(button => { button.onclick = () => button.closest("dialog").close(); });
-  $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id); });
-  $("options-button").onclick = () => { optionsForm(); $("options-dialog").showModal(); };
+  $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });
+  $("options-button").onclick = () => { optionsForm(); $("options-dialog").showModal(); document.querySelector(".option-body").scrollTop = 0; };
   $("options-form").onsubmit = handle(async event => {
     event.preventDefault(); options = {provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
     localStorage.setItem("lintel.workspace.options", JSON.stringify(options));
@@ -340,7 +566,7 @@
       options.visual_review = $("visual-review").checked;
       options.clear_brief = $("clear-brief").checked;
     }
-    requestId = uid(); await saveDraft(); $("options-dialog").close(); notice("Options saved for the next message.");
+    runSummary(); requestId = uid(); await saveDraft(); $("options-dialog").close();
   });
   $("composer").onsubmit = handle(async event => {
     event.preventDefault(); if (busy || attached) return;
@@ -364,34 +590,78 @@
   $("stop").onclick = handle(async () => { await api(route("/stop"), {}); await refresh(); });
   $("follow").onclick = () => { follow = !follow; $("follow").textContent = follow ? "Following live" : "Paused scrolling"; $("follow").setAttribute("aria-pressed", String(follow)); };
   document.querySelectorAll("[data-view]").forEach(button => { button.onclick = () => setView(button.dataset.view); });
-  document.querySelectorAll(".station").forEach(button => { button.onclick = () => { const matches = events.filter(e => e.type === "tool_start" && station(e) === button.dataset.place); notice(matches.length ? "Last recorded here: " + describe(matches.at(-1)) : "No recorded tool activity at this station in this run."); }; });
-  $("preview-form").onsubmit = handle(async event => { event.preventDefault(); if (!sid) throw new Error("Choose a workspace first."); const next = await api(route("/preview"), {url: $("preview-url").value}); openPreview(next.preview); });
+  function stationDetails(button) {
+    const here = call => station(call) === button.dataset.place;
+    const busy = $("run-status").dataset.live === "true" ? Array.from(active.values()).filter(here) : [];
+    const recent = completedCalls.filter(here).slice(-6).reverse();
+    $("station-name").textContent = button.querySelector("strong").textContent;
+    const rows = [...busy.map(c => el("li", "Active · " + describe(c))),
+      ...recent.map(c => el("li", (c.error ? "Error · " : "Finished · ") + describe(c)))];
+    $("station-list").replaceChildren(...(rows.length ? rows : [el("li", "No recent calls at this station.")]));
+  }
+  document.querySelectorAll(".station").forEach(button => {
+    button.onclick = () => {
+      $("station-dialog").dataset.place = button.dataset.place;
+      stationDetails(button);
+      $("station-dialog").showModal();
+    };
+  });
+  $("preview-form").onsubmit = handle(async event => {
+    event.preventDefault();
+    const id = sid;
+    if (!id) throw new Error("Choose a workspace first.");
+    const next = await api(route("/preview"), {url: $("preview-url").value});
+    if (id === sid) openPreview(next.preview);
+  });
   $("preview-refresh").onclick = () => { const url = $("preview-frame").getAttribute("src"); if (url) openPreview(url); };
   $("preview-copy").onclick = handle(() => copy($("preview-url").value));
   for (const size of ["desktop", "mobile"]) $("preview-" + size).onclick = () => { $("preview-frame-wrap").classList.toggle("mobile", size === "mobile"); for (const other of ["desktop", "mobile"]) $("preview-" + other).setAttribute("aria-pressed", String(size === other)); };
   $("changes-refresh").onclick = handle(changes);
-  $("log-run").onchange = handle(async () => { const key = $("log-run").value; resetRun(); if (projectId) { await projectLogs(); } else { runKey = key; startStream(); } });
+  $("log-run").onchange = handle(async () => { const key = $("log-run").value; resetRun(); if (projectId) { await projectLogs(); } else { runKey = key; startStream(); await refresh(); } });
   $("log-filter").oninput = drawEvents; $("more-logs").onclick = () => { visible += 150; drawEvents(); };
   $("log-copy").onclick = handle(() => copy(filtered().slice(-visible).map(e => JSON.stringify(e)).join("\n")));
-  window.addEventListener("resize", () => { if (selectedView === "workspace") moveWorker(lastPlace, "think"); });
-  window.addEventListener("pagehide", () => { if (stream) stream.close(); });
-  if (logs) { document.body.classList.add("logs-mode"); $("logs-panel").hidden = false; }
+  new ResizeObserver(() => moveWorker(lastPlace, lastMood)).observe($("scene"));
+  window.addEventListener("pagehide", () => { if (stream) stream.close(); stream = null; });
+  window.addEventListener("pageshow", event => { if (event.persisted) schedule(); });
+  if (logs) {
+    document.body.classList.add("logs-mode"); $("logs-panel").hidden = false;
+    $("title").textContent = "Run logs"; $("workspace-path").textContent = "Browse recorded tool calls and results.";
+    logState(null, "Select a conversation or project from the sidebar to inspect its runs.");
+  }
   async function init() {
     const value = await api("/api/workspace"); token = value.token; sessions = value.sessions; skills = value.skills;
     if (!sid && sessions.length && !projectId) sid = sessions[0].id;
-    await restoreDraft(); sidebar(); await refresh(); if (!sid) connected(true, "Connected · local");
+    await restoreDraft(); sidebar(); await refresh();
   }
-  refreshProjects().catch(() => { $("project-shortcuts").replaceChildren(el("p", "Build list unavailable", "empty-conversations")); });
-  init().catch(error => { connected(false, "Could not connect"); notice(error.message); });
-  setInterval(async () => {
+  init().catch(error => { connected(false, "Could not connect"); notice(error.message); }).then(() => {
+    refreshProjects().catch(() => { $("project-shortcuts").replaceChildren(el("p", "Build list unavailable", "empty-conversations")); })
+      .finally(() => { document.documentElement.dataset.ready = logs ? "logs" : "workspace"; });
+  });
+  let lastList = 0;
+  async function poll() {
     if (polling) return;
     polling = true;
-    if (Date.now() - projectsUpdated > 20000) refreshProjects().catch(() => {});
+    const wasRunning = liveStatus(state?.status);
     try {
-      await refresh(); const list = await api("/api/workspace"); sessions = list.sessions; token = list.token; sidebar();
-      const project = state?.messages.find(m => m.id === runKey)?.project_id; if (project) await projectView(project);
-      if (runKey && !stream && state?.messages.find(m => m.id === runKey)?.status === "running" && !project) startStream();
-    } catch (_) { connected(false, "Disconnected · activity may be stale"); active.clear(); drawWorker(); }
+      await refresh();
+      if (Date.now() - lastList > 3000) {
+        lastList = Date.now();
+        const list = await api("/api/workspace"); sessions = list.sessions; token = list.token; sidebar();
+      }
+      if (Date.now() - projectsUpdated > (wasRunning || watchingId ? 5000 : 15000) || wasRunning !== liveStatus(state?.status)) refreshProjects().catch(() => {});
+      const message = state?.messages.find(m => m.id === runKey);
+      if (runKey && !stream && message?.status === "running" && !message.project_id) startStream();
+    } catch (_) { disconnected(); }
     finally { polling = false; }
-  }, 3000);
+  }
+  let pollTimer;
+  async function schedule() {
+    clearTimeout(pollTimer);
+    await poll();
+    clearTimeout(pollTimer);
+    const watching = liveStatus(state?.status) || projectId || projectSnapshot?.status === "running";
+    pollTimer = setTimeout(schedule, document.hidden ? 10000 : watching ? 1000 : 3000);
+  }
+  document.addEventListener("visibilitychange", schedule);
+  pollTimer = setTimeout(schedule, 1000);
 })();

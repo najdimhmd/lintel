@@ -1673,6 +1673,7 @@ def test_project_options_are_scoped_to_the_next_message(site, monkeypatch, tmp_p
     out.task = q("#project-controls").hidden && q("#project-controls").disabled;
     q("#mode").value = "project"; q("#mode").dispatchEvent(new Event("change"));
     out.project = !q("#project-controls").hidden && !q("#project-controls").disabled;
+    q("#plan-file").value = "plans/next.toml";
     q("#visual-review").click(); q("#clear-brief").click(); q("#review-rounds").value = 3;
     q("#learn-from").selectedIndex = 1;
     const source = q("#learn-from").value;
@@ -1685,3 +1686,88 @@ def test_project_options_are_scoped_to_the_next_message(site, monkeypatch, tmp_p
       && !!source && q("#learn-from").value === source;
 """)
     assert out == {"task": True, "project": True, "private": True, "applied": True}
+
+
+@in_a_browser
+def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, monkeypatch, tmp_path):
+    working(demo, model(1, "bash", "read_file"),
+            {"type": "tool_start", "name": "bash", "call_id": "a", "arguments": {"command": "pytest -q"}},
+            {"type": "tool_start", "name": "read_file", "call_id": "b", "arguments": {"path": "app.py"}})
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    f.height = 720;
+    const active = () => all(".station.active").map(b => b.dataset.place);
+    await until(() => active().length === 2);
+    out.live = [active(), flat(q("#parallel")), flat(q("#activity-detail")), flat(q("#milestone-count"))];
+    out.fit = ["#send", "#activity-detail"].every(s => q(s).getBoundingClientRect().bottom <= 720)
+      && q("#scene").getBoundingClientRect().left > q("#composer").getBoundingClientRect().left;
+    q(".station[data-place=bench]").click();
+    out.calls = flat(q("#station-list"));
+    q("#station-dialog [data-close]").click();
+    q("#options-button").click();
+    q("#mode").value = "project"; q("#mode").dispatchEvent(new Event("change"));
+    const save = q("#options-dialog .primary");
+    out.save = save.getBoundingClientRect().bottom <= 720 && save.getBoundingClientRect().top > 0;
+    q("#options-dialog [data-close]").click();
+    let stage = "review";
+    tamper(u => !one.test(u) || stage === "back" ? null : stage === "offline" ? {status:503} : {edit: p => {
+      let a = p.agents[0];
+      a.role = "reviewer"; a.phase = "in review";
+      a.turns = [{turn:1, calls:[{name:"bash", place:"bench", seconds:0.05, exit:1}]}];
+      a.active_calls = [{what:"read_file", place:"shelf", brief:"review.py", call_id:"r"}];
+      if (stage === "stop") { p.status = "stopped"; p.agents = []; }
+      return p;
+    }});
+    await until(() => q("#worker .r-reviewer"));
+    f.width = 1100;
+    await sleep(100);
+    out.review = [active(), q("#worker").dataset.at, !!q("#worker .mood-read"), flat(q("#activity-detail"))];
+    out.quickFailure = flat(q("#tool-trail .error"));
+    q(".station[data-place=shelf]").click();
+    stage = "stop";
+    await until(() => flat(q("#run-status")) === "stopped");
+    out.end = [active(), !!q("#worker .mood-sleep"), flat(q("#parallel")), flat(q("#run-status"))];
+    out.cleared = !flat(q("#station-list")).includes("Active");
+    q("#station-dialog [data-close]").click();
+    stage = "offline";
+    await until(() => flat(q("#run-status")) === "Offline");
+    out.offline = [flat(q("#run-status")), active()];
+    stage = "back";
+    await until(() => active().length === 2);
+    out.back = active();
+""")
+    assert out["live"] == [["shelf", "bench"], "2 tools", "pytest -q", "2 / 5 milestones passed"]
+    assert out["fit"] and out["save"] and out["calls"] == "Active · pytest -q"
+    assert out["review"] == [["shelf"], "shelf", True, "review.py"]
+    assert out["end"] == [[], True, "", "stopped"]
+    assert out["quickFailure"] == "× Tests" and out["cleared"]
+    assert out["offline"] == ["Offline", []]
+    assert out["back"] == ["shelf", "bench"]
+
+
+@in_a_browser
+def test_log_page_is_standalone_and_links_to_project_events(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/logs", r"""
+    f.width = 390; await sleep(100);
+    out.standalone = !q(".working-area").offsetWidth && !!q("#log-empty").offsetWidth && !q("#more-logs").offsetWidth;
+    q("#browse-work").click();
+    out.logs = all("#project-shortcuts a").map(a => a.getAttribute("href"));
+""")
+    assert out["standalone"]
+    assert sorted(out["logs"]) == sorted(["/logs?project=" + PLANES, "/logs?project=" + TIDE])
+
+
+@in_a_browser
+def test_workspace_quick_switch_uses_the_keyboard_and_respects_the_current_view(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    const press = (key, metaKey = false) => d().activeElement.dispatchEvent(new KeyboardEvent("keydown", {key, metaKey, bubbles:true}));
+    press("k", true);
+    out.focus = d().activeElement.id;
+    const search = q("#switch-query");
+    search.value = "paper"; search.dispatchEvent(new Event("input"));
+    press("ArrowDown");
+    out.selection = [all("#switch-results button").length, flat(d().activeElement)];
+    press("ArrowUp"); press("Escape");
+    out.closed = !q("#switch-dialog").open;
+""")
+    assert out["focus"] == "switch-query" and out["closed"]
+    assert out["selection"][0] == 1 and "Paper planes" in out["selection"][1]

@@ -12,12 +12,16 @@
  <aside class="sidebar">
   <div class="sidebar-heading"><h2>Workspace</h2><p>Your conversations and builds</p></div>
   <button id="new-session" class="primary">＋ New conversation</button>
+  <button id="jump"><span>Quick switch</span><kbd>⌘ K</kbd></button>
+  <button id="browse-work" aria-expanded="false" aria-controls="work-list">Recent work</button>
+  <div id="work-list">
   <section class="sidebar-section"><h3>Conversations</h3><nav id="sessions" aria-label="Conversations"></nav></section>
   <section class="sidebar-section sidebar-builds"><div class="sidebar-section-heading"><h3>Project builds</h3><a href="/" class="view-all">View all</a></div><nav id="project-shortcuts" aria-label="Recent project builds"></nav></section>
+  </div>
   <footer><span class="local-dot" aria-hidden="true"></span>Local workspace</footer>
  </aside>
  <main class="main">
-  <header class="topbar"><div><h1 id="title">Your next idea starts here</h1><p id="workspace-path">Choose a workspace to get started.</p></div><span id="connection" role="status">Connecting</span></header>
+  <header class="topbar"><div><h1 id="title">New conversation</h1><p id="workspace-path">Choose a folder before sending.</p></div><span id="connection" role="status">Connecting</span></header>
   <nav class="tabs" aria-label="Workspace views">
    <button data-view="workspace" aria-pressed="true">Workspace</button><button data-view="preview" aria-pressed="false">Preview</button>
    <button data-view="changes" aria-pressed="false">Changes</button><a id="logs-link" href="/logs">Logs</a>
@@ -26,8 +30,9 @@
   <div id="notice" role="status" hidden></div>
   <div class="working-area">
    <section class="conversation" aria-label="Conversation">
-    <div id="messages"><div class="welcome"><p class="eyebrow">A PLACE TO MAKE THINGS</p><h2>Bring the idea.<br>See the work happen.</h2><p>Keep your conversation, the workshop, and the result together.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
+    <div id="messages"><div class="welcome"><h2>What are you building?</h2><p>Start with a task or choose a project plan for milestone reviews.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
     <form id="composer">
+     <div id="run-summary" aria-live="polite"></div>
      <div id="attachment-list" aria-label="Attached files"></div>
      <label class="sr-only" for="prompt">Your message</label><textarea id="prompt" rows="3" placeholder="What would you like to build? Paste an image or drop a reference here."></textarea>
      <div class="composer-tools"><button type="button" id="attach" aria-label="Attach files">＋ Attach</button><button type="button" id="options-button">Run options</button><span class="spacer"></span><button type="button" id="stop" hidden>Stop</button><button type="submit" class="primary" id="send">Send ↑</button></div>
@@ -37,7 +42,9 @@
    </section>
    <section class="right-pane" aria-label="Project activity">
     <div id="workshop-panel">
-     <div class="panel-heading"><div><p class="eyebrow">THE WORKSHOP</p><h2 id="activity-title">Ready when you are</h2></div><span id="run-status">Idle</span></div>
+     <p id="watching" hidden></p>
+     <div class="panel-heading"><div><p id="role-label" class="eyebrow">WORKSHOP</p><h2 id="activity-title">Ready when you are</h2></div><span id="run-status">Idle</span></div>
+     <div id="progress-strip" hidden><progress id="milestone-progress" aria-label="Milestones passed"></progress><span id="milestone-count"></span></div>
      <div id="scene" aria-label="Live tool activity">
       <button class="station" data-place="board"><span class="station-art">▤</span><strong>Plan</strong><small>Next steps</small></button>
       <button class="station" data-place="shelf"><span class="station-art">▥</span><strong>Files</strong><small>Read & explore</small></button>
@@ -45,11 +52,12 @@
       <button class="station" data-place="terminal"><span class="station-art">›_</span><strong>Terminal</strong><small>Run commands</small></button>
       <button class="station" data-place="bench"><span class="station-art">✓</span><strong>Tests</strong><small>Check the work</small></button>
       <button class="station" data-place="window"><span class="station-art">◎</span><strong>Web</strong><small>Look things up</small></button>
-      <div class="floor-label" aria-hidden="true">LINTEL / WORK IN PROGRESS</div><div id="worker" aria-hidden="true"></div>
+      <div id="worker" aria-hidden="true"></div>
      </div>
-     <div class="activity-caption"><span id="activity-detail">Movement follows recorded tool starts and finishes.</span><span id="parallel"></span></div>
+     <div class="activity-caption"><div><strong id="activity-label">Workshop idle</strong><span id="activity-detail">Tool activity will appear here.</span></div><span id="parallel"></span></div>
+     <div id="recent-tools" hidden><span>Recent</span><div id="tool-trail"></div></div>
      <a id="project-link" hidden target="_blank" rel="noopener">Open milestone workshop ↗</a>
-     <div class="panel-heading activity-heading"><h3>Activity</h3><button id="follow" aria-pressed="true">Following live</button></div>
+     <div class="panel-heading activity-heading"><h3 id="feed-title">Activity</h3><button id="follow" aria-pressed="true">Following live</button></div>
      <div id="activity" aria-label="Recent recorded events"></div>
     </div>
     <div id="preview-panel" hidden>
@@ -65,26 +73,40 @@
   </div>
   <section id="logs-panel" hidden>
    <div class="panel-heading"><h2>Recorded events</h2><a id="back-workspace" href="/workspace">Back to workspace</a></div>
-   <div class="log-tools"><label>Run <select id="log-run"></select></label><label>Filter <input id="log-filter" placeholder="Tool, error, command…"></label><button id="log-copy">Copy visible</button><a id="log-download">Download complete events</a></div>
-   <p class="hint" id="log-scope">Events are keyed by recorded identity. Repeated tool calls remain separate.</p><div id="full-log"></div><button id="more-logs">Show more</button><details><summary>Process console</summary><pre id="console"></pre></details>
+   <p id="log-empty" class="hint" hidden></p>
+   <div class="log-tools"><label>Run <select id="log-run"></select></label><label>Filter <input id="log-filter" placeholder="Tool, error, command…"></label><button id="log-copy">Copy visible</button><a id="log-download" hidden>Download complete events</a></div>
+   <p class="hint" id="log-scope">Events are keyed by recorded identity. Repeated tool calls remain separate.</p><div id="full-log"></div><button id="more-logs" hidden>Show more</button><details id="console-panel"><summary>Process console</summary><pre id="console"></pre></details>
   </section>
  </main>
 </div>
+<dialog id="switch-dialog" aria-label="Quick switch">
+ <div class="switch-head"><input type="search" id="switch-query" autofocus aria-label="Find a conversation or project" placeholder="Search conversations and projects"><button data-close aria-label="Close quick switch">Esc</button></div>
+ <div id="switch-results"></div>
+</dialog>
+<dialog id="station-dialog" aria-labelledby="station-name"><p class="eyebrow">RECENT ACTIVITY</p><h2 id="station-name"></h2><ul id="station-list"></ul><div class="dialog-actions"><button data-close>Close</button></div></dialog>
 <dialog id="new-dialog"><form id="new-form"><p class="eyebrow">NEW CONVERSATION</p><h2>Choose your workspace</h2><label>Project folder<input id="new-path" required placeholder="/path/to/your/project" autocomplete="off"></label><label>Name<input id="new-title" placeholder="A useful name for this conversation"></label><p class="hint">The agent works in this folder. Keep one active conversation per workspace.</p><div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Create conversation</button></div></form></dialog>
-<dialog id="options-dialog"><form id="options-form"><p class="eyebrow">RUN OPTIONS</p><h2>Choose how to work</h2>
- <div class="option-grid"><label>Provider<select id="provider"><option value="claude-code">Claude subscription</option value="anthropic">Anthropic API</option><option value="openai">OpenAI API</option><option value="openrouter">OpenRouter</option><option value="local">Local endpoint</option><option value="scripted">Offline smoke test</option></select></label><label>Model<input id="model" value="claude-opus-5-5" required></label>
- <label>Mode<select id="mode"><option value="task">Task</option><option value="project">Project plan</option></select></label><label>Plan file<input id="plan-file" placeholder="plans/next.toml"></label>
- <label>Budget per run (USD equivalent)<input id="budget" type="number" min="0.01" step="0.01" placeholder="No monetary cap"></label><label>Tool approval<select id="approval"><option value="deny">Deny actions that need approval</option><option value="auto">Automatically approve guarded actions</option></select></label></div>
- <label>Local model endpoint<input id="endpoint" placeholder="http://localhost:11434/v1"></label><fieldset id="skills"><legend>Optional task guidance</legend></fieldset>
- <fieldset id="project-controls" hidden><legend>Next project message</legend>
-  <label>Reuse checks from a past project <select id="learn-from"><option value="">Current project only</option></select></label>
-  <p class="hint">Only general checks from resolved review findings carry over. Project text, code and images stay separate.</p>
-  <label>Review limit per milestone <input id="review-rounds" type="number" min="1" step="1" value="2" required></label>
-  <label><input type="checkbox" id="visual-review"> Send milestone preview screenshots to the reviewer and require visual findings</label>
-  <label><input type="checkbox" id="clear-brief"> Replace the saved brief and reference images with this message</label>
-  <p class="hint">The builder and reviewer receive your brief on unfinished milestones, including retries and resumes. Text accumulates up to 24,000 characters. New images replace earlier images. Visual review requires a preview command that produces 1–4 screenshots.</p>
- </fieldset>
- <p class="hint">Tasks run without an independent reviewer. Projects follow the selected plan. Subscription amounts are API-equivalent estimates, not invoices. Budgets stop between requests and can be exceeded by an in-flight request.</p>
- <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save options</button></div></form></dialog>
+<dialog id="options-dialog" aria-labelledby="options-title"><form id="options-form">
+ <header><h2 id="options-title">Run options</h2><p class="hint" id="mode-detail"></p></header>
+ <div class="option-body">
+  <div class="option-grid">
+   <label>Mode<select id="mode"><option value="task">Task</option><option value="project">Project plan</option></select></label>
+   <label id="plan-label">Plan file<input id="plan-file" placeholder="plans/next.toml" required></label>
+  </div>
+  <fieldset id="project-controls" hidden><legend>Review for the next message</legend>
+   <div class="option-grid">
+    <label>Reuse checks from<select id="learn-from"><option value="">Current project only</option></select></label>
+    <label>Review limit per milestone<input id="review-rounds" type="number" min="1" step="1" value="2" required></label>
+   </div>
+   <p class="hint">Only general checks from resolved findings carry over. Code, text and images stay separate.</p>
+   <label class="choice"><input type="checkbox" id="visual-review"><span>Require visual review<small>Send 1–4 screenshots from the plan’s preview command to the reviewer.</small></span></label>
+   <label class="choice"><input type="checkbox" id="clear-brief"><span>Replace the saved brief and images<small>By default, text accumulates up to 24,000 characters. New images replace earlier ones.</small></span></label>
+  </fieldset>
+  <div class="option-grid"><label>Provider<select id="provider"><option value="claude-code">Claude subscription</option value="anthropic">Anthropic API</option><option value="openai">OpenAI API</option><option value="openrouter">OpenRouter</option><option value="local">Local endpoint</option><option value="scripted">Offline smoke test</option></select></label><label>Model<input id="model" value="claude-opus-5-5" required></label><label>Budget per run (USD equivalent)<input id="budget" type="number" min="0.01" step="0.01" placeholder="No monetary cap"></label><label>Tool approval<select id="approval"><option value="deny">Deny actions that need approval</option><option value="auto">Automatically approve guarded actions</option></select></label></div>
+  <label id="endpoint-label">Local model endpoint<input id="endpoint" placeholder="http://localhost:11434/v1"></label>
+  <details id="guidance"><summary>Optional guidance <span id="skill-count"></span></summary><div id="skills"></div></details>
+  <p class="hint">Subscription costs are API estimates. A request already in progress can exceed your budget.</p>
+ </div>
+ <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save options</button></div>
+</form></dialog>
 <script src="/ui.js"></script><script src="/workspace.js"></script>
 </body></html>
