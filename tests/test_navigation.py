@@ -45,13 +45,14 @@ def test_approval_auto_navigation(monkeypatch, tmp_path, site, demo, dirty):  # 
         out.ok = q("#prompt").value === "Still editing" && flat(q("#title")) === "First";
       } else {
         out.skip = await at("Last");
+        out.count = !!button(".runtime-sheet", /Next .*1 more/);
         button(".runtime-sheet", /Undo navigation/).click();
-        out.ok = await at("First");
+        out.ok = await until(() => flat(q("#title")) === "First" && !q(".runtime-sheet[open]"));
       }
     """)
     assert result["priority"] and result["ok"]
     if not dirty:
-        assert result["skip"]
+        assert result["skip"] and result["count"]
     assert len(list(studio.root.glob("*/answer-*.json"))) == 1
 
 

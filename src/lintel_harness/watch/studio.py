@@ -823,7 +823,12 @@ class Studio:
     def question(self, state: dict) -> dict:
         if state.get("status") not in {"running", "detached"}:
             return {}
-        return read_json(self.folder(state["id"]) / "question.json")
+        folder = self.folder(state["id"])
+        question = read_json(folder / "question.json")
+        key = question.get("id")
+        if isinstance(key, str) and KEY.fullmatch(key) and (folder / f"answer-{key}.json").exists():
+            return {}
+        return question
 
     def answer(self, sid, body):
         with self.lock:

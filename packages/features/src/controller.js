@@ -245,8 +245,10 @@ export function startWorkspace() {
       controls.append(option);
     }
     function drawQueue() {
-      if (navigation.contains(document.activeElement)) return;
       const queue = reviewQueue(reviewPrefs("local") === "yes");
+      const signature = JSON.stringify([sid, undoReview, queue.map(s => [s.id, s.title])]);
+      if (navigation.dataset.queue === signature) return;
+      navigation.dataset.queue = signature;
       const index = queue.findIndex(s => s.id === sid);
       navigation.replaceChildren();
       if (undoReview) {

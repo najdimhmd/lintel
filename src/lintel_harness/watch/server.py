@@ -413,7 +413,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 self._workspace_get(parts, query)
             elif path in ("/workspace", "/logs"):
                 policy = CSP + ("; frame-src 'self' http://localhost:* http://127.0.0.1:* "
-                                "https://localhost:* https://127.0.0.1:* http://[::1]:*")
+                                "https://localhost:* https://127.0.0.1:*")
                 self._page("workspace.html", policy)
             elif parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
