@@ -3136,3 +3136,113 @@ def test_docker_review_start_failure_resumes_review_only(tmp_path, repo):
     again = project(tmp_path, path, repo, review, **options)
     assert again.run() == DONE
     assert len(review.tasks) == 1 and len(again.state["milestones"]["m"]["attempts"]) == 1
+
+
+def test_docker_checkpoint_checks_once_per_run_and_again_on_resume(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+
+    marker = tmp_path / "count"
+    path = plan(tmp_path, f'final = ["echo ok >> {marker}"]\n' + SOLO + "checkpoint = true\n")
+    run = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")), yes=True,
+                  execution="docker", env_factory=lambda ws: LocalEnvironment(str(ws)))
+    assert run.run() == DONE and marker.read_text() == "ok\n"
+    assert run.run() == DONE and marker.read_text() == "ok\nok\n"
+
+
+def test_checkpoint_does_not_reuse_gate_after_commit_changed(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+
+    def approve(_):
+        (repo / "a.txt").write_text("changed")
+        git(repo, "commit", "-qm", "edit after check", "--", "a.txt")
+        return True
+
+    path = plan(tmp_path, 'final = ["grep ok a.txt"]\n' + SOLO + "checkpoint = true\n")
+    run = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")), review=approve,
+                  execution="docker", env_factory=lambda ws: LocalEnvironment(str(ws)))
+    assert run.run() == FAILED and state_of(run)["final"]["passed"] is False
+
+
+def test_docker_offline_at_final_pauses_and_retries_only_checks(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+    from lintel_harness.environments.docker import DockerError
+
+    starts = []
+
+    def start(ws):
+        starts.append(ws)
+        if len(starts) == 2:
+            raise DockerError("Docker offline")
+        return LocalEnvironment(str(ws))
+
+    scripts = Scripts(write("a.txt", "ok"))
+    run = project(tmp_path, plan(tmp_path, SOLO), repo, scripts, execution="docker",
+                  env_factory=start)
+    assert run.run() == STOPPED
+    gate = state_of(run)["final"]
+    assert gate["retry_docker"] and gate["stopped_because"] == "Docker offline"
+    assert run.run() == DONE and len(scripts.tasks) == 1
+    assert "retry_docker" not in state_of(run)["final"]
+
+
+def test_empty_feedback_never_spends_a_reviewer_call(tmp_path, repo):
+    path = plan(tmp_path, SOLO)
+    assert project(tmp_path, path, repo, Scripts(write("a.txt", "old"))).run() == DONE
+    scripts = Scripts([say("Done")])
+    run = project(tmp_path, path, repo, scripts, reviewer=True, feedback="Change title")
+    assert run.run() == STOPPED
+    assert len(scripts.tasks) == 1
+    assert "Review skipped" in state_of(run)["milestones"]["feedback-1"]["stopped_because"]
+
+
+def test_retry_final_requires_original_run_and_same_commit(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+    from lintel_harness.environments.docker import DockerError
+
+    def start(ws):
+        if (repo / "a.txt").exists():
+            raise DockerError("Docker unavailable")
+        return LocalEnvironment(str(ws))
+
+    path = plan(tmp_path, SOLO)
+    original = "c" * 32
+    first = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")), request_id=original,
+                    execution="docker", env_factory=start)
+    assert first.run() == STOPPED
+    second = project(tmp_path, path, repo, Scripts(), request_id="d" * 32,
+                     execution="docker", env_factory=lambda ws: LocalEnvironment(str(ws)))
+    with pytest.raises(ProjectError, match="Checks changed"):
+        second.run(retry_final="b" * 32)
+    assert state_of(second)["workspace_run"]["id"] == original
+    second.plan.final.append("false")
+    with pytest.raises(ProjectError, match="Checks changed"):
+        second.run(retry_final=original)
+    second.plan.final.pop()
+    assert second.run(retry_final=original) == DONE
+    assert state_of(second)["workspace_run"]["id"] == "d" * 32
+    with pytest.raises(ProjectError, match="Checks changed"):
+        second.run(retry_final=original)
+
+
+def test_docker_loss_mid_gate_preserves_checks_and_approval(tmp_path, repo):
+    from lintel_harness.environments import LocalEnvironment
+    from lintel_harness.environments.docker import DockerError
+
+    class Interrupted(LocalEnvironment):
+        def exec_agent(self, command, **kwargs):
+            if command == "echo last":
+                raise DockerError("Docker stopped")
+            return super().exec_agent(command, **kwargs)
+
+    path = plan(tmp_path, 'final = ["echo last"]\n' + SOLO + "checkpoint = true\n")
+    original = "a" * 32
+    first = project(tmp_path, path, repo, Scripts(write("a.txt", "ok")), request_id=original,
+                    execution="docker", env_factory=lambda ws: Interrupted(str(ws)))
+    assert first.run() == STOPPED
+    gate = state_of(first)["final"]
+    assert gate["retry_docker"] and [c["passed"] for c in gate["checks"]] == [True]
+    second = project(tmp_path, path, repo, Scripts(), request_id="b" * 32, execution="docker",
+                     env_factory=lambda ws: LocalEnvironment(str(ws)))
+    assert second.run(retry_final=original) == AWAITING_REVIEW
+    assert state_of(second)["final"]["passed"]
+    assert not state_of(second)["milestones"]["m"].get("reviewed")

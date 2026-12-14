@@ -368,6 +368,8 @@ def cmd_project(a: argparse.Namespace) -> int:
             code = proj.prove_red()
         elif a.dry_run:
             code = proj.dry_run()
+        elif a.retry_final is not None:
+            code = proj.run(retry_final=a.retry_final)
         elif a.wait_on_limit:
             code = proj.run_waiting(a.wait_on_limit * 60, a.max_waits, redo=a.redo)
         else:
@@ -606,6 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--out", help="state and run artifacts, outside the repository (default: "
                     "~/.local/state/lintel/projects/NAME-HASH)")
     pr.add_argument("--workspace-request", help=argparse.SUPPRESS)
+    pr.add_argument("--retry-final", help=argparse.SUPPRESS)
     pr.add_argument("--feedback-file", help="request changes to a completed project")
     pr.add_argument("--brief-file", help="append requirements for unfinished milestones")
     pr.add_argument("--attachment", action="append", default=[], metavar="FILE",

@@ -1468,7 +1468,8 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
         failed = [c["what"] for c in checks if not c["passed"]]
         if final["state"] == "stopped":
             final["reason"] = _s(gate.get("stopped_because"), 600) or (
-                "Disk full during final checks. Free some space and run the command again.")
+                "The disk filled up while the final gate was checking the finished work, "
+                "so it judged nothing. Free some space and run the same command again.")
             needs.insert(0, {"milestone": "the finished work", "kind": "final",
                              "where": ", ".join(failed)[:300], "text": final["reason"]})
         if final["state"] == "failed":

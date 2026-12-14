@@ -1603,7 +1603,8 @@ class Project:
                 self.state["workspace_run"]["incomplete"] = True
         self.state["spent_usd"] += result.cost_usd or 0.0
 
-    def run(self, redo: str | None = None, *, continuing: bool = False) -> int:
+    def run(self, redo: str | None = None, *, continuing: bool = False,
+            retry_final: str | None = None) -> int:
         if git(self.ws, "rev-parse", "--is-inside-work-tree", check=False).returncode != 0:
             raise ProjectError(f"{self.ws} is not a git repository; run `git init` and commit once")
         self._warn_rules_cut()
@@ -1612,6 +1613,17 @@ class Project:
             self.state = self._load_state()  # read only under the lock, so no run sees stale state
             self._trust_config()  # before any git command that could run a program the config names
             self._recover()  # before a redo drops the record of an attempt that was running
+            if retry_final is not None:
+                gate = self.state.get("final") or {}
+                self._validate_passes()
+                if (not retry_final or self.state.get("workspace_run", {}).get("id") != retry_final
+                        or self.execution != "docker" or not gate.get("retry_docker")
+                        or gate.get("commit") != _head(self.ws)
+                        or gate.get("commands") != [c for _, c, _ in self._final_checks()]
+                        or self.state.get("pending_feedback")
+                        or any(self.state["milestones"].get(m.id, {}).get("status") != "passed"
+                               for m in self.plan.milestones)):
+                    raise ProjectError("Checks changed. Refresh the project to continue.")
             if not continuing:
                 self.state.update(execution=self.execution, image=self.image)
                 self.session_unknown = False
@@ -1751,12 +1763,27 @@ class Project:
             with contextlib.suppress(OSError):
                 path.parent.rmdir()  # only when the check's file was all it held
 
-    def _final(self) -> int:
-        """The finished work checked as a whole: every done-check again, then the plan's own."""
+    def _final(self, checked: dict | None = None) -> int:
+        try:
+            return self._check_final(checked)
+        except DockerError as exc:
+            reason = redact(str(exc))[:600]
+            self.state["final"].update(passed=None, stopped_because=reason,
+                                       retry_docker=self.execution == "docker")
+            self._save()
+            self.log(f"stopped: {reason}")
+            return STOPPED
+
+    def _final_checks(self) -> list[tuple[str, str, int]]:
         checks = ([(f"milestone {m.id}", m.done, m.timeout) for m in self.plan.milestones]
                   if self.plan.recheck else [])
         checks += [(f"final check {n}", c, self.plan.final_timeout)
                    for n, c in enumerate(self.plan.final, 1)]
+        return checks
+
+    def _check_final(self, checked: dict | None) -> int:
+        """The finished work checked as a whole: every done-check again, then the plan's own."""
+        checks = self._final_checks()
         if not checks:
             if self.state.pop("final", None) is not None:  # the plan's gate was switched off
                 self._save()
@@ -1767,7 +1794,7 @@ class Project:
                                "command again")
         head, was = _head(self.ws), self.state.get("final") or {}
         commands = [c for _, c, _ in checks]
-        if (self.execution == was.get("execution", "local") == "local"
+        if ((checked is was or self.execution == was.get("execution", "local") == "local")
                 and was.get("passed") and was.get("commit") == head
                 and was.get("commands") == commands):
             self.log(f"final gate: passed on this commit ({head[:7]}) already")
@@ -1777,7 +1804,8 @@ class Project:
         self._save()  # a run killed in the middle leaves a gate that has not passed
         tree, kept = git(self.ws, "write-tree").stdout.strip(), _ignored(self.ws)
         at = (head, _branch(self.ws), _git_fingerprint(self.ws))
-        env, results, text, unrestored = self.env_factory(self.ws), [], [], False
+        results = self.state["final"]["checks"]
+        env, text, unrestored = self.env_factory(self.ws), [], False
         try:
             for what, command, timeout in checks:
                 output, moved, safe, stopped, lost = "", None, True, None, False
@@ -1791,8 +1819,10 @@ class Project:
                     output = f"{r.stdout}\n{r.stderr}".strip()
                 except KeyboardInterrupt as e:  # its command is dead: what it did still counts
                     stopped = e
+                except DockerError:
+                    raise
                 except DownloadDeclined as exc:
-                    self.state["final"].update(checks=results, stopped_because=str(exc))
+                    self.state["final"]["stopped_because"] = str(exc)
                     self._save()
                     self.log(f"stopped: {exc}")
                     return STOPPED
@@ -1929,6 +1959,7 @@ class Project:
             self.log(f"layout check copied into {AUDIT_DIR}/")
         self.log(f"project {self.plan.name}: {len(self.plan.milestones)} milestones, "
                  f"branch {branch}, state {self.state_path}")
+        checked = None
         for i in range(start, len(self.plan.milestones)):
             m = self.plan.milestones[i]
             rec = self.state["milestones"].setdefault(m.id, {"status": "pending", "attempts": []})
@@ -1946,11 +1977,12 @@ class Project:
                     code = self._final()
                     if code != DONE:
                         return code
+                    checked = self.state.get("final")
                 code = self._checkpoint(i, m, rec)
                 if code != DONE:
                     return code
         self.log(f"project {self.plan.name}: all {len(self.plan.milestones)} milestones passed")
-        return self._final()
+        return self._final(checked)
 
     def _check_history(self, branch: str) -> None:
         """Resume only where the state still describes this branch and its history."""
@@ -2350,6 +2382,11 @@ class Project:
                               "kept in the working tree"), None
         stage(self.ws)
         tree = git(self.ws, "write-tree").stdout.strip()  # the builder's work, exactly
+        if i >= len(self.original.milestones) and not git(
+                self.ws, "diff", "--cached", "--quiet", base, check=False).returncode:
+            rec.pop("pending_review", None)
+            return self._stop(m, rec, STOPPED, "Feedback produced no file changes. "
+                              "Review skipped. Check the request before continuing."), None
         stat = git(self.ws, "diff", "--cached", "--stat", base).stdout
         run_dir = _fresh_dir(self.out / f"{i + 1:02d}-{m.id}", "review")
         screenshots = []
