@@ -601,6 +601,35 @@ def main(argv: list[str] | None = None) -> int:
 
     from .continuity import continuity
     from .parallel import cmd_parallel, cmd_report
+    from .shipping import cmd_ship
+
+    ship = sub.add_parser("ship", help="decompose, build and verify an integrated branch")
+    source = ship.add_mutually_exclusive_group(required=True)
+    source.add_argument("--brief")
+    source.add_argument("--plan", type=Path, help="saved delivery JSON")
+    source.add_argument("--issue", type=int)
+    source.add_argument("--review-pr", type=int)
+    ship.add_argument("-w", "--workspace", type=Path, default=Path("."))
+    ship.add_argument("--save-plan", type=Path)
+    ship.add_argument("--provider", default=os.getenv("LINTEL_PROVIDER", "claude-code"))
+    ship.add_argument("--model", default=os.getenv("LINTEL_MODEL", "claude-opus-5-5"))
+    ship.add_argument("--economy-model", help="lower-cost alternative on the same provider")
+    ship.add_argument("--rates", type=usd, nargs=2, metavar=("INPUT", "OUTPUT"),
+                      help="primary model USD per million tokens")
+    ship.add_argument("--economy-rates", type=usd, nargs=2, metavar=("INPUT", "OUTPUT"))
+    ship.add_argument("--execute", action="store_true", help="build in local Git worktrees")
+    ship.add_argument("--yes", action="store_true", help="allow unattended local tools and checks")
+    ship.add_argument("--check", help="full verification command")
+    ship.add_argument("--max-cost", type=usd, help="USD threshold per build or repair")
+    ship.add_argument("--jobs", type=int, default=2)
+    visual = ship.add_mutually_exclusive_group()
+    visual.add_argument("--preview", help="command writing PNGs to $LINTEL_PREVIEW_DIR")
+    visual.add_argument("--site", help="static HTML file to screenshot at mobile and desktop sizes")
+    ship.add_argument("--tolerance", type=float, default=0.01)
+    ship.add_argument("--notify", action="store_true", help="desktop alert when delivery stops")
+    ship.add_argument("--publish", action="store_true", help="push and open or update a PR")
+    ship.add_argument("--merge", action="store_true", help="merge only a green verified PR")
+    ship.set_defaults(fn=cmd_ship)
 
     checkpoints = sub.add_parser("checkpoints", help="list or restore passed milestones")
     checkpoints.add_argument("folder", type=Path, help="project state directory")
