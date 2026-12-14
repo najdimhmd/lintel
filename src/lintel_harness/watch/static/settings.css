@@ -111,8 +111,8 @@ linear-gradient(135deg,var(--sample-panel),color-mix(in srgb,var(--sample-acc) 2
 @media(min-width:1000px) {
   html[data-density=Compact] {--header-height:48px;--control-height:34px;--control-radius:9px}
   html[data-density=Compact] .workspace-page {
-    & .shell {grid-template-columns:214px minmax(0,1fr)}
-    & .sidebar {padding:15px 12px;gap:10px}
+    & .shell {grid-template-columns:var(--side-w,214px) minmax(0,1fr)}
+    & .sidebar {padding:10px 10px 12px;gap:10px}
     & .sidebar-heading p {display:none}
     & .sidebar-heading h2 {font-size:16px}
     & #work-list {margin-top:6px;gap:12px}
@@ -145,3 +145,15 @@ linear-gradient(135deg,var(--sample-panel),color-mix(in srgb,var(--sample-acc) 2
 .connections h3 {margin:22px 0 7px;font-size:14px}
 .connections code {font:12px/2 var(--mono)}
 @media(max-width:780px){#settings .connections {grid-template-columns:1fr}}
+
+/* Projects */
+#settings .project-add {display:flex;gap:8px;padding:10px}
+#settings .project-add input {flex:1;min-width:0}
+#settings .project-row {min-height:0;padding:10px 14px;justify-content:flex-start}
+#settings .project-mark {display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:7px;background:var(--panel2);color:var(--mut);font:600 10px var(--mono)}
+#settings .project-text {flex:1;min-width:0}
+#settings .project-text small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut)}
+#settings .project-row .control {flex:none;gap:4px}
+#settings .project-row .control button {min-height:28px;padding:4px 10px;font-size:12px}
+#settings .project-empty {padding:16px;color:var(--mut);margin:0}
+#settings .project-note {margin:10px 4px 0;font-size:12px;color:var(--mut)}

@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import type React from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@overbuilt/ui";
 import { Icon } from "@overbuilt/icons";
 import { recent, Projects } from "./Conversation";
+import { hue } from "./workspaces";
+import { ThreadMenu, type MenuAt } from "./ThreadMenu";
 import type { Session } from "@overbuilt/sdk";
 
 function age(seconds: number) {
@@ -14,7 +18,57 @@ function age(seconds: number) {
         ? Math.floor(minutes / 60) + "h"
         : Math.floor(minutes / 1440) + "d";
 }
-function Folder({ path, rows }: { path: string; rows: Session[] }) {
+const states: Record<string, string> = {
+  running: "Working",
+  queued: "Queued",
+  stopping: "Stopping",
+  failed: "Failed",
+  waiting: "Waiting",
+  question: "Answer needed",
+  interrupted: "Interrupted",
+};
+function RenameField({ session, done }: { session: Session; done: () => void }) {
+  const { act } = recent.useValue();
+  const [value, setValue] = useState(session.title);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+  const save = () => {
+    const next = value.trim();
+    if (next && next !== session.title) act?.(session.id, "rename", next);
+    done();
+  };
+  return (
+    <input
+      ref={field}
+      className="thread-rename"
+      aria-label="Conversation name"
+      value={value}
+      maxLength={120}
+      onChange={(e) => setValue(e.currentTarget.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") save();
+        if (e.key === "Escape") done();
+      }}
+    />
+  );
+}
+function Folder({
+  path,
+  rows,
+  openMenu,
+  renaming,
+  setRenaming,
+}: {
+  path: string;
+  rows: Session[];
+  openMenu: (at: MenuAt) => void;
+  renaming: string;
+  setRenaming: (id: string) => void;
+}) {
   const { sid, choose } = recent.useValue();
   const [expanded, expand] = useState(true);
   const current = rows.some((s) => s.id === sid);
@@ -30,37 +84,80 @@ function Folder({ path, rows }: { path: string; rows: Session[] }) {
         title={path}
         onClick={() => expand(!expanded)}
       >
-        <b>{name.slice(0, 2).toUpperCase()}</b>
+        <b style={{ "--hue": hue(name) } as React.CSSProperties}>
+          {name.slice(0, 2).toUpperCase()}
+        </b>
         <span>{name}</span>
         {!expanded && rows.length}
         <Icon name={expanded ? "down" : "to"} />
       </Button>
       {expanded &&
-        rows.map((s) => (
-          <Button
-            className="thread-link"
-            key={s.id}
-            title={s.title + " · " + path}
-            aria-current={s.id === sid}
-            onClick={() => choose(s.id)}
-          >
-            <span>{s.title}</span>
-            {s.updated && (
-              <time dateTime={new Date(s.updated * 1000).toISOString()}>
-                {age(s.updated)}
-              </time>
-            )}
-            <small>
-              <Icon name="display" /> {s.status}
-            </small>
-          </Button>
-        ))}
+        [...rows]
+          .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
+          .map((s) =>
+            renaming === s.id ? (
+              <RenameField key={s.id} session={s} done={() => setRenaming("")} />
+            ) : (
+              <div
+                className="thread-row"
+                key={s.id}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openMenu({ session: s, x: e.clientX, y: e.clientY });
+                }}
+                onDoubleClick={(e) =>
+                  openMenu({ session: s, x: e.clientX, y: e.clientY })
+                }
+              >
+                <Button
+                  className="thread-link"
+                  title={s.title + " · " + path}
+                  aria-current={s.id === sid}
+                  onClick={() => choose(s.id)}
+                >
+                  {s.pinned && <span className="thread-pin" aria-label="Pinned">●</span>}
+                  <span>{s.title}</span>
+                  {states[s.status] ? (
+                    <em className="thread-state" data-state={s.status}>
+                      {states[s.status]}
+                    </em>
+                  ) : (
+                    s.updated && (
+                      <time dateTime={new Date(s.updated * 1000).toISOString()}>
+                        {age(s.updated)}
+                      </time>
+                    )
+                  )}
+                </Button>
+                <button
+                  type="button"
+                  className="thread-more"
+                  title="Conversation options"
+                  aria-label={"Options for " + s.title}
+                  aria-haspopup="menu"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openMenu({ session: s, x: r.left, y: r.bottom + 4 });
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                    <circle cx="6" cy="12" r="1.6" />
+                    <circle cx="12" cy="12" r="1.6" />
+                    <circle cx="18" cy="12" r="1.6" />
+                  </svg>
+                </button>
+              </div>
+            ),
+          )}
     </div>
   );
 }
 export function Sidebar() {
   const { sessions, projects, sid } = recent.useValue();
   const [filter, setFilter] = useState("");
+  const [rowMenu, setRowMenu] = useState<MenuAt | null>(null);
+  const [renaming, setRenaming] = useState("");
+  const closeMenu = useCallback(() => setRowMenu(null), []);
   const [query, setQuery] = useState("");
   const menu = useRef<HTMLDivElement>(null),
     trigger = useRef<HTMLButtonElement>(null);
@@ -179,14 +276,28 @@ export function Sidebar() {
         <nav id="sessions" aria-label="Conversations">
           {[...groups].map(([path, rows]) =>
             !selected || selected === path ? (
-              <Folder key={path} path={path} rows={rows} />
+              <Folder
+                key={path}
+                path={path}
+                rows={rows}
+                openMenu={setRowMenu}
+                renaming={renaming}
+                setRenaming={setRenaming}
+              />
             ) : null,
           )}
           {(!sessions.length || (selected && !groups.has(selected))) && (
-            <p className="empty-conversations">No conversations yet</p>
+            <p className="empty-conversations">
+              Your conversations will appear here.
+            </p>
           )}
         </nav>
-        <section className="sidebar-section sidebar-builds">
+        <section
+          className="sidebar-section sidebar-builds"
+          hidden={
+            !projects.some((p) => !selected || p.workspace === selected)
+          }
+        >
           <div className="sidebar-section-heading">
             <h3>Project builds</h3>
             <a href="/" className="view-all">
@@ -198,6 +309,11 @@ export function Sidebar() {
           </nav>
         </section>
       </div>
+      {rowMenu &&
+        createPortal(
+          <ThreadMenu at={rowMenu} close={closeMenu} rename={setRenaming} />,
+          document.body,
+        )}
     </aside>
   );
 }

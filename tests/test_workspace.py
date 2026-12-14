@@ -273,3 +273,35 @@ def test_workspace_passes_selected_effort_to_cli(tmp_path):
     assert studio.options({})["effort"] == "high"
     with pytest.raises(ValueError, match="effort"):
         studio.options({"effort": "--invalid"})
+
+
+def test_workspace_rename_pin_and_delete(tmp_path):
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(tmp_path)})
+    sid = state["id"]
+    try:
+        before = studio.session(sid)["updated"]
+        renamed = studio.update(sid, {"title": "  Fix   the login  ", "pinned": True})
+        assert renamed["title"] == "Fix the login"
+        assert studio.session(sid)["updated"] == before
+        listed = next(row for row in studio.listing() if row["id"] == sid)
+        assert listed["pinned"] is True and listed["title"] == "Fix the login"
+        with pytest.raises(ValueError):
+            studio.update(sid, {"title": "   "})
+        with pytest.raises(ValueError):
+            studio.update(sid, {"pinned": "yes"})
+        busy = studio.session(sid)
+        busy["status"] = "running"
+        studio.save(busy)
+        studio.workers.add(sid)
+        with pytest.raises(ValueError, match="stop this conversation"):
+            studio.remove(sid)
+        studio.workers.discard(sid)
+        busy["status"] = "completed"
+        studio.save(busy)
+        assert studio.remove(sid)["deleted"] is True
+        assert all(row["id"] != sid for row in studio.listing())
+        with pytest.raises(ValueError):
+            studio.session(sid)
+    finally:
+        studio.close()

@@ -2,6 +2,7 @@ import { live } from "./live";
 
 export const panel = live<"workspace" | "preview" | "changes">("workspace");
 export const offline = live<string | null>(null);
+export const inspectorOpen = live(true);
 
 export const runConfig = live({
   provider: "claude-code",

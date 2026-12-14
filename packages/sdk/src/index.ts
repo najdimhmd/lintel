@@ -13,8 +13,13 @@ export interface Session {
   title: string;
   workspace: string;
   status: string;
+  pinned?: boolean;
 }
 export interface Message {
+  id?: string;
+  time?: number;
+  run?: string;
+  result?: { tool_calls?: number; turns?: number; cost_usd?: number };
   role: string;
   status: string;
   text: string;

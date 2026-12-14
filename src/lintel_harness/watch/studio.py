@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -131,8 +132,10 @@ class Studio:
                     continue
                 with contextlib.suppress(ValueError):
                     state = self.session(path.parent.name)
-                    result.append({k: state[k] for k in
-                                   ("id", "title", "workspace", "updated", "status")})
+                    row = {k: state[k] for k in
+                           ("id", "title", "workspace", "updated", "status")}
+                    row["pinned"] = bool(state.get("pinned"))
+                    result.append(row)
             return sorted(result, key=lambda s: s["updated"], reverse=True)
 
     def create(self, body: dict) -> dict:
@@ -429,6 +432,34 @@ class Studio:
                 state = read_json(self.folder(sid) / "session.json")
                 if state.get("queue") and state.get("status") == "completed" and not self.closed:
                     self.start(sid)
+
+    def update(self, sid: str, body: dict) -> dict:
+        """Rename or pin a conversation. Renaming or pinning keeps its place in the list."""
+        if not isinstance(body, dict):
+            raise ValueError("expected a JSON object")
+        with self.lock:
+            state = self.session(sid)
+            if "title" in body:
+                title = body["title"]
+                if not isinstance(title, str) or not title.strip():
+                    raise ValueError("a conversation needs a name")
+                state["title"] = " ".join(title.split())[:120]
+            if "pinned" in body:
+                if not isinstance(body["pinned"], bool):
+                    raise ValueError("pinned is true or false")
+                state["pinned"] = body["pinned"]
+            updated = state.get("updated")
+            write_json(self.folder(sid) / "session.json", state)
+            state["updated"] = updated
+            return state
+
+    def remove(self, sid: str) -> dict:
+        with self.lock:
+            state = self.session(sid)
+            if sid in self.workers or state.get("status") in ACTIVE | {"detached"}:
+                raise ValueError("stop this conversation before deleting it")
+            shutil.rmtree(self.folder(sid))
+            return {"id": sid, "deleted": True}
 
     def cancel(self, sid: str) -> dict:
         with self.lock:

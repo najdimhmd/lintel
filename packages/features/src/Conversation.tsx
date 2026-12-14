@@ -1,4 +1,5 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, Fragment, type ReactNode } from "react";
+import { RunLog } from "./RunLog";
 import type { Project, Session, Message } from "@overbuilt/sdk";
 import { Button } from "@overbuilt/ui";
 import { projectName } from "./ui.js";
@@ -10,6 +11,7 @@ export const recent = live<{
   sid?: string;
   projectId?: string;
   choose: (id: string) => void;
+  act?: (id: string, action: string, value?: unknown) => void;
   failed?: boolean;
 }>({ sessions: [], projects: [], choose: () => {} });
 const labels: Record<string, string> = {
@@ -111,6 +113,14 @@ function Prose({ message, markdown }: { message: Message; markdown: boolean }) {
     plain
   );
 }
+const icon = (d: string) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+const copyIcon = icon("M9 9h10v10H9zM5 15V5h10");
+const reuseIcon = icon("M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4");
+const quoteIcon = icon("M7 7h4v4c0 3-2 5-4 5M14 7h4v4c0 3-2 5-4 5");
 export const chat = live<{
   workspace: string;
   messages: Message[];
@@ -144,18 +154,32 @@ export function Messages({ children }: { children: ReactNode }) {
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
     }
-    return (
-      <article key={i} className={"message " + m.role}>
-        <div className="message-meta">
-          <strong>{mine ? "You" : "Assistant"}</strong>
-          <span>{m.status}</span>
-          {location.pathname !== "/logs" && m.text && (
-            <Button className="reuse-text" onClick={reuse}>
-              {mine ? "Reuse prompt" : "Quote reply"}
-            </Button>
-          )}
-          <Button onClick={() => copy(m.text)}>Copy</Button>
-        </div>
+    const when = m.time
+      ? new Date(m.time * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : "";
+    const running = ["running", "queued", "stopping"].includes(m.status);
+    const actions = (
+      <div className="message-meta">
+        <strong>{mine ? "You" : "Assistant"}</strong>
+        {m.status !== "completed" && <span className="message-status">{m.status}</span>}
+        {when && <time>{when}</time>}
+        <Button className="icon-action" title="Copy" aria-label="Copy" onClick={() => copy(m.text)}>
+          {copyIcon}
+        </Button>
+        {location.pathname !== "/logs" && m.text && (
+          <Button
+            className="reuse-text icon-action"
+            title={mine ? "Reuse prompt" : "Quote reply"}
+            aria-label={mine ? "Reuse prompt" : "Quote reply"}
+            onClick={reuse}
+          >
+            {mine ? reuseIcon : quoteIcon}
+          </Button>
+        )}
+      </div>
+    );
+    const body = (
+      <>
         <Prose message={m} markdown={markdown} />
         {m.project_id && (
           <a className="file" href={"/p/" + encodeURIComponent(m.project_id)}>
@@ -169,21 +193,33 @@ export function Messages({ children }: { children: ReactNode }) {
             "/attachments/" +
             encodeURIComponent(file.file);
           return (
-            <a
-              key={file.file}
-              className="file"
-              href={url}
-              target="_blank"
-              rel="noopener"
-            >
-              {file.type.startsWith("image/") && (
-                <img src={url} alt={file.name} />
-              )}
+            <a key={file.file} className="file" href={url} target="_blank" rel="noopener">
+              {file.type.startsWith("image/") && <img src={url} alt={file.name} />}
               {file.name}
             </a>
           );
         })}
-      </article>
+      </>
+    );
+    return (
+      <Fragment key={m.id ?? i}>
+        <article className={"message " + m.role} data-status={m.status}>
+          {mine ? (
+            <div className="bubble-row">
+              {actions}
+              <div className="bubble">{body}</div>
+            </div>
+          ) : (
+            <>
+              {body}
+              {actions}
+            </>
+          )}
+        </article>
+        {mine && m.id && (m.result || running) && (
+          <RunLog sid={sid} run={m.id} running={running} />
+        )}
+      </Fragment>
     );
   });
 }

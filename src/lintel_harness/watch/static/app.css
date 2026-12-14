@@ -903,3 +903,327 @@ html[data-desktop=mac]:root { --header-height:48px }
  .workspace-page .sidebar .side-actions #new-session svg {display:block}
  .workspace-page .sidebar #work-list {max-height:45dvh}
 }
+
+/* Workspace refresh: quieter chrome around the conversation */
+/* Logs already lives in the main navigation. */
+.workspace-page .topbar #logs-link {display:none}
+.workspace-page .topbar .run-pill {
+  display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:4px 11px;border-radius:999px;
+  border:0;background:color-mix(in srgb,var(--acc) 8%,transparent);color:var(--acc);font-size:12px;font-weight:550
+}
+.workspace-page .topbar .run-pill::before {content:"";width:7px;height:7px;border-radius:50%;background:currentColor;animation:signal 2s ease-out infinite}
+
+/* Sidebar */
+.sidebar #sessions .empty-conversations {padding:10px 8px;line-height:1.5}
+
+/* Activity panel: full height beside the conversation, one shared header line */
+.workspace-page #inspector .hide-panel {display:none}
+@media(min-width:1000px) {
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) {
+    display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,34vw,620px);
+    grid-template-rows:auto auto auto minmax(0,1fr);overflow:hidden
+  }
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) > * {grid-column:1}
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) > .topbar {grid-row:1}
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) .working-area {display:contents}
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) .conversation {grid-column:1;grid-row:4;min-height:0}
+  .workspace-page:not(.logs-mode) .main:has(#toggle-panel[aria-expanded=true]) #inspector {grid-column:2;grid-row:1/-1;min-height:0;overflow:auto}
+  .workspace-page .topbar #toggle-panel[aria-expanded=true] {display:none}
+  .workspace-page .main .topbar {box-sizing:border-box;height:53px;min-height:53px;padding-block:0}
+  .workspace-page #inspector {padding:0 20px 20px}
+  .workspace-page #inspector .tabs {
+    box-sizing:border-box;height:53px;padding:0;margin:0 0 18px;gap:2px;justify-content:flex-start;border-bottom:1px solid var(--line)
+  }
+  .workspace-page #inspector .tabs button {
+    flex:none;height:52px;min-height:0;padding:0 10px;margin:0 0 -1px;border:0;border-bottom:2px solid transparent;
+    border-radius:0;background:transparent;box-shadow:none;color:var(--mut);font-size:13px;font-weight:500
+  }
+  .workspace-page #inspector .tabs button:hover {background:transparent;color:var(--ink)}
+  .workspace-page #inspector .tabs button[aria-pressed=true] {background:transparent;color:var(--ink);border-bottom-color:var(--ink)}
+  .workspace-page #inspector .tabs button svg {width:15px;height:15px}
+  .workspace-page #inspector {position:relative}
+  .workspace-page #inspector .hide-panel {
+    position:absolute;top:8px;right:14px;z-index:6;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;min-height:0;padding:0;
+    border:0;border-radius:7px;background:transparent;box-shadow:none;color:var(--mut)
+  }
+  .workspace-page #inspector .hide-panel:hover {background:var(--panel2);color:var(--ink)}
+  .workspace-page #inspector .panel-heading h2 {font-size:15px}
+}
+
+/* Slim breadcrumb header, in the style of a single quiet title row */
+.workspace-page:not(.logs-mode) .main .topbar {border-bottom:0;background:transparent;gap:10px}
+.workspace-page:not(.logs-mode) .session-title {display:flex;align-items:center;gap:8px;min-width:0}
+.workspace-page:not(.logs-mode) .session-title #workspace-path {display:none}
+.workspace-page .session-title .crumb-root {color:var(--mut);font-size:14px;white-space:nowrap;flex:none}
+.workspace-page .session-title .crumb-sep {color:var(--line2);font-size:14px}
+.workspace-page:not(.logs-mode) .session-title #title {font-size:14px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.workspace-page .topbar #spend {font-size:12px;color:var(--mut);white-space:nowrap}
+@media(min-width:1000px) {
+  .workspace-page .main .topbar {height:48px;min-height:48px}
+  .workspace-page #inspector .tabs {height:48px;border-bottom:0;margin-bottom:10px}
+  .workspace-page #inspector .tabs button {height:30px;align-self:center;margin:0;border:0;border-radius:7px;padding:0 10px}
+  .workspace-page #inspector .tabs button[aria-pressed=true] {background:var(--panel2);color:var(--ink)}
+  .workspace-page #inspector .tabs button:not([aria-pressed=true]):hover {background:transparent;color:var(--ink)}
+}
+/* Message actions stay out of the way until hovered */
+.workspace-page .message .message-meta button {
+  min-height:24px;padding:2px 8px;border:0;background:transparent;box-shadow:none;color:var(--mut);font-size:12px;opacity:0;transition:opacity .12s
+}
+.workspace-page .message:is(:hover,:focus-within) .message-meta button {opacity:1}
+.workspace-page .message .message-meta button:hover {background:var(--panel2);color:var(--ink)}
+.workspace-page .message .message-meta {min-height:28px}
+
+/* Chat messages: bubble for you, plain text for replies, actions underneath on hover */
+.workspace-page .conversation .message {display:flex;flex-direction:column;border-bottom:0;padding:10px 0}
+.workspace-page .conversation .message .message-meta {order:2;min-height:26px;margin:4px 0 0;gap:2px;font-size:12px}
+.workspace-page .conversation .message .message-meta strong {display:none}
+.workspace-page .conversation .message[data-status=completed] .message-meta > span {display:none}
+.workspace-page .conversation .message .message-meta > span {color:var(--mut);margin-right:6px}
+.workspace-page .conversation .message .message-meta button {margin:0}
+.workspace-page .conversation .message.user {align-items:flex-end}
+.workspace-page .conversation .message.user .message-meta {justify-content:flex-end}
+.workspace-page .conversation .message.user .message-text {
+  width:fit-content;max-width:min(80%,620px);padding:10px 16px;border-radius:18px;background:var(--panel2);border:0
+}
+.workspace-page .conversation .message.assistant .message-text {padding:0}
+
+/* Compact app bar: one quiet row, pill tabs, small controls */
+:root:not([data-desktop=mac]) {--header-height:44px}
+@media(min-width:821px) {
+  .app-header {padding-inline:14px 10px;gap:12px;background:var(--bg)}
+  .app-logo {gap:7px;min-height:32px;font-size:15px;font-weight:650;letter-spacing:-.03em}
+  .app-logo svg {width:20px;height:20px}
+  .app-logo:after {transform:none;height:16px;margin-inline:10px 0;background:var(--line)}
+  .app-nav {align-items:center;gap:2px;height:auto}
+  .app-nav a {height:28px;padding-inline:10px;gap:6px;font-size:13px;font-weight:500;border-radius:7px}
+  .app-nav a svg {width:15px;height:15px}
+  .app-nav a:hover {background:var(--panel2);color:var(--ink)}
+  .app-nav a[aria-current=page] {background:var(--panel2);color:var(--ink)}
+  .app-nav a[aria-current=page] svg {color:inherit}
+  .app-nav a[aria-current=page]:after {display:none}
+  #app-header .nav-search {height:28px;min-height:28px;padding:0 6px 0 9px;gap:7px;border:0;border-radius:7px;background:var(--panel2);font-size:12px;font-weight:450}
+  #app-header .nav-search svg {width:14px;height:14px}
+  #app-header .nav-search:hover {background:var(--line)}
+  .nav-search kbd {margin-inline-start:20px;border:0;background:transparent;padding:0 2px;font-size:11px}
+  #app-header #open-settings {width:28px;height:28px;min-height:28px;border-radius:7px}
+  #app-header #open-settings svg {width:16px;height:16px}
+  [data-desktop=mac] .app-nav a[aria-current=page] {background:var(--panel2);color:var(--ink)}
+}
+
+/* Compact sidebar: same density as the app bar */
+.workspace-page .sidebar {padding:8px 8px 10px;gap:2px;background:var(--bg)}
+@media(min-width:1100px){.workspace-page .shell {grid-template-columns:clamp(220px,17vw,256px) minmax(0,1fr)}}
+.workspace-page .sidebar .side-actions :is(button,#jump) {min-height:30px;height:30px;padding:0 8px;gap:8px;border-radius:7px;font:500 13px var(--sans);color:var(--dim)}
+.workspace-page .sidebar .side-actions button svg {width:15px;height:15px}
+.workspace-page .sidebar .side-actions {gap:2px}
+.workspace-page .sidebar .side-actions button:not(#jump) {width:30px;padding:0}
+.workspace-page .sidebar #work-list {margin-top:10px;gap:14px}
+.sidebar #sessions {gap:1px}
+.sidebar #sessions button {min-height:30px;padding:5px 8px;gap:8px;font-size:13px;border-radius:7px}
+.sidebar #sessions .group-toggle {font-weight:600;color:var(--ink);margin-top:6px}
+.sidebar #sessions .project-group:first-child .group-toggle {margin-top:0}
+.group-toggle b {width:18px;height:18px;border-radius:5px;font-size:9px}
+.group-toggle svg {opacity:0;transition:opacity .12s}
+.group-toggle:is(:hover,:focus-visible) svg,.group-toggle[aria-expanded=false] svg {opacity:1}
+.sidebar #sessions .thread-link {padding-inline-start:34px;font-size:13px;color:var(--dim)}
+.sidebar #sessions .thread-link[aria-current=true] {color:var(--ink);font-weight:500}
+.thread-link time {font-size:11px}
+#sessions .thread-link small {font-size:11px}
+.sidebar #sessions .empty-conversations {padding:6px 8px;font-size:12px}
+.workspace-page .sidebar .sidebar-section h3 {font-size:11px;letter-spacing:.02em;text-transform:none;margin:0 8px 4px}
+.workspace-page .sidebar #project-shortcuts a {padding:6px 8px}
+.workspace-page .sidebar #project-shortcuts a > span {font-size:13px;font-weight:500}
+.workspace-page .sidebar .side-actions {margin:0}
+.workspace-page .sidebar #jump {margin-top:0}
+
+/* Sidebar groups and threads */
+.sidebar #sessions .group-toggle {font-weight:500;font-size:14px;color:var(--ink);gap:10px}
+.group-toggle b {--hue:250;width:20px;height:20px;border-radius:5px;font:700 9px var(--mono);letter-spacing:.02em;background:oklch(0.65 0.14 var(--hue) / .16);color:oklch(0.58 0.16 var(--hue))}
+:root[data-theme=dark] .group-toggle b {color:oklch(0.78 0.12 var(--hue))}
+.group-toggle svg {opacity:1}
+.group-toggle > :last-child {margin-left:auto}
+.sidebar #sessions .thread-link {padding-inline-start:38px;font-size:14px;color:var(--ink);justify-content:space-between;flex-wrap:nowrap;min-height:34px;border:1px solid transparent}
+.sidebar #sessions .thread-link > span {flex:1}
+.sidebar #sessions .thread-link[aria-current=true] {background:var(--panel);border-color:var(--line);box-shadow:0 1px 2px #0000000d;font-weight:500}
+.sidebar #sessions .thread-link:not([aria-current=true]):hover {background:var(--panel2)}
+.thread-link time {font-size:12px;color:var(--mut);flex:none}
+.thread-state {flex:none;display:inline-flex;align-items:center;gap:5px;font:500 12px var(--sans);color:var(--mut)}
+.thread-state:is([data-state=running],[data-state=queued],[data-state=stopping]) {color:var(--acc)}
+.thread-state:is([data-state=running],[data-state=queued],[data-state=stopping])::before {
+  content:"";width:9px;height:9px;border-radius:50%;border:1.5px dashed currentColor;animation:thread-spin 2.4s linear infinite
+}
+.thread-state[data-state=failed] {color:var(--bad)}
+.thread-state:is([data-state=question],[data-state=waiting]) {color:var(--warn)}
+@keyframes thread-spin {to {transform:rotate(360deg)}}
+
+/* New conversation picker */
+.workspace-page dialog.palette-dialog {width:min(680px,calc(100% - 24px));padding:0;border-radius:16px;overflow:hidden;max-height:min(560px,80vh);border:1px solid var(--line)}
+.workspace-page dialog.palette-dialog::backdrop {background:#0006;backdrop-filter:blur(8px)}
+.palette {display:flex;flex-direction:column;max-height:min(560px,80vh)}
+.palette-search {display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.workspace-page .palette-search button {flex:none;width:30px;height:30px;min-height:0;padding:0;border:0;background:transparent;box-shadow:none;color:var(--mut);display:grid;place-items:center;border-radius:7px}
+.workspace-page .palette-search button:hover {background:var(--panel2);color:var(--ink)}
+.palette-search svg {width:17px;height:17px}
+.workspace-page .palette-search input {flex:1;min-height:36px;border:0;background:transparent;box-shadow:none;outline:none;font-size:16px;padding:0 4px}
+.palette-list {overflow:auto;padding:6px 8px 8px;flex:1;min-height:0}
+.palette-heading {margin:6px 8px 6px;font-size:12px;font-weight:500;color:var(--mut)}
+.palette-item {display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:9px;cursor:pointer}
+.palette-item[aria-selected=true] {background:var(--panel2)}
+.palette-item .mark {--hue:250;display:grid;place-items:center;flex:none;width:22px;height:22px;border-radius:6px;font:700 9px var(--mono);background:oklch(0.65 0.14 var(--hue) / .16);color:oklch(0.58 0.16 var(--hue))}
+:root[data-theme=dark] .palette-item .mark {color:oklch(0.78 0.12 var(--hue))}
+.palette-item .mark.plain {background:transparent;border:1px dashed var(--line2);color:var(--mut)}
+.palette-item .mark svg {width:13px;height:13px}
+.palette-item > span:not(.keys) {display:flex;flex-direction:column;min-width:0;flex:1}
+.palette-item strong {font-size:14px;font-weight:500;color:var(--ink)}
+.palette-item small {font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.palette .keys {display:flex;gap:3px;flex:none}
+.palette kbd {display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:5px;background:var(--panel2);border:1px solid var(--line);color:var(--mut);font:500 11px var(--sans)}
+.palette-empty {padding:18px 10px;color:var(--mut);font-size:13px;margin:0}
+.palette-foot {display:flex;flex-wrap:wrap;gap:14px;padding:9px 14px;border-top:1px solid var(--line);background:var(--bg2);font-size:12px;color:var(--mut)}
+.palette-foot span {display:inline-flex;align-items:center;gap:5px}
+.workspace-page .palette-search input:not([type=checkbox]):not([type=file]) {background:transparent;border:0;box-shadow:none;outline:none;padding:0 4px;font-size:16px}
+
+/* Sidebar runs the full window height on its own surface; the app bar only spans the main area */
+.workspace-page {--side-bg:color-mix(in srgb,var(--bg) 95%,var(--ink))}
+:root[data-theme=dark] .workspace-page {--side-bg:color-mix(in srgb,var(--bg) 82%,#000)}
+@media(min-width:1000px) {
+  .workspace-page {--side-w:clamp(232px,18vw,264px)}
+  .workspace-page .shell,.workspace-page:not(.logs-mode) .shell {grid-template-columns:var(--side-w) minmax(0,1fr)}
+  .workspace-page .sidebar {background:var(--side-bg);border-right:1px solid var(--line)}
+  .workspace-page #app-header {
+    border-bottom:0;
+    background:linear-gradient(to right,var(--side-bg) var(--side-w),var(--bg) var(--side-w));
+  }
+  .workspace-page #app-header::before {content:"";position:absolute;inset:0 auto 0 calc(var(--side-w) - 1px);width:1px;background:var(--line);pointer-events:none}
+  .workspace-page #app-header::after {content:"";position:absolute;left:var(--side-w);right:0;bottom:0;height:1px;background:var(--line);pointer-events:none}
+  .workspace-page .app-logo {width:calc(var(--side-w) - 26px);flex:none}
+  .workspace-page .app-logo::after {display:none}
+  [data-desktop=mac] .workspace-page .app-logo {width:calc(var(--side-w) - 108px)}
+}
+/* Roomier rows and groups */
+.workspace-page .sidebar {padding:10px 10px 12px}
+.workspace-page .sidebar #work-list {margin-top:12px;gap:18px}
+.sidebar #sessions {gap:2px}
+.sidebar #sessions .project-group {display:flex;flex-direction:column;gap:2px}
+.sidebar #sessions .project-group + .project-group {margin-top:12px}
+.sidebar #sessions .group-toggle {min-height:34px;font-size:14px}
+.sidebar #sessions .thread-link {min-height:38px;padding:8px 10px 8px 40px;font-size:14px;border-radius:9px}
+.sidebar #sessions .thread-link:not([aria-current=true]) {color:var(--dim)}
+.sidebar #sessions .thread-link[aria-current=true] {color:var(--ink)}
+.group-toggle b {width:22px;height:22px;border-radius:6px}
+@media(min-width:1000px) {.workspace-page .app-nav {margin-left:12px}}
+/* The sidebar Search (and ⌘K) already opens quick switch on the workspace page. */
+.workspace-page #app-header .nav-search {display:none}
+.workspace-page #app-header #open-settings {margin-inline-start:auto}
+.sidebar #sessions .thread-link {padding-inline-start:12px}
+
+/* Conversation row actions */
+.sidebar .thread-row {position:relative}
+.sidebar .thread-row .thread-link {width:100%}
+#sessions button.thread-more {
+  position:absolute;right:6px;top:50%;translate:0 -50%;display:grid;place-items:center;width:24px;height:24px;min-height:0;padding:0;
+  border:0;border-radius:6px;background:var(--panel2);color:var(--mut);box-shadow:none;opacity:0;pointer-events:none;transition:opacity .1s
+}
+#sessions button.thread-more svg {width:15px;height:15px}
+#sessions .thread-row:is(:hover,:focus-within) .thread-more {opacity:1;pointer-events:auto}
+.sidebar .thread-row:is(:hover,:focus-within) :is(time,.thread-state) {visibility:hidden}
+#sessions button.thread-more:hover {color:var(--ink);background:var(--line)}
+.thread-pin {flex:none;font-size:7px;color:var(--acc);margin-right:-2px}
+.sidebar .thread-rename {width:100%;min-height:38px;padding:8px 12px;border:1px solid var(--acc);border-radius:9px;background:var(--panel);color:var(--ink);font:14px var(--sans);outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 15%,transparent)}
+.thread-menu {
+  position:fixed;z-index:1000;min-width:230px;max-width:300px;padding:5px;border:1px solid var(--line);border-radius:12px;
+  background:var(--panel);box-shadow:0 12px 32px #0000002e,0 2px 6px #00000014;display:flex;flex-direction:column;animation:menu-in .1s ease-out
+}
+@keyframes menu-in {from {opacity:0;scale:.97}}
+.thread-menu hr {border:0;border-top:1px solid var(--line);margin:4px -5px}
+#thread-menu .menu-item {
+  display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:7px;background:transparent;
+  box-shadow:none;color:var(--ink);font:450 13px var(--sans);text-align:left;cursor:pointer
+}
+#thread-menu .menu-item span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thread-menu .menu-item svg {width:16px;height:16px;flex:none;color:var(--mut)}
+#thread-menu .menu-item:is(:hover,:focus-visible) {background:var(--panel2);outline:none}
+#thread-menu .menu-item.danger,#thread-menu .menu-item.danger svg {color:var(--bad)}
+#thread-menu .menu-item[aria-disabled=true] {opacity:.45;cursor:default;background:transparent}
+
+/* Chat, modelled on T3 Code: bubbles for you, plain replies, quiet work rows between them */
+.workspace-page .conversation #messages:not(:has(.welcome)) {max-width:min(800px,var(--chat-width,100%))}
+.workspace-page .conversation .message {padding:6px 0;gap:0}
+.workspace-page .conversation .message .message-text {font-size:15px;line-height:1.65}
+.workspace-page .conversation .message .message-meta {display:flex;align-items:center;gap:2px;min-height:28px;margin:0;opacity:0;transition:opacity .12s}
+.workspace-page .conversation .message:is(:hover,:focus-within) .message-meta {opacity:1}
+.workspace-page .conversation .message[data-status]:not([data-status=completed]) .message-meta {opacity:1}
+.workspace-page .conversation .message .message-meta strong {display:none}
+.workspace-page .conversation .message .message-meta :is(time,.message-status) {font-size:12px;color:var(--mut);margin:0 6px;display:inline}
+.workspace-page .conversation .message .message-status {color:var(--warn)}
+.workspace-page .conversation .message[data-status=failed] .message-status {color:var(--bad)}
+.workspace-page .conversation .message .message-meta button.icon-action {
+  display:grid;place-items:center;width:28px;height:28px;min-height:0;padding:0;border:0;border-radius:7px;background:transparent;box-shadow:none;color:var(--mut);opacity:1
+}
+.workspace-page .conversation .message .message-meta button.icon-action:hover {background:var(--panel2);color:var(--ink)}
+.workspace-page .conversation .message .message-meta button.icon-action svg {width:15px;height:15px}
+/* You: actions sit to the left of the bubble, on its last line */
+.workspace-page .conversation .message.user {align-items:stretch;padding-top:14px}
+.workspace-page .conversation .bubble-row {display:flex;justify-content:flex-end;align-items:flex-end;gap:6px}
+.workspace-page .conversation .message.user .message-meta {order:0;flex:none}
+.workspace-page .conversation .bubble {max-width:min(80%,620px);padding:10px 16px;border-radius:18px;background:var(--panel2);min-width:0}
+.workspace-page .conversation .message.user .bubble .message-text {width:auto;max-width:none;padding:0;background:transparent;border-radius:0}
+.workspace-page .conversation .bubble img {border-radius:10px;margin:4px 0}
+/* Reply: plain text, actions underneath */
+.workspace-page .conversation .message.assistant .message-meta {margin-top:2px;margin-left:-6px}
+
+/* Work rows */
+.run-log {display:flex;flex-direction:column;gap:2px;padding:8px 0 4px}
+.run-item {display:flex;align-items:flex-start;gap:10px;color:var(--mut);font-size:14px;line-height:1.5;min-width:0}
+.run-item svg {width:17px;height:17px;flex:none;margin-top:2px}
+.run-thought {padding:5px 0}
+.run-thought span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.run-tools {flex-direction:column;gap:0}
+.workspace-page .run-tools button.run-row {
+  display:flex;align-items:flex-start;gap:10px;width:auto;min-height:0;padding:5px 0;border:0;background:transparent;box-shadow:none;
+  color:var(--mut);font:400 14px/1.5 var(--sans);text-align:left;cursor:pointer;margin:0
+}
+.workspace-page .run-tools button.run-row:hover {color:var(--ink);background:transparent}
+.run-chevron {display:grid;opacity:0;transition:opacity .1s,rotate .15s}
+.run-chevron svg {width:14px;height:14px;margin-top:3px}
+.run-tools .run-row:hover .run-chevron,.run-tools[data-open=true] .run-chevron {opacity:1}
+.run-tools[data-open=true] .run-chevron {rotate:90deg}
+.run-calls {list-style:none;margin:2px 0 6px 8px;padding:2px 0 2px 18px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
+.run-calls li {display:flex;gap:8px;align-items:baseline;min-width:0;font-size:12.5px}
+.run-calls b {font-weight:500;color:var(--dim);flex:none}
+.run-calls code {font:12px/1.5 var(--mono);color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.run-calls li[data-failed=true] b {color:var(--bad)}
+.run-thinking span {
+  background:linear-gradient(90deg,var(--mut) 30%,var(--ink) 50%,var(--mut) 70%) 0 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
+  animation:shimmer 2.2s linear infinite
+}
+@keyframes shimmer {from {background-position:100% 0} to {background-position:-200% 0}}
+
+/* Status line above the composer while a run is going */
+.compose-stack {position:relative}
+.run-status-line {display:flex;align-items:center;gap:10px;padding:0 6px 10px;font-size:13px;color:var(--mut);min-width:0}
+.run-status-line svg {width:16px;height:16px;flex:none}
+.run-status-line .run-what {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.run-status-line .run-time {flex:none;font-variant-numeric:tabular-nums}
+.workspace-page .run-status-line button {flex:none;min-height:0;padding:0;border:0;background:transparent;box-shadow:none;font:550 13px var(--sans);color:var(--ink)}
+.workspace-page .run-status-line button:hover {background:transparent;text-decoration:underline}
+.workspace-page .scroll-end {
+  position:absolute;left:50%;top:-46px;translate:-50% 0;z-index:5;display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 14px 5px 10px;
+  border:1px solid var(--line);border-radius:999px;background:var(--panel);box-shadow:0 4px 14px #0000001a;color:var(--ink);font-size:13px;font-weight:500
+}
+.workspace-page .scroll-end:hover {background:var(--panel2)}
+.workspace-page .scroll-end svg {width:15px;height:15px}
+/* Stop: red circle with a square, like the send button's shape */
+.workspace-page #composer .composer-tools #stop {
+  display:grid;place-items:center;width:32px;height:32px;min-height:0;padding:0;border:0;border-radius:50%;background:var(--bad);color:#fff;flex:none
+}
+.workspace-page #composer .composer-tools #stop[hidden] {display:none}
+.workspace-page #composer .composer-tools #stop svg {width:16px;height:16px}
+/* Below desktop widths the compact bar keeps 40px+ touch targets. */
+@media(max-width:999px) {
+  :root:not([data-desktop=mac]) {--header-height:52px}
+  .app-logo {min-height:40px}
+  .app-nav a {height:40px}
+  #app-header .nav-search {height:40px;min-height:40px;min-width:44px}
+  #app-header #open-settings {width:40px;height:40px;min-height:40px}
+}

@@ -1,16 +1,234 @@
 import { ModelPicker } from "./ModelPicker";
-import { useState } from "react";
-import { panel, offline, runConfig } from "./workspaceState";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { panel, offline, runConfig, inspectorOpen } from "./workspaceState";
 import { Activity } from "./Activity";
 import { chat, Messages } from "./Conversation";
 import { Icon } from "@overbuilt/icons";
 import { Button, Dialog } from "@overbuilt/ui";
 import { Sidebar } from "./Sidebar";
+import { hue, useKnownWorkspaces } from "./workspaces";
+function NewConversationPalette() {
+  const known = useKnownWorkspaces();
+  const currentFolder = chat.useValue()?.workspace;
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const dialog = document.getElementById("new-dialog");
+    if (!dialog) return;
+    const watcher = new MutationObserver(() => {
+      if (!dialog.hasAttribute("open")) return;
+      const preset = (document.getElementById("new-path") as HTMLInputElement).value;
+      setQuery("");
+      const at = known.findIndex((w) => w.path === preset);
+      setIndex(at > 0 ? at : 0);
+      requestAnimationFrame(() => input.current?.focus());
+    });
+    watcher.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    return () => watcher.disconnect();
+  }, [known]);
+  const ordered = currentFolder
+    ? [...known].sort((a, b) => Number(b.path === currentFolder) - Number(a.path === currentFolder))
+    : known;
+  const term = query.trim().toLowerCase();
+  const matches = ordered.filter(
+    (w) => !term || (w.name + " " + w.path).toLowerCase().includes(term),
+  );
+  const typedPath = /^(\/|~)/.test(query.trim()) && !known.some((w) => w.path === query.trim());
+  const items = [
+    ...matches.map((w) => ({ path: w.path, name: w.name, detail: [w.path === currentFolder && "Current", "Local", w.path].filter(Boolean).join(" · ") })),
+    ...(typedPath ? [{ path: query.trim(), name: "Use this folder", detail: query.trim() }] : []),
+  ];
+  const active = Math.min(index, Math.max(items.length - 1, 0));
+  useEffect(() => {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  function choose(path: string) {
+    (document.getElementById("new-path") as HTMLInputElement).value = path;
+    (document.getElementById("new-title") as HTMLInputElement).value = "";
+    (document.getElementById("new-form") as HTMLFormElement).requestSubmit();
+  }
+  return (
+    <div
+      className="palette"
+      onKeyDown={(e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          if (items.length) setIndex((active + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length);
+        } else if (e.key === "Enter" && items[active]) {
+          e.preventDefault();
+          choose(items[active].path);
+        } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
+          const item = items[Number(e.key) - 1];
+          if (item) {
+            e.preventDefault();
+            choose(item.path);
+          }
+        } else if (e.key === "Backspace" && !query) {
+          (document.getElementById("new-dialog") as HTMLDialogElement).close();
+        }
+      }}
+    >
+      <div className="palette-search">
+        <button type="button" data-close="" aria-label="Back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M19 12H5M11 6l-6 6 6 6" />
+          </svg>
+        </button>
+        <input
+          ref={input}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.currentTarget.value);
+            setIndex(0);
+          }}
+          placeholder="Search projects, or type a folder path…"
+          aria-label="Search projects"
+          aria-controls="palette-list"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      <div className="palette-list" id="palette-list" role="listbox" ref={list} aria-label="Projects">
+        {items.length > 0 && <p className="palette-heading">Projects</p>}
+        {items.map((item, i) => (
+          <div
+            key={item.path + i}
+            role="option"
+            aria-selected={i === active}
+            className="palette-item"
+            onMouseMove={() => setIndex(i)}
+            onClick={() => choose(item.path)}
+          >
+            {item.name === "Use this folder" ? (
+              <b className="mark plain"><Icon name="folder" /></b>
+            ) : (
+              <b className="mark" style={{ "--hue": hue(item.name) } as CSSProperties}>
+                {item.name.slice(0, 2).toUpperCase()}
+              </b>
+            )}
+            <span>
+              <strong>{item.name}</strong>
+              <small>{item.detail}</small>
+            </span>
+            {i < 9 && (
+              <span className="keys">
+                <kbd>⌘</kbd>
+                <kbd>{i + 1}</kbd>
+              </span>
+            )}
+          </div>
+        ))}
+        {!items.length && (
+          <p className="palette-empty">
+            {known.length ? "No matching projects." : "No projects yet."} Type a full path, such as /Users/you/project, to use another folder.
+          </p>
+        )}
+      </div>
+      <footer className="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+        <span><kbd>Enter</kbd> Select</span>
+        <span><kbd>⌘1–9</kbd> Jump</span>
+        <span><kbd>Esc</kbd> Close</span>
+      </footer>
+    </div>
+  );
+}
+function useText(id: string) {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const read = () => setText(el.textContent || "");
+    read();
+    const watcher = new MutationObserver(read);
+    watcher.observe(el, { childList: true, characterData: true, subtree: true });
+    return () => watcher.disconnect();
+  }, [id]);
+  return text;
+}
+function elapsed(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds));
+  return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s";
+}
+function RunStatus() {
+  const live = useRunLive();
+  const current = chat.useValue();
+  const label = useText("activity-label");
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  if (!live) return null;
+  const started = [...(current?.messages ?? [])]
+    .reverse()
+    .find((m) => m.role === "user" && ["running", "queued", "stopping"].includes(m.status))?.time;
+  return (
+    <div className="run-status-line" role="status">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+        <path d="M4 17l6-6-6-6M12 19h8" />
+      </svg>
+      <span className="run-what">
+        Running{label && !/^(No active tools|Workshop idle)$/.test(label) ? " · " + label : ""}
+      </span>
+      {started && <span className="run-time">{elapsed(Date.now() / 1000 - started)}</span>}
+      <button
+        type="button"
+        onClick={() => {
+          inspectorOpen.publish(true);
+          (document.querySelector('[data-view="workspace"]') as HTMLElement | null)?.click();
+        }}
+      >
+        Details
+      </button>
+      <button type="button" onClick={() => document.getElementById("stop")?.click()}>
+        Stop
+      </button>
+    </div>
+  );
+}
+function ScrollToEnd() {
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    const list = document.getElementById("messages");
+    if (!list) return;
+    const check = () =>
+      setAway(list.scrollHeight - list.scrollTop - list.clientHeight > 240);
+    list.addEventListener("scroll", check, { passive: true });
+    const watcher = new MutationObserver(check);
+    watcher.observe(list, { childList: true, subtree: true });
+    return () => {
+      list.removeEventListener("scroll", check);
+      watcher.disconnect();
+    };
+  }, []);
+  if (!away) return null;
+  return (
+    <button
+      type="button"
+      className="scroll-end"
+      onClick={() => {
+        const list = document.getElementById("messages")!;
+        list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
+      }}
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 9l6 6 6-6" />
+      </svg>
+      Scroll to end
+    </button>
+  );
+}
 function Composer() {
   const config = runConfig.useValue();
   const folder = chat.useValue()?.workspace;
   return (
     <div className="compose-stack">
+      <ScrollToEnd />
+      <RunStatus />
       <form id="composer">
         <div id="attachment-list" aria-label="Attached files" />
         <label className="sr-only" htmlFor="prompt">
@@ -35,8 +253,10 @@ function Composer() {
           >
             <Icon name="sliders" />
           </Button>
-          <Button id="stop" hidden>
-            Stop
+          <Button id="stop" hidden aria-label="Stop" title="Stop">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+            </svg>
           </Button>
           <Button type="submit" className="primary" id="send" disabled>
             <span id="send-label" className="sr-only">
@@ -599,12 +819,37 @@ function Planner() {
   );
 }
 
+function useRunLive() {
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    const status = document.getElementById("run-status");
+    if (!status) return;
+    const read = () => setLive(status.dataset.live === "true");
+    read();
+    const watcher = new MutationObserver(read);
+    watcher.observe(status, { attributes: true, attributeFilter: ["data-live"] });
+    return () => watcher.disconnect();
+  }, []);
+  return live;
+}
 function WorkspaceHeader() {
   const error = offline.useValue();
+  const folder = chat.useValue()?.workspace;
+  const root = folder && (folder.split("/").filter(Boolean).pop() || folder);
   return (
     <>
       <header className="topbar">
         <div className="session-title">
+          {root && (
+            <>
+              <span className="crumb-root" title={folder}>
+                {root}
+              </span>
+              <span className="crumb-sep" aria-hidden="true">
+                /
+              </span>
+            </>
+          )}
           <h1 id="title">New conversation</h1>
           <p id="workspace-path"></p>
         </div>
@@ -626,21 +871,30 @@ function WorkspaceHeader() {
 }
 
 function PanelToggle() {
-  const [collapsed, setCollapsed] = useState(false);
-  const label = collapsed ? "Show activity panel" : "Hide activity panel";
+  const live = useRunLive();
+  const open = inspectorOpen.useValue();
   return (
-    <Button
-      id="toggle-panel"
-      title={label}
-      aria-label={label}
-      aria-controls="inspector"
-      aria-expanded={!collapsed}
-      onClick={() => {
-        setCollapsed(!collapsed);
-      }}
-    >
-      <Icon name="panels" />
-    </Button>
+    <>
+      {live && !open && (
+        <Button
+          className="run-pill"
+          onClick={() => inspectorOpen.publish(true)}
+          title="Show live activity"
+        >
+          Working…
+        </Button>
+      )}
+      <Button
+        id="toggle-panel"
+        title={open ? "Hide activity panel" : "Show activity panel"}
+        aria-label={open ? "Hide activity panel" : "Show activity panel"}
+        aria-controls="inspector"
+        aria-expanded={open}
+        onClick={() => inspectorOpen.publish(!open)}
+      >
+        <Icon name="panels" />
+      </Button>
+    </>
   );
 }
 
@@ -672,6 +926,14 @@ function Inspector() {
           </Button>
         ))}
       </nav>
+      <Button
+        className="hide-panel"
+        title="Hide activity panel"
+        aria-label="Hide activity panel"
+        onClick={() => inspectorOpen.publish(false)}
+      >
+        <Icon name="panels" />
+      </Button>
       <Workshop hidden={view !== "workspace"} />
       <Preview hidden={view !== "preview"} />
       <div id="changes-panel" hidden={view !== "changes"}>
@@ -745,37 +1007,12 @@ export function Workspace() {
           <button data-close="">Close</button>
         </div>
       </Dialog>
-      <Dialog id="new-dialog">
-        <form id="new-form">
-          <p className="eyebrow">NEW CONVERSATION</p>
-          <h2>Choose your workspace</h2>
-          <label>
-            Project folder
-            <input
-              id="new-path"
-              required
-              placeholder="/path/to/your/project"
-              autoComplete="off"
-            />
-          </label>
-          <label>
-            Name
-            <input
-              id="new-title"
-              placeholder="A useful name for this conversation"
-            />
-          </label>
-          <p className="hint">
-            The agent works in this folder. Keep one active conversation per
-            workspace.
-          </p>
-          <div className="dialog-actions">
-            <button type="button" data-close="">
-              Cancel
-            </button>
-            <button className="primary">Create conversation</button>
-          </div>
+      <Dialog id="new-dialog" className="palette-dialog" aria-label="New conversation">
+        <form id="new-form" hidden>
+          <input id="new-path" />
+          <input id="new-title" />
         </form>
+        <NewConversationPalette />
       </Dialog>
       <RunOptions />
 

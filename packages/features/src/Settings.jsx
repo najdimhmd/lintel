@@ -1,4 +1,5 @@
 import { Providers } from "./Providers";
+import { ProjectsSettings } from "./ProjectsSettings";
 const groups = [
   [
     "General",
@@ -102,6 +103,7 @@ const sections = {
   Appearance: "half",
   Chat: "edit",
   Workspace: "layers",
+  Projects: "folder",
   Providers: "sliders",
 };
 function Action({ label, icon, text, ...props }) {
@@ -386,6 +388,7 @@ export function Settings() {
           <div ref={pane} className="settings-scroll">
             <div className="settings-content">
               {connections && <Providers />}
+              {!term && section === "Projects" && <ProjectsSettings />}
               {schemes && (
                 <>
                   <h2>Color scheme</h2>
@@ -527,7 +530,7 @@ export function Settings() {
                   </div>
                 </Fragment>
               ))}
-              {!connections && !schemes && !gallery && !visible.length && (
+              {!connections && !schemes && !gallery && !visible.length && (term || section !== "Projects") && (
                 <p>No matching settings.</p>
               )}
             </div>

@@ -82,11 +82,26 @@ export function startWorkspace() {
       }
     } finally { attached--; drawAttachments(); await saveDraft(); }
   }
+  // Row actions from the sidebar menu; the list is refreshed right after each one.
+  const act = (id, action, value) => handle(async () => {
+    const path = "/api/workspace/" + encodeURIComponent(id) + "/";
+    if (action === "rename") await api(path + "update", {title: value});
+    else if (action === "pin") await api(path + "update", {pinned: value});
+    else if (action === "stop") await api(path + "stop", {});
+    else if (action === "resume") await api(path + "resume", {});
+    else if (action === "delete") {
+      await api(path + "delete", {});
+      if (id === sid) { location.href = "/workspace"; return; }
+    }
+    const list = await api("/api/workspace");
+    lastList = Date.now(); sessions = list.sessions; token = list.token; sidebar();
+    if (id === sid) await refresh();
+  })();
   function sidebar() {
-    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace,item.updated]), projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
+    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace,item.updated,item.pinned]), projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
-    recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))()});
+    recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))(),act});
   }
   async function refreshProjects() {
     projectsUpdated = Date.now();

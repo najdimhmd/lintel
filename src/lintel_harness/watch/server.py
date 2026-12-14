@@ -218,6 +218,10 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = Planner(studio).request(body)
                 elif len(parts) == 4 and parts[3] == "messages":
                     result = studio.submit(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "update":
+                    result = studio.update(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "delete":
+                    result = studio.remove(parts[2])
                 elif len(parts) == 4 and parts[3] == "stop":
                     result = studio.cancel(parts[2])
                 elif len(parts) == 4 and parts[3] == "resume":
