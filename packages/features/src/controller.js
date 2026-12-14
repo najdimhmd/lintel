@@ -620,6 +620,10 @@ export function startWorkspace() {
     $("approval").value = $("execution").value === runtime.execution ? runtime.approval : "interactive";
   };
   function optionsForm() {
+    const memory = $("project-memory");
+    $("memory-label").hidden = !sid || state?.id !== sid;
+    memory.dataset.session = sid || "";
+    memory.value = memory.defaultValue = state?.memory || "";
     for (const [id, key] of [["execution", "execution"], ["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
     $("mode").onchange(); $("provider").onchange();
     $("learn-from").replaceChildren(new Option("Current project only", ""), ...projects.map(p => new Option(HW.projectName(p) + " · " + p.name, p.id)));
@@ -961,6 +965,15 @@ export function startWorkspace() {
   $("options-button").onclick = () => runConfig.current().advanced();
   $("options-form").onsubmit = handle(async event => {
     event.preventDefault();
+    const memory = $("project-memory");
+    if (!$("memory-label").hidden && memory.value !== memory.defaultValue) {
+      const id = memory.dataset.session;
+      if (id !== sid) throw new Error("Reopen Run options for this project.");
+      const saved = await api(route("/memory"), {previous:memory.defaultValue,text:memory.value});
+      if (sid !== id) return;
+      state.memory = saved.memory;
+      memory.defaultValue = saved.memory;
+    }
     const effort = options.provider === $("provider").value && options.model === $("model").value ? options.effort : "high";
     options = {effort,execution: $("execution").value,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
     saveOptions();

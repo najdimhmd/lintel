@@ -226,6 +226,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = studio.submit(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "update":
                     result = studio.update(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "memory":
+                    result = {"memory": studio.memory(parts[2], body)}
                 elif len(parts) == 4 and parts[3] == "delete":
                     result = studio.remove(parts[2])
                 elif len(parts) == 4 and parts[3] == "stop":
@@ -267,6 +269,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                                 "configuration": catalog.configuration()})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
+                    session["memory"] = studio.memory(parts[2])
                     if session["messages"] and session["messages"][-1].get("delivery"):
                         last = session["messages"][-1]
                         if last["delivery"].get("preview_command"):
