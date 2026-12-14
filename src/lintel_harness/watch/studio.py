@@ -43,6 +43,35 @@ def write_json(path: Path, value: dict) -> None:
     os.replace(temporary, path)
 
 
+def project_result(message: dict, project: dict, code: int, console: str) -> dict:
+    from ..project import AWAITING_REVIEW, DONE, OVER_BUDGET, STOPPED
+
+    status, text = {
+        DONE: ("completed", "Project completed."),
+        AWAITING_REVIEW: ("awaiting review", "Waiting for checkpoint approval."),
+        OVER_BUDGET: ("over budget", "Budget limit reached."),
+        STOPPED: ("paused", "Project paused."),
+    }.get(code, ("failed", "Project failed."))
+    records = project.get("milestones", {})
+    passed = [key for key, rec in records.items() if rec.get("status") == "passed"]
+    if records:
+        count = len(passed)
+        text += f" {count} {'milestone' if count == 1 else 'milestones'} passed."
+    if code and code != AWAITING_REVIEW:
+        reason = next((line.strip() for line in reversed(console.splitlines())
+                       if line.strip().startswith(("stopped:", "error:", "No unfinished "))), "")
+        text += " " + (reason[:600] or "Open the milestone workshop for details.")
+        if "--review-rounds" in reason:
+            text += " Increase the review limit in Run options to resume."
+    receipt = project.get("workspace_run", {})
+    current = receipt.get("id") == message["id"]
+    baseline = receipt.get("start_usd", 0)
+    return {"cost_usd": max(0, project.get("spent_usd", 0) - baseline) if current else None,
+            "cost_complete": current and not receipt.get("incomplete")
+            and not any(r.get("running") for r in records.values()) and code >= 0,
+            "stop_reason": status, "final_text": text}
+
+
 def local_url(value: str) -> str:
     try:
         parsed = urlsplit(value)
@@ -146,7 +175,15 @@ class Studio:
             local_url(endpoint)
         if provider == "local" and not endpoint:
             raise ValueError("the local provider needs an endpoint URL")
-        return {"provider": provider, "model": model, "approval": approval, "budget": budget,
+        for key in ("visual_review", "clear_brief"):
+            if not isinstance(body.get(key, False), bool):
+                raise ValueError(f"{key} must be a boolean")
+        rounds = body.get("review_rounds", 2)
+        if type(rounds) is not int or rounds < 1:
+            raise ValueError("review rounds must be a positive whole number")
+        return {"visual_review": body.get("visual_review", False), "review_rounds": rounds,
+                "clear_brief": body.get("clear_brief", False),
+                "provider": provider, "model": model, "approval": approval, "budget": budget,
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
 
@@ -176,8 +213,11 @@ class Studio:
                     raise ValueError("text attachments must be under 100 KB")
                 raw.decode("utf-8")
             decoded.append((name, mime, raw))
-        if options["mode"] == "project" and decoded:
-            raise ValueError("attach references in a task first; project runs use their plan file")
+        if options["mode"] == "project":
+            size = len(prompt) + sum(len(raw.decode()) + len(name) + 128
+                                     for name, mime, raw in decoded if not mime)
+            if size > 24_000:
+                raise ValueError("keep the project brief and text files within 24,000 characters")
         with self.lock:
             state = self.session(sid)
             if any(m.get("id") == request for m in state["messages"]):
@@ -194,7 +234,9 @@ class Studio:
                     raise ValueError("choose a plan file inside the workspace")
                 from ..project import load_plan
 
-                load_plan(path)
+                plan = load_plan(path)
+                if options["visual_review"] and not any(m.preview for m in plan.milestones):
+                    raise ValueError("visual review needs a milestone preview command")
                 options["plan"] = str(path)
             assets = self.folder(sid) / "attachments"
             assets.mkdir(exist_ok=True, mode=0o700)
@@ -260,13 +302,23 @@ class Studio:
         args = [sys.executable, "-m", module, mode, "-w", state["workspace"],
                 "--provider", options["provider"], "--model", options["model"],
                 "--approval", options["approval"]]
+        task = folder / (message["id"] + ".txt")
+        prompt = message["text"]
         if options["mode"] == "project":
             plan_key = hashlib.sha256(options["plan"].encode()).hexdigest()[:12]
             message["project_id"] = "workspace-" + state["id"] + "-" + plan_key
-            previous = read_json(self.base / message["project_id"] / "state.json")
-            message["project_cost_before"] = previous.get("spent_usd", 0)
             args += [options["plan"], "--out", str(self.base / message["project_id"]),
-                     "--review-rounds", "2"]
+                     "--review-rounds", str(options.get("review_rounds", 2)),
+                     "--brief-file", str(task),
+                     "--workspace-request", message["id"]]
+            if message["attachments"]:
+                names = {a["file"]: a["name"][:255] for a in message["attachments"]}
+                prompt += "\n\nOriginal reference filenames: " + json.dumps(
+                    names, ensure_ascii=False)
+            if options.get("visual_review"):
+                args.append("--visual-review")
+            if options.get("clear_brief"):
+                args.append("--clear-brief")
         else:
             prior = []
             for earlier in state["messages"]:
@@ -278,14 +330,14 @@ class Studio:
             context = "\n\n".join(f"{m['role']} ({m['status']}): {m['text']}" for m in prior[-12:])
             prompt = (("Previous conversation (reference context):\n" + context[-60_000:] + "\n\n")
                       if context else "") + "Current request:\n" + message["text"]
-            task = folder / (message["id"] + ".txt")
-            task.write_text(prompt)
-            os.chmod(task, 0o600)
             args += ["--task-file", str(task), "--run-dir", str(run)]
-            for attachment in message["attachments"]:
-                args += ["--attachment", str(folder / "attachments" / attachment["file"])]
+        with task.open("w", encoding="utf-8") as stream:
+            os.chmod(task, 0o600)
+            stream.write(prompt)
+        for attachment in message["attachments"]:
+            args += ["--attachment", str(folder / "attachments" / attachment["file"])]
         if options["budget"] is not None:
-            args += ["--max-cost" if options["mode"] == "project" else "--run-max-cost",
+            args += ["--session-max-cost" if options["mode"] == "project" else "--run-max-cost",
                      str(options["budget"])]
         if options["base_url"]:
             args += ["--base-url", options["base_url"]]
@@ -302,10 +354,10 @@ class Studio:
                         break
                     key = state["queue"].pop(0)
                     message = next(m for m in state["messages"] if m.get("id") == key)
-                    args, run = self.command(state, message)
                     state.update(status="running", current=key)
                     message["status"] = "running"
                     self.save(state)
+                    args, run = self.command(state, message)
                     console = self.folder(sid) / (key + ".log")
                     env = dict(os.environ)
                     source = str(Path(__file__).resolve().parents[2])
@@ -321,17 +373,14 @@ class Studio:
                 result = read_json(run / "result.json")
                 if message.get("project_id"):
                     project = read_json(self.base / message["project_id"] / "state.json")
-                    result = {"cost_usd": max(0, project.get("spent_usd", 0)
-                                              - message["project_cost_before"]),
-                              "cost_complete": bool(project) and not project.get("cost_unknown"),
-                              "final_text": ("Project completed." if code == 0 else
-                                             "Project paused. Open the milestone workshop for "
-                                             "checks, review findings, and the next action.")}
+                    result = project_result(message, project, code, self.console(sid, key))
                 with self.lock:
                     state = self.session(sid)
                     message = next(m for m in state["messages"] if m.get("id") == key)
                     stopped = state["status"] == "stopping"
                     status = "stopped" if stopped else "completed" if code == 0 else "failed"
+                    if not stopped and message.get("project_id"):
+                        status = result["stop_reason"]
                     receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
                                "turns", "tool_calls", "stop_reason") if k in result}
                     message.update(status=status, exit_code=code, result=receipt)

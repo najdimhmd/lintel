@@ -137,11 +137,10 @@
   var METRIC = dict({cost: ["Cost", "Where the money went"], time: ["Time", "Where the time went"], runs: ["Runs", "How many runs each milestone took"]});
   var TEMP = /^\/(?:private\/)?(?:tmp|var\/folders)\//, IDLE = 600, RANK = ["running", "waiting", "yours", "failed", "stopped"];
   function isTemp(p) { return TEMP.test(p.workspace || ""); }
-  function nowText(n, total) {
-    var task = n.title || (n.role === "reviewer" ? "Reviewing the work" : "Building the project");
-    if (n.phase === "checking") task = "Running checks · " + task;
-    else if (n.role === "reviewer" && n.title) task = "Reviewing · " + task;
-    return task + " · Step " + n.index + (total ? " of " + total : "");
+  function nowText(n) {
+    var role = n.role === "reviewer" ? "reviewer" : "builder";
+    var title = n.title ? n.title + " · " : "";
+    return title + role + " on milestone " + n.index + " · " + doingText(n.doing, n.phase);
   }
   function estimatedCost(p) {
     var value = spentOf(p), incomplete = vagueOf(p);
@@ -316,7 +315,7 @@
     var seg = h("div.seg", {role: "group", "aria-label": "What the bars measure"}, Object.keys(METRIC).map(function (m) {
       return h("button", {type: "button", "aria-pressed": HOME.metric === m ? "true" : "false", "data-m": m, "data-f": "m:" + g.key + ":" + m, on: {click: function () { HOME.metric = m; HOME.body.sig = null; drawHome(HOME.list); }}}, METRIC[m][0]); }));
     var panel = h("section.proj", h("header", h("h2", tail(g.key) || g.builds[0].name), g.key.indexOf("/") >= 0 ? h("span.where", short(g.key)) : null,
-        W.statusPill(state || (total && done === total ? "done" : "idle"))),
+        W.statusPill(state || (total && done === total ? "done" : done ? "partial" : "idle"))),
       h("div.board", h("div.chart",
         h("div.store", h("div.top", h("div.stats", [[count(builds.length, "build").split(" ")[0], builds.length === 1 ? "build" : "builds"], [done + "/" + total, "milestones done"], [cash(cost, unknown, "n/a"), "spent"],
           [span(secs), "agent time"], [String(back), "sent back by review"]].map(function (x) { return h("span.stat", h("b", x[0]), h("span", x[1])); })),
@@ -339,7 +338,7 @@
     if (busy.length) return busy.map(function (p) {
       var n = p.now;
       return h("a.livecard" + (p.status === "running" ? "" : ".warn"), {href: "/p/" + p.id, "data-id": p.id, "data-f": "live:" + p.id}, n ? W.buddy(n.maker, n.role, moodOf(n.doing, n.role)) : W.buddy("", "builder", p.status === "running" ? "think" : "sleep"),
-        h("b", {title: "Build: " + p.name}, W.projectName(p)), h("span.txt", n ? nowText(n, p.milestones) : p.waiting ? restText(p) : p.status === "yours" ? "built and saved · it waits for your review" : "getting the next milestone ready"),
+        h("b", {title: "Build: " + p.name}, W.projectName(p)), h("span.txt", n ? nowText(n) : p.waiting ? restText(p) : p.status === "yours" ? "built and saved · it waits for your review" : "getting the next milestone ready"),
         h("span.foot", beads(p), h("span", p.passed + " of " + p.milestones + " complete"), p.status === "running" ? W.pill("live", "In progress") : W.statusPill(p.status), estimatedCost(p)),
         p.status === "running" ? pips(n) : null, h("span.go", p.status === "running" ? "Watch it work" : "Open it", icon("next")));
     });
@@ -375,7 +374,7 @@
   function roadState(r) {
     var state = "";
     legsOf(r).forEach(function (x) { if (RANK.indexOf(x.l.status) >= 0 && (!state || RANK.indexOf(x.l.status) < RANK.indexOf(state))) state = x.l.status; });
-    return state || (r.here === null && r.steps_done === r.steps ? "done" : "idle");
+    return r.status || state || (r.here === null && r.steps_done === r.steps ? "done" : r.passed || r.steps_done ? "partial" : "idle");
   }
   // where a phase stands: done, the one at work, one left with steps not done, or ahead
   function phaseTone(r, ph, pi) {
@@ -403,7 +402,9 @@
       : l.status === "ready" || l.status === "idle" ? "written, not started" : "not written yet";
     function card(kind, ic, label, main, sub) { return h("div.r-card.r-" + kind, h("span.r-ic", icon(ic)), h("span.r-tx", h("small", label), main, h("span.r-sub", sub))); }
     return h("div.r-cards", {"aria-live": "polite"},
+      r.active_extra ? card("now", "live", "Now", h("a.r-leg", {href: "/p/" + r.active_extra.id}, r.active_extra.name), "Working outside the listed plans") :
       card("now", "live", "Now", l && l.build ? h("a.r-leg", {href: "/p/" + l.build, "data-f": "rn:" + r.id}, l.title) : h("b", l ? l.title : r.title), now),
+      r.active_extra && l ? card("next", "next", "Next on the road", h("b", l.title), legSize(l)) :
       next ? card("next", "next", "Next", h("b", next.l.title), legSize(next.l)) : card("next", "next", "Next", h("b", "Nothing after it"), "the last plan on the road"),
       due ? card("due" + (daysTo(due.due) < 0 ? ".t-late" : ""), "bell", "Due", h("b", due.title), dateText(due.due) + ", " + whenText(due.due) + (due.what ? " · " + due.what : ""))
         : card("due", "bell", "Due", h("b", "Nothing dated"), "nothing left has a date"));
@@ -574,7 +575,8 @@
     var mood = end ? "done" : !l ? "think" : l.status === "running" ? (n ? moodOf(n.doing, n.role) : "think") : l.status === "failed" ? "sad" : l.status === "yours" ? "look" : "sleep";
     var words = end ? "We made it!" : !l ? "Steps by hand now" : l.status === "running" ? (n ? "Milestone " + n.index + " of " + l.milestones : "Getting ready")
       : l.status === "waiting" ? "Asleep till " + W.clock(l.waiting && l.waiting.until) : l.status === "yours" ? "Your turn" : l.status === "failed" ? "Stuck here" : l.status === "stopped" ? "Paused here" : "Up next";
-    var walker = h("span.r-walker" + (l && l.status === "running" ? ".r-busy" : ""), {"aria-hidden": "true", "data-audit-skip": true}, h("span.r-bubble", words), W.buddy(n ? n.maker : "", n ? n.role : "builder", mood));
+    if (r.active_extra) { mood = "think"; words = "Working off road"; }
+    var walker = h("span.r-walker" + (r.active_extra || l && l.status === "running" ? ".r-busy" : ""), {"aria-hidden": "true", "data-audit-skip": true}, h("span.r-bubble", words), W.buddy(n ? n.maker : "", n ? n.role : "builder", mood));
     walker.style.left = pct(L.here, L.W); walker.style.top = pct(roadY(L.here), SH);
     var ends = [h("span.r-endlab", {"aria-hidden": "true"}, "Start"), h("span.r-endlab", {"aria-hidden": "true"}, r.due ? "Live " + dateText(r.due) : "The end")];
     ends[0].style.left = pct(40, L.W); ends[1].style.left = pct(L.W - 58, L.W);
@@ -1371,6 +1373,7 @@
     }
     if (k === "review") return [where, "Review: " + (s.review ? reviewNote({review: true, runs: I.reviews}) : "switched off"), I.reviews.length ? I.reviews.map(function (e) {
       return [h("h3", "Round " + e.n), e.unusable ? finding("no review", "warn", "", e.unusable, "") : null,
+        (e.visual || []).map(function (x) { return finding("screen", "info", x.file, x.observation, ""); }),
         e.blocking.map(function (x) { return finding("sent back", "warn", x.where, x.problem, x.evidence); }),
         e.later.map(function (x) { return finding("note", "dim", x.where, x.problem, x.evidence); }),
         !e.unusable && !e.blocking.length && !e.later.length ? h("p.none", "It found nothing.") : null];

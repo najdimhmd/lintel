@@ -47,6 +47,18 @@ def load_attachments(task: str, paths: list[str] | tuple[str, ...]) -> tuple[str
     return task, images
 
 
+def preview_images(folder: Path) -> list[dict]:
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("expected a preview directory")
+    files = sorted(p for p in folder.iterdir()
+                   if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"})
+    if not 1 <= len(files) <= MAX_ATTACHMENTS:
+        raise ValueError(f"write 1 to {MAX_ATTACHMENTS} screenshots in LINTEL_PREVIEW_DIR")
+    if any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in files):
+        raise ValueError("screenshots must be regular files without links")
+    return load_attachments("", [str(p) for p in files])[1]
+
+
 def image_blocks(images: list[dict]) -> list[dict]:
     return [{"type": "image", "source": {"type": "base64", "media_type": a["media_type"],
                                            "data": a["data"]}} for a in images]

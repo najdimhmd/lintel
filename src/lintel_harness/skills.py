@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -44,6 +45,18 @@ def select(names: list[str] | tuple[str, ...]) -> list[Skill]:
     if missing:
         raise ValueError("unknown skills: " + ", ".join(sorted(missing)))
     return [CATALOG[name] for name in dict.fromkeys(names)]
+
+
+def project_skills(selected: tuple[str, ...], kind: str | None, task: str, *,
+                   debugging: bool = False) -> tuple[str, ...]:
+    names = list(selected)
+    if kind == "api" or re.search(r"\b(?:REST API|OpenAPI|GraphQL)\b", task, re.I):
+        names.append("api-contracts")
+    if re.search(r"\b(?:PostgreSQL|Postgres|psql)\b", task, re.I):
+        names.append("postgres")
+    if debugging:
+        names.append("debugging")
+    return tuple(dict.fromkeys(names))
 
 
 def instructions(names: list[str] | tuple[str, ...]) -> str:

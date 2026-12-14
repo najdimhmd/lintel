@@ -311,7 +311,19 @@ def cmd_project(a: argparse.Namespace) -> int:
         if a.review_model:
             rmc = ModelConfig(**{**mc.to_dict(), "model": a.review_model,
                                  "extra": dict(mc.extra)})
+        brief = ""
+        if a.brief_file:
+            try:
+                with Path(a.brief_file).open(encoding="utf-8") as stream:
+                    brief = stream.read(24_001)
+            except (ValueError, OSError) as e:
+                raise ProjectError(f"cannot read project brief: {e}") from e
+            if not brief.strip() or len(brief) > 24_000:
+                raise ProjectError("provide a nonempty project brief up to 24,000 characters")
         proj = Project(plan, Path(a.workspace), out, mc, harness_config(a, window="200k"),
+                       brief=brief, attachments=a.attachment, clear_brief=a.clear_brief,
+                       request_id=a.workspace_request,
+                       session_max_cost=a.session_max_cost, visual_review=a.visual_review,
                        env_factory=lambda ws: make_env(a, str(ws)), yes=a.yes,
                        max_cost=a.max_cost, allow_main=a.allow_main, echo=a.verbose,
                        reviewer=not a.no_review, reviewer_mc=rmc, rules=rules,
@@ -425,6 +437,17 @@ def cmd_eval(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_insights(a: argparse.Namespace) -> int:
+    from .insights import project_insights
+
+    try:
+        print(json.dumps(project_insights(a.folders), ensure_ascii=False, indent=2))
+    except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        print(f"cannot read project state: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_report(a: argparse.Namespace) -> int:
     from .eval.report import build_report
 
@@ -519,6 +542,15 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("-w", "--workspace", default=".", help="the project's git repository")
     pr.add_argument("--out", help="state and run artifacts, outside the repository (default: "
                     "~/.local/state/lintel/projects/NAME-HASH)")
+    pr.add_argument("--workspace-request", help=argparse.SUPPRESS)
+    pr.add_argument("--brief-file", help="append requirements for unfinished milestones")
+    pr.add_argument("--attachment", action="append", default=[], metavar="FILE",
+                    help="attach text or replace the current project reference images")
+    pr.add_argument("--clear-brief", action="store_true", help="forget the active project brief")
+    pr.add_argument("--session-max-cost", type=usd, metavar="USD",
+                    help="cap new spend across all builders, reviews and waits in this invocation")
+    pr.add_argument("--visual-review", action="store_true",
+                    help="send screenshots from milestone previews to the reviewer before commit")
     pr.add_argument("--yes", action="store_true", help="approve checkpoints without asking")
     pr.add_argument("--max-cost", type=usd, default=None,
                     help="stop before an attempt once this many USD (API-equivalent) are spent")
@@ -592,6 +624,10 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--demo", action="store_true", help="show a made-up build that plays forever")
     w.add_argument("--dev", action="store_true", help=argparse.SUPPRESS)
     w.set_defaults(fn=cmd_watch)
+
+    insights = sub.add_parser("insights", help="offline project quality and spend breakdown")
+    insights.add_argument("folders", type=Path, nargs="+", help="project state folders or parent")
+    insights.set_defaults(fn=cmd_insights)
 
     rp = sub.add_parser("report", help="summarize an eval directory (SR, cost, McNemar+BH)")
     rp.add_argument("out")

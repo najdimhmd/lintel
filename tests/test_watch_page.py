@@ -790,7 +790,7 @@ def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
 
 
 def test_every_class_the_script_gives_a_part_has_a_style():
-    css = "".join((server.STATIC / n).read_text() for n in ("room.css", "buddy.css"))
+    css = "".join((server.STATIC / n).read_text() for n in ("room.css", "buddy.css", "app.css"))
     styled = set(re.findall(r"\.([a-zA-Z][\w-]*)", re.sub(r"\{[^{}]*\}", "{}", css)))
     script = (server.STATIC / "room.js").read_text()
     named = set()
@@ -1664,3 +1664,21 @@ def test_a_question_from_the_build_opens_on_the_page_and_the_answer_reaches_it(s
     beat(folder, asking={"id": "ff00ee11", "kind": "checkpoint", "text": "checkpoint after [1] wings"})
     page = dom(site + "/")
     assert "waits for your answer" in text_of(page) and f'href="/p/{PLANES}"' in page
+
+
+@in_a_browser
+def test_project_options_are_scoped_to_the_next_message(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    q("#options-button").click();
+    out.task = q("#project-controls").hidden && q("#project-controls").disabled;
+    q("#mode").value = "project"; q("#mode").dispatchEvent(new Event("change"));
+    out.project = !q("#project-controls").hidden && !q("#project-controls").disabled;
+    q("#visual-review").click(); q("#clear-brief").click(); q("#review-rounds").value = 3;
+    q("#options-form").requestSubmit();
+    await until(() => !q("#options-dialog").open);
+    const saved = JSON.parse(f.contentWindow.localStorage.getItem("lintel.workspace.options"));
+    out.private = !saved.visual_review && !saved.clear_brief && !saved.review_rounds;
+    q("#options-button").click();
+    out.applied = q("#visual-review").checked && q("#clear-brief").checked && q("#review-rounds").value === "3";
+""")
+    assert out == {"task": True, "project": True, "private": True, "applied": True}

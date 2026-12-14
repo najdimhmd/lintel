@@ -76,7 +76,13 @@
  <label>Mode<select id="mode"><option value="task">Task</option><option value="project">Project plan</option></select></label><label>Plan file<input id="plan-file" placeholder="plans/next.toml"></label>
  <label>Budget per run (USD equivalent)<input id="budget" type="number" min="0.01" step="0.01" placeholder="No monetary cap"></label><label>Tool approval<select id="approval"><option value="deny">Deny actions that need approval</option><option value="auto">Automatically approve guarded actions</option></select></label></div>
  <label>Local model endpoint<input id="endpoint" placeholder="http://localhost:11434/v1"></label><fieldset id="skills"><legend>Optional task guidance</legend></fieldset>
- <p class="hint">Tasks do not run an independent reviewer. Project mode executes the chosen plan with tests and review; your message is kept in the conversation. Subscription amounts are API-equivalent estimates, not invoices. Budgets stop between requests and can be exceeded by an in-flight request.</p>
+ <fieldset id="project-controls" hidden><legend>Next project message</legend>
+  <label>Review limit per milestone <input id="review-rounds" type="number" min="1" step="1" value="2" required></label>
+  <label><input type="checkbox" id="visual-review"> Send milestone preview screenshots to the reviewer and require visual findings</label>
+  <label><input type="checkbox" id="clear-brief"> Replace the saved brief and reference images with this message</label>
+  <p class="hint">The builder and reviewer receive your brief on unfinished milestones, including retries and resumes. Text accumulates up to 24,000 characters. New images replace earlier images. Visual review requires a preview command that produces 1–4 screenshots.</p>
+ </fieldset>
+ <p class="hint">Tasks run without an independent reviewer. Projects follow the selected plan. Subscription amounts are API-equivalent estimates, not invoices. Budgets stop between requests and can be exceeded by an in-flight request.</p>
  <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save options</button></div></form></dialog>
 <script src="/ui.js"></script><script src="/workspace.js"></script>
 </body></html>

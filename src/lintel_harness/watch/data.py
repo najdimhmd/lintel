@@ -1010,8 +1010,10 @@ def _has_road(folder: Path) -> bool:
         return False
 
 
-def _rank(p: dict[str, Any] | None) -> tuple[bool, float]:
-    return (False, -1.0) if p is None else (not TEMP.match(p["workspace"]), p["updated"])
+def _rank(p: dict[str, Any] | None) -> tuple[bool, bool, float]:
+    if p is None:
+        return False, False, -1.0
+    return not TEMP.match(p["workspace"]), p["status"] == "running", p["updated"]
 
 
 def _where(state: dict[str, Any]) -> Path | None:
@@ -1179,6 +1181,12 @@ def _road_in(folder: Path, home: int, plans: dict[str, dict[str, Any]],
     road["others"] = [{"id": p["id"], "name": p["name"]} for k, p in sorted(plans.items())
                       if k not in seen]
     road.update(_tally(road["phases"]))
+    extra = [p for k, p in plans.items() if k not in seen and p["status"] == "running"
+             and road["workspace"] and p["workspace"] == road["workspace"]]
+    if extra and road["status"] != "running":
+        active = max(extra, key=lambda p: p["updated"])
+        road["active_extra"] = {"id": active["id"], "name": active["name"]}
+        road["status"] = "running"
     return road
 
 
@@ -1192,7 +1200,12 @@ def _tally(phases: list[dict[str, Any]]) -> dict[str, Any]:
         here = next((n for n, (_, leg) in enumerate(legs) if leg["status"] != "done"), None)
     phase = legs[here][0] if here is not None else next(
         (i for i, ph in enumerate(phases) if not all(s["done"] for s in ph["steps"])), None)
-    return {"plans": len(legs), "built": sum(leg["status"] == "done" for _, leg in legs),
+    built = sum(leg["status"] == "done" for _, leg in legs)
+    started = built or any(leg["passed"] or leg["spent"] for _, leg in legs)
+    started = started or any(s["done"] for ph in phases for s in ph["steps"])
+    status = (legs[here][1]["status"] if busy else "done" if phase is None
+              else "partial" if started else "idle")
+    return {"plans": len(legs), "built": built, "status": status,
             "milestones": sum(leg["milestones"] for _, leg in legs),
             "passed": sum(leg["passed"] for _, leg in legs),
             "about": any(leg["about"] for _, leg in legs),
@@ -1260,6 +1273,10 @@ def _entry(folder: Path, rec: dict[str, Any], kind: str, n: int) -> dict[str, An
         failed = rec.get("unusable") or rec.get("skipped")
         if not failed and not isinstance(rec.get("blocking"), list):
             failed = "it was cut short"  # a review that said what it found always has the list
+        visual = rec.get("visual")
+        if isinstance(visual, dict):
+            out["visual"] = [{"file": _s(k, 255), "observation": _s(v, 1000)}
+                             for k, v in list(visual.items())[:4]]
         out.update(blocking=[_finding(f) for f in _dicts(rec.get("blocking"))],
                    later=[_finding(f) for f in _dicts(rec.get("later"))],
                    unusable=(_s(failed) or "this review could not be used") if failed else None)

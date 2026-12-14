@@ -27,9 +27,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .brief import Brief
 from .config import HarnessConfig, ModelConfig, shipped
 from .costlog import recorded_cost
 from .environments.base import withhold_env
+from .skills import project_skills
 from .terminal import open_terminal
 from .trajectory import write_new as _write_new
 
@@ -837,7 +839,8 @@ def _clip(text: str, limit: int) -> str:
     return (cut[:stop] if stop > limit // 2 else cut).rstrip() + " […]"
 
 
-def parse_review(text: str) -> tuple[list[dict], list[dict], bool]:
+def parse_review(text: str, *, screenshots: tuple[str, ...] = (),
+                 evidence: dict | None = None) -> tuple[list[dict], list[dict], bool]:
     """(blocking, later, whether the reviewer's reply could be read)."""
     blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text or "", flags=re.S)
     start = (text or "").rfind('{"blocking"')
@@ -866,6 +869,14 @@ def parse_review(text: str) -> tuple[list[dict], list[dict], bool]:
         blocking, later = clean(data.get("blocking", [])), clean(data.get("later", []))
         if blocking is None or later is None:
             continue
+        if screenshots:
+            observations = data.get("visual")
+            if not isinstance(observations, dict) or any(
+                    not isinstance(observations.get(name), str) or not observations[name].strip()
+                    for name in screenshots):
+                return [], [], False
+            if evidence is not None:
+                evidence.update({name: observations[name][:1000] for name in screenshots})
         return blocking, later, True
     return [], [], False
 
@@ -907,7 +918,7 @@ def compose_prompt(plan: Plan, m: Milestone, index: int, state: dict[str, Any],
                    review: str | None = None, owner_rules: str = "",
                    reviewed: bool = False) -> str:
     parts = ["You are building a project one milestone at a time. The repository's files and "
-             "git history are the only memory between milestones."]
+             "git history are the source of truth for completed work."]
     if plan.goal:
         parts.append(f"Project goal:\n{plan.goal}")
     if plan.specs:
@@ -1018,7 +1029,29 @@ class Project:
                  audit: Path | None = None,
                  review_rounds: int = 1, keep_commits: bool = False,
                  trust_git_config: bool = False, keep_tree: bool = False,
-                 require_clean_review: bool = False):
+                 require_clean_review: bool = False, brief: str = "",
+                 attachments: list[str] | None = None, clear_brief: bool = False,
+                 session_max_cost: float | None = None, visual_review: bool = False,
+                 request_id: str | None = None):
+        if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ProjectError("invalid workspace request ID")
+        self.request_id = request_id
+        self.session_unknown = False
+        self.brief = Brief()
+        self.brief_update, self.attachments = brief, attachments or []
+        self.clear_brief = clear_brief
+        self.session_max_cost, self.project_max_cost = session_max_cost, max_cost
+        if session_max_cost is not None and not (math.isfinite(session_max_cost)
+                                                 and session_max_cost > 0):
+            raise ProjectError("--session-max-cost must be a positive finite amount")
+        self.visual_review = visual_review
+        if visual_review:
+            previews = [m for m in plan.milestones if m.preview]
+            if not previews or not reviewer or any(
+                    not (plan.review if m.review is None else m.review) for m in previews):
+                raise ProjectError("--visual-review requires preview commands and review enabled "
+                                   "for each preview milestone")
+            require_clean_review = True
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
         self._beat_lock = threading.Lock()  # one beat, or one change of who beats, at a time
         self.keep_commits, self.trust_git_config = keep_commits, trust_git_config
@@ -1338,6 +1371,32 @@ class Project:
                      "reviewers will not see: " + "; ".join(self.rules_cut)
                      + ". Shorten the rules or raise LINTEL_RULES_LIMIT.")
 
+    def _prepare_brief(self) -> None:
+        digest = self.state.get("brief_id")
+        try:
+            self.brief = Brief()
+            if digest and not self.clear_brief:
+                if self.state.get("brief_plan") != str(self.plan.path.resolve()):
+                    raise ValueError("the saved brief belongs to another plan")
+                self.brief = Brief.read(self.out, digest)
+            self.brief.update(self.brief_update, self.attachments)
+        except (OSError, ValueError, TypeError) as e:
+            raise ProjectError(f"cannot load project brief: {e}") from e
+
+    def _save_brief(self) -> None:
+        digest = self.state.get("brief_id")
+        if self.brief.updates or self.brief.images:
+            new_id, raw = self.brief.encode()
+            if digest != new_id or self.clear_brief:
+                self.out.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _put(self.out / f"brief-{new_id}.json", raw)
+                self.state.update(brief_id=new_id, brief_plan=str(self.plan.path.resolve()))
+                self._save()
+        elif digest:
+            self.state.pop("brief_id")
+            self.state.pop("brief_plan", None)
+            self._save()
+
     def dry_run(self) -> int:
         self.log(f"project {self.plan.name}: {len(self.plan.milestones)} milestones "
                  "(dry run, nothing executed)")
@@ -1357,7 +1416,8 @@ class Project:
                 self.log(f"\nnext: {m.id} passed and waits at its checkpoint for your review")
                 return DONE
             self.log("\nprompt for the next milestone:\n")
-            self.log(compose_prompt(self.plan, m, i, self.state, None,
+            self._prepare_brief()
+            self.log(self.brief.prompt() + compose_prompt(self.plan, m, i, self.state, None,
                                     review=rec.get("review_findings"),
                                     owner_rules=self.owner_rules,
                                     reviewed=self._reviewed(m, _review_rounds(rec))))
@@ -1425,7 +1485,18 @@ class Project:
         held = _TRUSTED.get(str(self.ws))
         return held is not None and _git_fingerprint(self.ws) != held
 
-    def run(self, redo: str | None = None) -> int:
+    def _unknown_spend(self) -> bool:
+        return self.session_unknown or bool(
+            self.project_max_cost is not None and self.state.get("cost_unknown"))
+
+    def _record_cost(self, result: Any) -> None:
+        if result.cost_usd is None or not getattr(result, "cost_complete", True):
+            self.state["cost_unknown"] = self.session_unknown = True
+            if self.request_id:
+                self.state["workspace_run"]["incomplete"] = True
+        self.state["spent_usd"] += result.cost_usd or 0.0
+
+    def run(self, redo: str | None = None, *, continuing: bool = False) -> int:
         if git(self.ws, "rev-parse", "--is-inside-work-tree", check=False).returncode != 0:
             raise ProjectError(f"{self.ws} is not a git repository; run `git init` and commit once")
         self._warn_rules_cut()
@@ -1434,8 +1505,25 @@ class Project:
             self.state = self._load_state()  # read only under the lock, so no run sees stale state
             self._trust_config()  # before any git command that could run a program the config names
             self._recover()  # before a redo drops the record of an attempt that was running
+            if not continuing:
+                self.session_unknown = False
+                self.max_cost = self.project_max_cost
+                if self.request_id:
+                    self.state["workspace_run"] = {"id": self.request_id,
+                                                   "start_usd": self.state["spent_usd"]}
+                    self._save()
+                if self.session_max_cost is not None:
+                    ceiling = self.state["spent_usd"] + self.session_max_cost
+                    self.max_cost = min(self.max_cost or ceiling, ceiling)
+                self._prepare_brief()
             if redo:
                 self._redo(redo)
+            if (self.brief_update or self.attachments) and self._next() is None:
+                self.log("No unfinished milestones. Add a milestone or explicitly use --redo "
+                         "before submitting new instructions.")
+                return STOPPED
+            if not continuing:
+                self._save_brief()
             with self._beating():
                 try:
                     return self._run()
@@ -1449,7 +1537,7 @@ class Project:
         waits = 0
         with self._beating():
             while True:
-                code = self.run(redo=redo if waits == 0 else None)
+                code = self.run(redo=redo) if waits == 0 else self.run(continuing=True)
                 if (code != STOPPED or not (self.limit_hit or self.backend_down)
                         or waits >= max_waits):
                     return code
@@ -1794,6 +1882,11 @@ class Project:
         findings = rec.get("review_findings")  # set while the builder is fixing what a review found
         rounds = _review_rounds(rec)
         base_cfg = dataclasses.replace(self.cfg, max_steps=m.max_steps) if m.max_steps else self.cfg
+        skills = project_skills(base_cfg.skills, self.plan.kind, m.task)
+        base_cfg = dataclasses.replace(base_cfg, skills=skills)
+        if rec.get("needs_visual_review") and not (self.visual_review and m.preview):
+            return self._stop(m, rec, STOPPED, "resume this pending review with --visual-review "
+                              "and a preview command")
         if rec.get("pending_review") and self.require_clean_review and self._reviewed(m, 0):
             if not self._reviewed(m, rounds):
                 return self._stop(m, rec, STOPPED, "the fix is awaiting independent review; "
@@ -1829,7 +1922,7 @@ class Project:
                     rec.pop("fix_unreviewed", None)
                     rec.pop("review_findings", None)
                     self._save()
-                    if m.preview:
+                    if m.preview and not self.visual_review:
                         problem = self._preview(m, rec, Path(rec["attempts"][-1]["run_dir"]))
                         if problem:
                             return self._stop(m, rec, STOPPED, problem)
@@ -1844,7 +1937,7 @@ class Project:
             if self.max_cost is not None and self.state["spent_usd"] >= self.max_cost:
                 return self._stop(m, rec, OVER_BUDGET, f"spent ${self.state['spent_usd']:.2f} "
                                   f"of the ${self.max_cost:.2f} budget")
-            if self.max_cost is not None and self.state.get("cost_unknown"):
+            if self.max_cost is not None and self._unknown_spend():
                 return self._stop(m, rec, OVER_BUDGET, "some earlier cost is not fully known, "
                                   "so the budget cannot be enforced; raise --max-cost or drop "
                                   "it to continue")
@@ -1855,7 +1948,10 @@ class Project:
                 cap = left if base_cfg.max_cost_usd is None else min(left, base_cfg.max_cost_usd)
                 cfg = dataclasses.replace(base_cfg, max_cost_usd=cap)
             fingerprint = _git_fingerprint(self.ws)
-            rec["running"] = {"attempt": attempt, "run_dir": str(run_dir)}
+            if (failure and not cut_short) or findings:
+                cfg = dataclasses.replace(cfg, skills=project_skills(
+                    skills, self.plan.kind, m.task, debugging=True))
+            rec["running"] = {"attempt": attempt, "run_dir": str(run_dir), "skills": cfg.skills}
             self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
             self._save()
             env = self.env_factory(self.ws)
@@ -1875,7 +1971,8 @@ class Project:
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
                                 echo=self.echo, end_status=False,
-                                approval_callback=self._approve).run(prompt)
+                                attachments=self.brief.images,
+                                approval_callback=self._approve).run(self.brief.prompt() + prompt)
                 except KeyboardInterrupt:
                     return self._stop(m, rec, STOPPED, "interrupted")
                 except Exception as e:  # keep the state resumable whatever broke
@@ -1980,7 +2077,7 @@ class Project:
                     self.log(f"  the fix for the last review's {n} finding(s) was checked by the "
                              "done-check only; look at it yourself")
                 rec.pop("pending_review", None)
-                if m.preview:
+                if m.preview and not self.visual_review:
                     problem = self._preview(m, rec, run_dir)
                     if problem:
                         return self._stop(m, rec, STOPPED, problem)
@@ -2042,7 +2139,9 @@ class Project:
         git(self.ws, "read-tree", tree)
         git(self.ws, "checkout-index", "-a", "-f")
         git(self.ws, "clean", "-fdq")
-        files = sorted(p.name for p in out_dir.iterdir() if p.is_file())
+        if out_dir.is_symlink() or not out_dir.is_dir():
+            return "the preview command removed or replaced its output directory"
+        files = sorted(p.name for p in out_dir.iterdir() if not p.is_symlink() and p.is_file())
         rec["preview"] = {"dir": str(out_dir), "exit": code, "files": files,
                           "output": output[-TAIL:]}
         self.log(f"  preview: {len(files)} files in {out_dir}" if files
@@ -2054,9 +2153,17 @@ class Project:
                 base_cfg: HarnessConfig, again: bool = False) -> tuple[int | None, str | None]:
         """Have a fresh agent check work that passed: (a stop code, or findings to fix first)."""
         if self.max_cost is not None and (self.state["spent_usd"] >= self.max_cost
-                                          or self.state.get("cost_unknown")):
+                                          or self._unknown_spend()):
+            if self.require_clean_review:
+                stage(self.ws)
+                rec["pending_review"] = git(self.ws, "write-tree").stdout.strip()
+                if self.visual_review and m.preview:
+                    rec["needs_visual_review"] = True
             rec.setdefault("reviews", []).append({"skipped": "budget"})
             rec["cut_short"] = "the budget ran out before the review"
+            if self.session_max_cost is not None:
+                return self._stop(m, rec, OVER_BUDGET, "review paused because the run budget "
+                                  "is spent or usage is incomplete. Resume with a new budget"), None
             return self._stop(m, rec, STOPPED, "the budget is spent before this milestone's "
                               "review, and nothing is committed unreviewed; raise --max-cost and "
                               "run the same command again (or pass --no-review). Work so far is "
@@ -2065,6 +2172,24 @@ class Project:
         tree = git(self.ws, "write-tree").stdout.strip()  # the builder's work, exactly
         stat = git(self.ws, "diff", "--cached", "--stat", base).stdout
         run_dir = _fresh_dir(self.out / f"{i + 1:02d}-{m.id}", "review")
+        screenshots = []
+        if self.require_clean_review:
+            rec["pending_review"] = tree
+        if self.visual_review and m.preview:
+            from .media import preview_images
+
+            rec["needs_visual_review"] = True
+            self._save()
+            problem = self._preview(m, rec, run_dir)
+            if problem:
+                return self._stop(m, rec, STOPPED, problem), None
+            try:
+                if rec["preview"]["exit"] != 0:
+                    raise ValueError("preview command failed")
+                screenshots = preview_images(run_dir / "preview")
+            except (ValueError, OSError) as e:
+                return self._stop(m, rec, STOPPED, f"visual review paused: {e}"), None
+        names = tuple(image["name"] for image in screenshots)
         cfg = base_cfg
         if self.max_cost is not None:
             left = self.max_cost - self.state["spent_usd"]
@@ -2083,8 +2208,18 @@ class Project:
         failed = None
         try:
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
+            if names:
+                ask += ("\n\nReview the rendered UI. After any reference images come these current "
+                        f"screenshots in order: {json.dumps(names)}. Inspect each viewport for "
+                        "clipping, typography, layout balance, copy density, missing assets, "
+                        "hierarchy and compliance with the brief. Cite visible evidence by file "
+                        "and region for blockers. Check motion in code or tests. A still cannot "
+                        "prove motion. Include a visual object in the verdict JSON mapping each "
+                        "exact screenshot filename to a concrete observation about its layout.")
             res = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
-                        echo=self.echo, end_status=False, approval_callback=self._approve).run(ask)
+                        attachments=self.brief.images + screenshots, echo=self.echo,
+                        end_status=False, approval_callback=self._approve).run(
+                            self.brief.prompt() + ask)
         except KeyboardInterrupt:
             failed = "interrupted"
         except Exception as e:
@@ -2099,11 +2234,13 @@ class Project:
         if not back:  # kept, counted: the next run looks at the tree before anything is built on it
             rec["running"]["charged"] = True
             problem = problem or "the builder's work could not be put back after the review"
-        if res.cost_usd is None or not getattr(res, "cost_complete", True):
-            self.state["cost_unknown"] = True
-        self.state["spent_usd"] = self.state["spent_usd"] + (res.cost_usd or 0.0)
+        self._record_cost(res)
         entry = {"run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
                  "cost_usd": res.cost_usd, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if names:
+            entry["screenshots"] = list(names)
+        if self.state.get("brief_id"):
+            entry["brief_id"] = self.state["brief_id"]
         rec.setdefault("reviews", []).append(entry)
         if back:
             rec.pop("running", None)
@@ -2131,9 +2268,14 @@ class Project:
             return self._stop(m, rec, STOPPED, "the model backend failed during the review "
                               f"({(res.error or '')[:200]}); run the same command again. Work so "
                               "far is kept in the working tree"), None
-        blocking, later, readable = parse_review(res.final_text)
+        evidence = {}
+        blocking, later, readable = parse_review(
+            res.final_text, screenshots=names, evidence=evidence)
+        if evidence:
+            entry["visual"] = evidence
         if res.stop_reason != "completed" or not readable:
             why = (f"it ended with {res.stop_reason}" if res.stop_reason != "completed"
+                   else "missing findings or screenshot observations" if names
                    else "its reply had no findings list")
             entry["unusable"] = why
             self.log(f"  review: not usable ({why}); see {run_dir}")
@@ -2145,6 +2287,9 @@ class Project:
                               "and nothing is committed unreviewed; run the same command again "
                               "to review once more, or pass --no-review. Work so far is kept in "
                               "the working tree"), None
+        rec.pop("pending_review", None)
+        if not blocking:
+            rec.pop("needs_visual_review", None)
         entry.update(blocking=blocking, later=later)
         spent = "n/a" if res.cost_usd is None else f"${res.cost_usd:.3f}"
         self.log(f"  review: {len(blocking)} to fix now, {len(later)} left for you ({spent})")
@@ -2339,13 +2484,15 @@ class Project:
 
     def _charge(self, rec: dict[str, Any], res: Any, run_dir: Path) -> None:
         """Record the attempt and its cost the moment the agent returns, before any guard."""
-        if res.cost_usd is None or not getattr(res, "cost_complete", True):
-            self.state["cost_unknown"] = True
-        self.state["spent_usd"] = self.state["spent_usd"] + (res.cost_usd or 0.0)
+        self._record_cost(res)
         rec["attempts"].append({
             "run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
             "cost_usd": res.cost_usd, "passed": False, "verdict": UNCHECKED,
             "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        if rec.get("running", {}).get("skills"):
+            rec["attempts"][-1]["skills"] = list(rec["running"]["skills"])
+        if self.state.get("brief_id"):
+            rec["attempts"][-1]["brief_id"] = self.state["brief_id"]
         rec.pop("running", None)  # with its charge, never before it
         self._save()
 

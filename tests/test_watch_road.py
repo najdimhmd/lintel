@@ -455,3 +455,27 @@ def test_a_build_that_fails_only_its_final_check_says_so(tmp_path):
     leg = listed["roads"][0]["phases"][0]["legs"][0]
     assert (leg["status"], leg["gate"], leg["passed"]) == ("failed", "failed", 2)
     assert "gate" not in listed["projects"][0]
+
+
+def test_partial_road_tracks_an_active_unlisted_build_without_inflating_totals(series):
+    base, plans = series
+    build(base, "app-b", plans / "b.toml", {"b1": "passed", "b2": "passed", "b3": "passed"})
+    idle = data.listing(base)["roads"][0]
+    assert idle["status"] == "partial"
+    extra = build(base, "extra", plan(plans, "extra.toml", "new"), {})
+    beat = extra / data.ALIVE
+    beat.write_text("{}")
+    active = data.listing(base)["roads"][0]
+    assert active["status"] == "running" and active["active_extra"]["id"] == "extra"
+    assert (active["passed"], active["spent"]) == (idle["passed"], idle["spent"])
+    beat.unlink()
+    assert data.listing(base)["roads"][0]["status"] == "partial"
+
+
+def test_active_build_wins_over_a_newer_inactive_copy(series):
+    base, plans = series
+    (base / "app-b" / data.ALIVE).write_text("{}")
+    build(base, "new-copy", plans / "b.toml", {})
+    road = data.listing(base)["roads"][0]
+    assert road["status"] == "running"
+    assert road["phases"][1]["legs"][1]["build"] == "app-b"

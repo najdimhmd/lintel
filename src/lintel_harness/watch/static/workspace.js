@@ -96,6 +96,7 @@
   }
   async function choose(id) {
     if (projectId) { location.href = "/logs?session=" + id; return; }
+    if (sid !== id) resetProjectOptions();
     await saveDraft().catch(() => {}); sid = id; state = null; version = ""; resetRun();
     history.replaceState(null, "", (logs ? "/logs" : "/workspace") + "?session=" + sid);
     await restoreDraft(); await refresh(); sidebar();
@@ -124,6 +125,11 @@
         const button = el("button", "Copy"); button.onclick = handle(() => copy(message.text));
         meta.append(el("strong", message.role === "user" ? "You" : "Assistant"), el("span", message.status), button);
         box.append(meta, el("div", message.text, "message-text"));
+        if (message.project_id) {
+          const link = el("a", "Open milestone workshop ↗", "file");
+          link.href = "/p/" + encodeURIComponent(message.project_id);
+          box.append(link);
+        }
         for (const file of message.attachments || []) {
           const link = el("a", file.name, "file"); link.href = route("/attachments/" + encodeURIComponent(file.file)); link.target = "_blank"; link.rel = "noopener";
           if (file.type.startsWith("image/")) { const image = el("img"); image.src = link.href; image.alt = file.name; link.prepend(image); } box.append(link);
@@ -139,7 +145,7 @@
     const userRuns = next.messages.filter(m => m.role === "user");
     const known = userRuns.filter(m => m.result?.cost_usd != null);
     const total = known.reduce((sum, m) => sum + m.result.cost_usd, 0);
-    const missing = userRuns.some(m => m.status === "completed" && (!m.result || m.result.cost_complete === false || m.result.cost_usd == null));
+    const missing = userRuns.some(m => !["queued", "running", "cancelled"].includes(m.status) && (!m.result || m.result.cost_complete === false || m.result.cost_usd == null));
     $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "No recorded cost yet";
     $("spend").title = "API-equivalent estimate. Subscription cost is not an invoice. Running work may not be included yet.";
     if (document.activeElement !== $("preview-url")) $("preview-url").value = next.preview || "";
@@ -294,8 +300,20 @@
     if (name === "changes") changes().catch(error => notice(error.message));
     if (name === "workspace") drawWorker();
   }
+  function resetProjectOptions() {
+    delete options.visual_review;
+    delete options.clear_brief;
+    delete options.review_rounds;
+  }
+  $("mode").onchange = () => {
+    $("project-controls").hidden = $("project-controls").disabled = $("mode").value !== "project";
+  };
   function optionsForm() {
     for (const [id, key] of [["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
+    $("mode").onchange();
+    $("review-rounds").value = options.review_rounds ?? 2;
+    $("visual-review").checked = !!options.visual_review;
+    $("clear-brief").checked = !!options.clear_brief;
     $("skills").replaceChildren(el("legend", "Optional task guidance"), ...skills.map(skill => {
       const label = el("label"), input = el("input"); input.type = "checkbox"; input.value = skill.name; input.checked = options.skills.includes(skill.name); label.append(input, el("span", skill.name + " — " + skill.description)); return label;
     }));
@@ -308,7 +326,13 @@
   $("options-button").onclick = () => { optionsForm(); $("options-dialog").showModal(); };
   $("options-form").onsubmit = handle(async event => {
     event.preventDefault(); options = {provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
-    localStorage.setItem("lintel.workspace.options", JSON.stringify(options)); requestId = uid(); await saveDraft(); $("options-dialog").close(); notice("Options saved for the next message.");
+    localStorage.setItem("lintel.workspace.options", JSON.stringify(options));
+    if (options.mode === "project") {
+      options.review_rounds = Number($("review-rounds").value);
+      options.visual_review = $("visual-review").checked;
+      options.clear_brief = $("clear-brief").checked;
+    }
+    requestId = uid(); await saveDraft(); $("options-dialog").close(); notice("Options saved for the next message.");
   });
   $("composer").onsubmit = handle(async event => {
     event.preventDefault(); if (busy || attached) return;
@@ -318,6 +342,7 @@
     try {
       await saveDraft(); const currentSid = sid;
       await api(route("/messages"), {request_id: requestId, prompt: $("prompt").value, attachments: draft, options});
+      resetProjectOptions();
       if (currentSid === sid) { $("prompt").value = ""; draft = []; requestId = uid(); drawAttachments(); await saveDraft(); notice(""); await refresh(); }
     } finally { busy = false; $("send").disabled = false; }
   });
