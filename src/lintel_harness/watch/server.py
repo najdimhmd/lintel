@@ -219,6 +219,16 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = studio.create(body)
                 elif parts == ["api", "workspace", "models"]:
                     result = catalog.discover(body)
+                elif parts == ["api", "workspace", "folders"]:
+                    paths = body.get("paths")
+                    if (not isinstance(paths, list) or len(paths) > 500
+                            or not all(isinstance(p, str) and p for p in paths)):
+                        raise ValueError("Expected up to 500 folder names.")
+                    result = {}
+                    for name in paths:
+                        folder = Path(name).expanduser()
+                        result[name] = {"exists": folder.is_dir(),
+                                        "worktree": (folder / ".git").is_file()}
                 elif parts == ["api", "workspace", "wizard"]:
                     from ..planner import Planner
 

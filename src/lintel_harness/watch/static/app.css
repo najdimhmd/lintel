@@ -1185,6 +1185,11 @@ html[data-desktop=mac]:root { --header-height:48px }
 .sidebar #sessions .reminders>div>button:last-child {width:36px;min-width:36px;justify-content:center}
 .reminders small {display:block;color:var(--mut)}
 .chat-groups {font:13px/1.45 var(--sans);overflow-wrap:anywhere}
+.project-pins {display:grid;min-width:0;gap:3px}
+.project-pins button {display:flex;align-items:center;gap:6px;padding:6px;border:0;background:none;text-align:left;font:13px var(--sans);color:var(--ink);overflow-wrap:anywhere}
+.project-pins button:is(:hover,[aria-pressed=true]) {background:var(--panel2);border-radius:8px}
+.project-pins small {color:var(--mut);margin-left:auto;white-space:nowrap}
+.sidebar #sessions[hidden] {display:none}
 .chat-groups summary {cursor:pointer;color:var(--dim);padding:7px}
 .chat-groups input:not([type=checkbox]) {width:100%;min-width:0;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px}
 .chat-groups .group-selection {overflow:auto;max-height:190px}
