@@ -1,3 +1,4 @@
+import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
 import {recent,chat} from './Conversation'
@@ -176,7 +177,7 @@ export function startWorkspace() {
     $("watching").hidden = true; $("progress-strip").hidden = true; $("feed-title").textContent = "Activity"; $("follow").hidden = false;
     lastActivity = Date.now(); completedCalls = []; drawTrail();
     streamEpoch++; if (stream) stream.close(); stream = null; runKey = null; offset = 0; events = []; identities = new Set(); active.clear(); phase = "idle"; visible = 150;
-    $("activity").replaceChildren(); $("full-log").replaceChildren(); $("project-link").hidden = true;
+    activity.publish({rows:[]}); $("project-link").hidden = true;
   }
   function startStream() {
     if (!sid || !runKey) return;
@@ -231,8 +232,7 @@ export function startWorkspace() {
     if (epoch !== streamEpoch || (watchingId || state?.messages.find(m => m.id === runKey)?.project_id) !== pid) return;
     $("log-download").hidden = true;
     if (logs) {
-      const link = el("a", "Open project logs ↗"); link.href = "/logs?project=" + encodeURIComponent(pid);
-      $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."), link);
+      activity.publish({project:pid});
       return;
     }
     const path = "/logs?project=" + encodeURIComponent(pid);
@@ -257,12 +257,7 @@ export function startWorkspace() {
     if (signature !== projectVersion) {
       projectVersion = signature;
       $("feed-title").textContent = "Milestones"; $("follow").hidden = true;
-      $("activity").replaceChildren(...stones.map(stone => {
-        const row = el("div", null, "event milestone");
-        const label = stone.status === "running" ? stone.stage : stone.status;
-        row.append(el("span", stone.title || stone.id), el("small", label));
-        row.dataset.status = stone.status; return row;
-      }));
+      activity.publish({stones});
     }
     active.clear();
     const agent = project.agents?.[0];
@@ -401,36 +396,21 @@ export function startWorkspace() {
       : running ? "Last update " + Math.max(0, Math.floor((Date.now() - lastActivity) / 1000)) + "s ago"
       : last ? "Last event · " + last.type.replaceAll("_", " ") : "Tool activity will appear here.";
   }
-  function eventNode(record) {
-    const node = el("details", null, "event" + (record.is_error || /error|failed/.test(record.type) ? " error" : ""));
-    if (record.id) node.dataset.eventId = record.id;
-    const summary = el("summary"), time = record.time ? new Date(record.time * 1000).toLocaleTimeString() : "+" + Number(record.t || 0).toFixed(1) + "s";
-    summary.append(el("time", time), el("span", record.type.replaceAll("_", " "), "kind"), el("span", String(describe(record)).slice(0, 180), "description"));
-    node.append(summary);
-    node.addEventListener("toggle", () => {
-      if (node.open && !node.querySelector("pre")) node.append(el("pre", JSON.stringify(record, null, 2)));
-    });
-    return node;
-  }
+  // Keys follow each recorded occurrence even when two events have identical text.
+  const eventKeys = new WeakMap();
+  let nextEventKey = 0;
   function filtered() {
     const query = logs && $("log-filter").value.toLowerCase();
     return query ? events.filter(e => JSON.stringify(e).toLowerCase().includes(query)) : events;
   }
-  let eventRows = new WeakMap();
   function drawEvents() {
     const target = logs ? $("full-log") : $("activity");
-    const list = filtered(), nextRows = new WeakMap();
+    const list = filtered();
     const rows = list.slice(logs ? -visible : -100).map(record => {
-      const node = eventRows.get(record) || eventNode(record);
-      nextRows.set(record, node);
-      return node;
+      if (!eventKeys.has(record)) eventKeys.set(record, ++nextEventKey);
+      return {record, key:eventKeys.get(record), description:String(describe(record)).slice(0,180)};
     });
-    eventRows = nextRows;
-    const keep = new Set(rows);
-    for (const child of Array.from(target.children)) if (!keep.has(child)) child.remove();
-    rows.forEach((row, i) => {
-      if (target.children[i] !== row) target.insertBefore(row, target.children[i] || null);
-    });
+    flushSync(()=>activity.publish({rows}));
     if (!logs && follow) target.scrollTop = target.scrollHeight;
     if (logs) {
       $("more-logs").hidden = list.length <= visible;

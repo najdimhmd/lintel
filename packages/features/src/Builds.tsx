@@ -1,3 +1,4 @@
+import { BuildIndex } from "./BuildIndex";
 import { Dialog } from "@overbuilt/ui";
 export function Builds() {
   return (
@@ -13,11 +14,22 @@ export function Builds() {
         </div>
       </header>
 
-      <main id="room">
-        <p className="empty" id="loading">
-          Reading the run folders.
-        </p>
-      </main>
+      {location.pathname === "/" ? (
+        <main id="room" className="home">
+          <div className="wall">
+            <BuildIndex />
+            <section className="nowband" aria-label="Working now" />
+            <div className="roads" />
+            <div className="projects" />
+          </div>
+        </main>
+      ) : (
+        <main id="room">
+          <p className="empty" id="loading">
+            Reading the run folders.
+          </p>
+        </main>
+      )}
       <p className="lost" id="lost" role="status" hidden>
         The watch server is not answering. Trying again.
       </p>

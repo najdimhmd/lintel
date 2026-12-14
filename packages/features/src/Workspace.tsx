@@ -1,3 +1,4 @@
+import { Activity } from "./Activity";
 import { Messages, Sessions, Projects } from "./Conversation";
 import { Dialog } from "@overbuilt/ui";
 function Sidebar() {
@@ -349,7 +350,9 @@ function Workshop() {
           Following live
         </button>
       </div>
-      <div id="activity" aria-label="Recent recorded events"></div>
+      <div id="activity" aria-label="Recent recorded events">
+        <Activity />
+      </div>
     </div>
   );
 }
@@ -427,7 +430,9 @@ function Logs() {
         Events are keyed by recorded identity. Repeated tool calls remain
         separate.
       </p>
-      <div id="full-log"></div>
+      <div id="full-log">
+        <Activity logs />
+      </div>
       <button id="more-logs" hidden>
         Show more
       </button>

@@ -112,7 +112,7 @@ import {ICON} from '@overbuilt/icons'
     return el;
   }
   function fill(el) { el.textContent = ""; for (var i = 1; i < arguments.length; i++) add(el, arguments[i]); return el; }
-  function readableName(value) {
+  export function readableName(value) {
     var text = String(value || "").replace(/[-_]+/g, " ").trim();
     return text ? text[0].toUpperCase() + text.slice(1) : "Untitled project";
   }
