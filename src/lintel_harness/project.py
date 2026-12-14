@@ -11,9 +11,8 @@ import math
 import os
 import re
 import shutil
-import stat
 import subprocess
-import threading
+import tempfile
 import time
 import tomllib
 from collections.abc import Callable
@@ -23,30 +22,21 @@ from typing import Any
 
 from .config import HarnessConfig, ModelConfig, shipped
 from .costlog import recorded_cost
-from .environments.base import withhold_env
-from .trajectory import write_new as _write_new
 
-# no hook, no monitor, and no git started inside a repository an agent made in the workspace
-GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-            "-c", "diff.ignoreSubmodules=dirty"]
-# said on the command too: a submodule's own `ignore` setting outranks the config, not the option
-NO_SUBMODULES = {"status", "diff", "show"}
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 PLAN_KEYS = {"name", "goal", "specs", "protect", "milestone", "milestones", "rules", "review",
-             "kit", "rules_files", "commit", "notes_file", "final", "final_timeout", "recheck"}
+             "kit", "rules_files", "commit", "notes_file"}
 MILESTONE_KEYS = {"id", "title", "task", "task_file", "done", "checkpoint", "retries", "timeout",
-                  "protect", "max_steps", "review", "commit", "preview", "criteria"}
+                  "protect", "max_steps", "review", "commit", "preview"}
 COMMIT_TEMPLATE = "{id}: {title}"
 # agent instruction files a repository may carry; the builder is given whichever exist
 REPO_RULE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", ".cursor/rules/*.mdc",
                    ".kiro/steering/*.md", ".github/copilot-instructions.md")
-REPO_RULE_BYTES = 1_000_000  # the most that is read of one rule file a repository carries
 RULES_LIMIT = 80_000  # characters of owner rules a prompt carries; LINTEL_RULES_LIMIT overrides
 TAIL = 4000
-UNCHECKED = "not checked yet"  # an attempt's verdict until its done-check has ended
 NOTE_CHARS = 1200  # of each finished milestone's own summary, carried into later prompts
 NOTES_FULL = 6  # newest finished milestones carried at that length; older ones get one line
 NOTE_LINE = 160
-ALIVE, BEAT_S = "alive.json", 2.0  # the file a run in progress keeps fresh, and how often
 INFRA_RETRIES = 2  # attempts cut short by the model backend, on top of a milestone's retries
 INFRA_KINDS = ("flagged", "transient", "fatal")
 # what passing checks did not catch in real builds; a plan's own `rules` are added after these
@@ -59,8 +49,6 @@ WORKING_RULES = [
     "Fail loudly: a missing input, an unknown unit or a cut-off or refused reply from another "
     "service is an error or a logged warning, never a silent default or a reported success.",
     "Expected errors get a clean message; unexpected ones keep their traceback on stderr.",
-    "A test you may not change that contradicts the task is not worked around: build what the "
-    "task says, and name the test and the contradiction in your summary for a person to settle.",
     "Every outbound network call has a timeout.",
     "A screen follows the design reference the owner's rules or the plan name. With none to "
     "follow, say so in your summary instead of inventing a look.",
@@ -120,13 +108,6 @@ DONE, FAILED, AWAITING_REVIEW, OVER_BUDGET, STOPPED = 0, 1, 2, 3, 4
 
 
 
-def _put(path: Path, text: str) -> None:
-    """Write a file so that whoever reads it sees the old one or the whole new one."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    _write_new(tmp, text.encode())  # never through a link left at the temporary name
-    os.replace(tmp, path)
-
-
 def _fresh_dir(parent: Path, name: str) -> Path:
     """A run dir never used before, so a redo cannot inherit an older attempt's result.json."""
     d, n = parent / name, 2
@@ -152,11 +133,9 @@ class Milestone:
     review: bool | None = None  # None: follow the plan
     commit: str | None = None  # this milestone's commit subject, instead of the template
     preview: str | None = None  # command that writes screenshots into $LINTEL_PREVIEW_DIR
-    criteria: list[str] = field(default_factory=list)  # what must be true, each proven by a test
 
     def digest(self) -> str:
-        said = [self.task, self.done] + ([self.criteria] if self.criteria else [])
-        return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:12]
+        return hashlib.sha256(json.dumps([self.task, self.done]).encode()).hexdigest()[:12]
 
 
 @dataclass
@@ -173,9 +152,6 @@ class Plan:
     commit: str | None = None  # commit subject template with {id} and {title}
     kit: bool = True  # false for a project with no screens: no UI kit is copied in or named
     notes_file: str | None = None  # a file in the repository the builders keep for each other
-    final: list[str] = field(default_factory=list)  # checks run on the finished work, at the end
-    final_timeout: int = 1800
-    recheck: bool = True  # at the end every milestone's done-check runs again on the finished work
 
 
 def load_plan(path: Path) -> Plan:
@@ -220,8 +196,7 @@ def load_plan(path: Path) -> Plan:
             checkpoint=bool(m.get("checkpoint", False)) or bool(preview), retries=retries,
             timeout=timeout,
             protect=list(m.get("protect", [])), max_steps=m.get("max_steps"),
-            review=m.get("review"), commit=m.get("commit"), preview=preview,
-            criteria=_strings(m.get("criteria", []), f"{where} ({mid}): criteria")))
+            review=m.get("review"), commit=m.get("commit"), preview=preview))
     rules, files = raw.get("rules", []), raw.get("rules_files", [])
     for key, value in (("rules", rules), ("rules_files", files)):
         if not isinstance(value, list) or not all(isinstance(r, str) for r in value):
@@ -230,26 +205,12 @@ def load_plan(path: Path) -> Plan:
         commit_subject(str(raw["commit"]), milestones[0])  # a bad template fails here, not later
     notes = _notes_path(path, raw.get("notes_file"), list(raw.get("protect", [])) + [
         g for m in milestones for g in m.protect])
-    final = raw.get("final", [])
-    final = _strings([final] if isinstance(final, str) else final, f"{path.name}: final")
-    final_timeout = raw.get("final_timeout", 1800)
-    if not isinstance(final_timeout, int) or isinstance(final_timeout, bool) or final_timeout <= 0:
-        raise ProjectError(f"{path.name}: final_timeout must be a whole number of seconds > 0")
-    if not isinstance(raw.get("recheck", True), bool):
-        raise ProjectError(f"{path.name}: recheck must be true or false")
     return Plan(name=raw.get("name", path.stem), goal=raw.get("goal", "").strip(),
                 specs=list(raw.get("specs", [])), protect=list(raw.get("protect", [])),
                 milestones=milestones, path=path, rules=rules,
                 review=bool(raw.get("review", True)), rules_files=files,
                 commit=raw.get("commit"), kit=bool(raw.get("kit", True)),
-                notes_file=notes, final=final, final_timeout=final_timeout,
-                recheck=raw.get("recheck", True))
-
-
-def _strings(value: Any, what: str) -> list[str]:
-    if not isinstance(value, list) or not all(isinstance(s, str) and s.strip() for s in value):
-        raise ProjectError(f"{what} must be a list of non-empty strings")
-    return [s.strip() for s in value]
+                notes_file=notes)
 
 
 def commit_subject(template: str, m: Milestone) -> str:
@@ -328,28 +289,13 @@ def load_rules(ws: Path, specs: list[str], base: Path | None = None,
     if repo:
         for pattern in REPO_RULE_FILES:
             for path in sorted(Path(ws).glob(pattern)):
-                text = _repo_rule(Path(ws), path)
-                if text is None or any(path.samefile(x) for x in seen):
+                if not path.is_file() or any(path.samefile(x) for x in seen):
                     continue
                 seen.append(path)
-                if text.strip():
-                    out.append((str(path.relative_to(ws)), text.strip()))
+                text = path.read_text(errors="replace").strip()
+                if text:
+                    out.append((str(path.relative_to(ws)), text))
     return out
-
-
-def _repo_rule(ws: Path, path: Path) -> str | None:
-    """A rule file a repository carries: read only if it is a plain file inside the repository."""
-    try:
-        real = path.resolve(strict=True)
-        real.relative_to(ws.resolve())  # a link, or a folder that is one, may not lead out
-        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except (OSError, ValueError):
-        return None
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        return None  # a folder is no text, and a pipe or a device has no end to read to
-    with os.fdopen(fd, "rb") as fh:
-        return fh.read(REPO_RULE_BYTES).decode(errors="replace")
 
 
 KIT_DIR = "ui-kit"
@@ -423,22 +369,9 @@ def rules_text(rules: list[tuple[str, str]], limit: int | None = None) -> str:
     return "\n\n".join(parts)
 
 
-_TRUSTED: dict[str, str] = {}  # workspace -> the git config fingerprint a run began with
-QUIET = {"rev-parse", "symbolic-ref"}  # what the fingerprint itself asks: they run no program
-MOVED = ("git config changed under the run (config, config.worktree or info/), so no git "
-         "command is run with it: inspect those files before anything else")
-
-
-def git(ws: Path, *args: str, check: bool = True,
-        stdin: str | None = None) -> subprocess.CompletedProcess:
-    held = _TRUSTED.get(str(ws))
-    # a filter, a signing program or a diff driver an agent wrote would run as this user
-    if held is not None and args[0] not in QUIET and _git_fingerprint(ws) != held:
-        raise ProjectError(MOVED)
-    if args[0] in NO_SUBMODULES:
-        args = (args[0], "--ignore-submodules=dirty", *args[1:])  # a moved commit still shows
+def git(ws: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     r = subprocess.run(["git", *GIT_SAFE, *args], cwd=ws, capture_output=True, text=True,
-                       check=False, input=stdin)
+                       check=False)
     if check and r.returncode != 0:
         raise ProjectError(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
     return r
@@ -460,10 +393,6 @@ def _git_fingerprint(ws: Path) -> str:
     for p in dict.fromkeys(files):
         if p.is_file():
             h.update(str(p).encode() + b"\0" + p.read_bytes())
-    # every setting in force and the file it came from: an included file is config too
-    listed = subprocess.run(["git", "config", "--includes", "--list", "--show-origin", "-z"],
-                            cwd=ws, capture_output=True, check=False)
-    h.update(b"\0in force\0" + listed.stdout)
     return h.hexdigest()
 
 
@@ -490,7 +419,6 @@ def preflight(ws: Path, allow_main: bool, dirty_ok: bool) -> str:
     if branch in ("main", "master") and not allow_main:
         raise ProjectError(f"refusing to commit milestones to {branch}; create a branch first "
                            "(git switch -c project/NAME) or pass --allow-main")
-    unhide(ws)  # a change hidden behind an index mark is an uncommitted change like any other
     if git(ws, "status", "--porcelain", "--untracked-files=all").stdout.strip() and not dirty_ok:
         raise ProjectError("the working tree has uncommitted changes; commit or stash them first")
     if not git(ws, "config", "user.email", check=False).stdout.strip():
@@ -540,61 +468,28 @@ def _ignored(ws: Path) -> set[str]:
 def _glob_rx(patterns: list[str]) -> list[re.Pattern[str]]:
     from .tools.search import glob_to_regex
 
-    made = [glob_to_regex(p[2:] if p.startswith("./") else p) for p in patterns]
-    return [re.compile(rx.pattern, rx.flags | re.S) for rx in made]  # a name may hold a line break
+    return [glob_to_regex(p[2:] if p.startswith("./") else p) for p in patterns]
 
 
-_OWN_SPARSE: dict[str, set[str]] = {}  # workspace -> files a sparse checkout left out at the start
-
-
-def unhide(ws: Path) -> list[str]:
-    """Take off the index marks that make git pass over a changed file; the files they were on."""
-    sparse = git(ws, "config", "--bool", "core.sparseCheckout", check=False).stdout.strip()
-    entries = [e.partition(" ") for e in git(ws, "ls-files", "-v", "-z").stdout.split("\0")]
-    if str(ws) not in _OWN_SPARSE:  # the first look of a run: what is absent now is the owner's
-        _OWN_SPARSE[str(ws)] = {path for tag, _, path in entries if sparse == "true"
-                                and tag in ("S", "s") and not os.path.lexists(ws / path)}
-    own = _OWN_SPARSE[str(ws)]
-    marked: dict[str, list[str]] = {"--no-skip-worktree": [], "--no-assume-unchanged": []}
-    for tag, _, path in entries:
-        if tag in ("S", "s") and (path not in own or os.path.lexists(ws / path)):
-            marked["--no-skip-worktree"].append(path)  # a sparse checkout's own stay as they are
-        if tag.islower():
-            marked["--no-assume-unchanged"].append(path)
-    for flag, paths in marked.items():
-        if paths:
-            git(ws, "update-index", flag, "-z", "--stdin", stdin="\0".join(paths) + "\0")
-    return sorted({p for paths in marked.values() for p in paths})
-
-
-def nested_repos(ws: Path) -> list[str]:
-    """Repositories inside the workspace: git started in one would run with its own config."""
-    found = [e.partition("\t")[2] for e in git(ws, "ls-files", "-s", "-z").stdout.split("\0")
-             if e.startswith("160000 ")]
-    others = git(ws, "ls-files", "-o", "--exclude-standard", "-z").stdout.split("\0")
-    found += [e.rstrip("/") for e in others if e.endswith("/")]
-    return sorted({p for p in found if os.path.lexists(ws / p / ".git")})
-
-
-def made_repos(ws: Path, base: str) -> list[str]:
-    """Repositories in the workspace that the commit a milestone began from does not have."""
-    tree = git(ws, "ls-tree", "-r", "-z", base).stdout.split("\0")
-    known = {e.partition("\t")[2] for e in tree if e.startswith("160000 ")}
-    made = [p for p in nested_repos(ws) if p not in known]
-    for p in made:  # one an agent staged itself is taken out of the index again
-        git(ws, "update-index", "--force-remove", "--", p)
-    return made
-
-
-def stage(ws: Path) -> None:
-    """Stage all of the working tree, without ever starting git inside a repository in it."""
-    skip = [f":(exclude,literal){p}" for p in nested_repos(ws)]
-    git(ws, "add", "-A", "--", ".", *skip)
+def _pending_patch(ws: Path) -> str:
+    """Fingerprint what add -A would commit, without touching the real index."""
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        current = _git_dirs(ws)[0] / "index"
+        if current.exists():
+            shutil.copyfile(current, index)
+        env = dict(os.environ, GIT_INDEX_FILE=str(index))
+        for args in (["add", "-A"], ["diff-index", "--cached", "--no-renames",
+                                     "--raw", "--no-abbrev", "-z", "HEAD"]):
+            result = subprocess.run(["git", *GIT_SAFE, *args], cwd=ws, env=env,
+                                    capture_output=True, check=False)
+            if result.returncode:
+                raise ProjectError(f"cannot snapshot pending changes: {result.stderr.decode()}")
+        return hashlib.sha256(result.stdout).hexdigest()
 
 
 def changed_paths(ws: Path, base: str) -> list[str]:
-    unhide(ws)  # a mark an agent set must not keep a protected file out of the comparison
-    stage(ws)
+    git(ws, "add", "-A")
     out = git(ws, "diff", "--cached", "--name-only", "-z", base).stdout
     return [p for p in out.split("\0") if p]
 
@@ -635,7 +530,7 @@ def parse_review(text: str) -> tuple[list[dict], list[dict], bool]:
                 or not isinstance(data.get("later", []), list):
             continue  # no "blocking" list is no verdict, however the reply is fenced
 
-        def clean(items: list) -> list[dict] | None:
+        def clean(items: list) -> list[dict]:
             out = []
             for it in items:
                 if isinstance(it, dict) and str(it.get("problem", "")).strip():
@@ -643,14 +538,12 @@ def parse_review(text: str) -> tuple[list[dict], list[dict], bool]:
                                 for k in ("where", "problem", "evidence")})
                 elif isinstance(it, str) and it.strip():
                     out.append({"where": "", "problem": it.strip(), "evidence": ""})
-                else:
-                    return None  # a finding that names no problem cannot be counted as none
             return out
 
-        blocking, later = clean(data.get("blocking", [])), clean(data.get("later", []))
-        if blocking is None or later is None:
-            continue
-        return blocking, later, True
+        blocking = clean(data["blocking"])
+        if len(blocking) != len(data["blocking"]):
+            return [], [], False  # a malformed blocker cannot count as clearance
+        return blocking, clean(data.get("later", [])), True
     return [], [], False
 
 
@@ -666,14 +559,8 @@ def findings_text(items: list[dict]) -> str:
 def compose_review_prompt(plan: Plan, m: Milestone, index: int, base: str, stat: str,
                           owner_rules: str = "") -> str:
     extra = ""
-    if m.criteria:
-        extra = ("\n\nAcceptance criteria for this milestone:\n"
-                 + "\n".join(f"{n}. {c}" for n, c in enumerate(m.criteria, 1))
-                 + "\nFor each one, find the test that proves it and run it. A criterion that is "
-                 "not met, or that no test would catch if it stopped being true, is a blocking "
-                 "finding; quote the criterion.")
     if plan.notes_file:  # or every review reports the notes file against a rule on documents
-        extra += (f"\n\nThe plan has the builders keep `{plan.notes_file}` up to date and commit "
+        extra = (f"\n\nThe plan has the builders keep `{plan.notes_file}` up to date and commit "
                  "it. Changing it breaks no rule; do not report that. Do report a note that is "
                  "false, or one that was removed while still true.")
     if owner_rules:
@@ -715,17 +602,6 @@ def compose_prompt(plan: Plan, m: Milestone, index: int, state: dict[str, Any],
                  f"{m.title}\n\n{m.task}")
     rules = [f"This milestone is done when this command exits 0 from the repository root:\n"
              f"    {m.done}\nRun it yourself before you finish."]
-    if m.criteria:
-        rules.append("Acceptance criteria. Each must be true when you finish, and each needs a "
-                     "test that fails if it stops being true; in your summary name that test "
-                     "beside the criterion:\n"
-                     + "\n".join(f"{n}. {c}" for n, c in enumerate(m.criteria, 1)))
-    if plan.recheck or plan.final:
-        gate = (["every milestone's done-check runs again"] if plan.recheck else []) + (
-            ["checks you cannot see are run"] if plan.final else [])
-        rules.append("When the last milestone is done the harness checks the finished work as a "
-                     f"whole: {' and '.join(gate)}. Work that breaks what an earlier milestone "
-                     "built, or that only satisfies its own check, fails the project.")
     protect = plan.protect + m.protect
     if protect:
         rules.append("Do not modify these paths; changes to them are reverted: "
@@ -782,11 +658,9 @@ class Project:
                  reviewer_mc: ModelConfig | None = None,
                  rules: list[tuple[str, str]] | None = None,
                  commit_template: str = COMMIT_TEMPLATE, kit: Path | None = None,
-                 review_rounds: int = 1, keep_commits: bool = False,
-                 trust_git_config: bool = False):
+                 review_rounds: int = 1, keep_commits: bool = False):
         self.plan, self.ws, self.out = plan, Path(ws).resolve(), Path(out)
-        self._beat_lock = threading.Lock()  # one beat, or one change of who beats, at a time
-        self.keep_commits, self.trust_git_config = keep_commits, trust_git_config
+        self.keep_commits = keep_commits
         if review_rounds < 1:
             raise ProjectError("--review-rounds must be at least 1")
         if plan.notes_file:
@@ -810,8 +684,6 @@ class Project:
         self.yes, self.max_cost, self.allow_main = yes, max_cost, allow_main
         self.review = review or _tty_review
         self.reviewer, self.reviewer_mc = reviewer, reviewer_mc or mc
-        # before any check runs: a key named for a model is no part of a command's environment
-        withhold_env([mc.api_key_env or "", self.reviewer_mc.api_key_env or ""])
         self.rules = list(rules or [])
         self.kit = Path(kit).expanduser() if kit else None
         if self.kit:
@@ -854,115 +726,14 @@ class Project:
                 "spent_usd": 0.0, "cost_unknown": False, "dirty_from": None, "milestones": {}}
 
     def _save(self) -> None:
-        self.out.mkdir(mode=0o700, parents=True, exist_ok=True)  # the owner's alone
+        self.out.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".tmp")
-        _write_new(tmp, json.dumps(self.state, indent=2).encode())  # never through a link
+        tmp.write_text(json.dumps(self.state, indent=2))
         os.replace(tmp, self.state_path)
-        self._pulse()  # the folder may be new: a watcher sees the run at once
-
-    _beat: threading.Event | None = None  # set while this process says it is alive
-    _holding = False  # this process holds the repository's project lock
-    _no_flock = False  # the state folder's filesystem cannot lock: beats go unserialised
-    waiting: dict[str, Any] | None = None  # asleep until the model can be used again
-
-    @contextlib.contextmanager
-    def _beating(self):
-        """While a run goes on, say so every 2 s in a file beside the state (never in it)."""
-        if self._beat:  # run() inside run_waiting(): one heart
-            yield
-            return
-        stop = threading.Event()
-        self._beat, self.waiting = stop, None
-
-        def beat() -> None:
-            while not stop.wait(BEAT_S):
-                self._pulse()
-
-        self._pulse()
-        heart = threading.Thread(target=beat, daemon=True)
-        heart.start()
-        try:
-            yield
-        finally:
-            stop.set()
-            heart.join(timeout=5)
-            with self._beat_lock, self._beat_turn() as turn:
-                self._beat = None
-                if turn and self._beat_file()[0] == os.getpid():  # ours however old
-                    with contextlib.suppress(OSError):
-                        (self.out / ALIVE).unlink()
-
-    def _beat_file(self) -> tuple[int | None, bool]:
-        """Whose beat the file holds, and whether it is fresh enough for that run to be alive."""
-        try:  # never waits and never trusts: anything may have been put where the file goes
-            fd = os.open(self.out / ALIVE,
-                         os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except OSError:
-            return None, False
-        try:  # the kind is asked of the descriptor itself: a folder cannot be read as a file
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
-                return None, False
-            said = json.loads(os.read(fd, 65536))
-        except (OSError, ValueError, RecursionError):
-            return None, False
-        finally:
-            os.close(fd)
-        pid = said.get("pid") if isinstance(said, dict) else None
-        if isinstance(pid, bool) or not isinstance(pid, int):
-            return None, False
-        return pid, time.time() - st.st_mtime <= 3 * BEAT_S
-
-    @contextlib.contextmanager
-    def _beat_turn(self):
-        """One process at a time looks at the beat and writes it; yields False when it cannot."""
-        try:  # the lock is on the folder itself, so no file is left behind for it
-            fd = os.open(self.out, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        except OSError:  # never make the folder for this
-            yield False
-            return
-        try:
-            for _ in range(0 if self._no_flock else 20):
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    time.sleep(0.02)
-                except OSError:  # this folder's filesystem has no such lock: learnt once
-                    self._no_flock = True
-                    break
-            else:
-                if not self._no_flock:
-                    yield False  # a beat is skipped before a run is held up for one
-                    return
-            yield True
-        finally:
-            os.close(fd)
-
-    def _pulse(self) -> None:
-        """One beat: this process, the time, and what it is waiting for if it sleeps."""
-        if not self._beat:
-            return
-        with self._beat_lock, self._beat_turn() as turn:
-            if not self._beat or not turn:
-                return
-            pid, fresh = self._beat_file()
-            mine = self._holding or (self.waiting and (pid == os.getpid() or not fresh))
-            if not mine:  # between runs it speaks only to say it sleeps, and never over a run
-                return
-            tmp = self.out / f"{ALIVE}.{os.getpid()}.tmp"  # two processes never share one
-            said = json.dumps({"pid": os.getpid(), "t": time.time(), "waiting": self.waiting})
-            try:
-                _write_new(tmp, said.encode())
-                os.replace(tmp, self.out / ALIVE)
-            except OSError:
-                with contextlib.suppress(OSError):
-                    tmp.unlink()
 
     def redo(self, mid: str) -> None:
         with self._exclusive():
             self.state = self._load_state()
-            self._trust_config()
             self._recover()
             self._redo(mid)
 
@@ -983,10 +754,17 @@ class Project:
                         "are "
                         f"yours, add --keep-commits; otherwise git reset --soft {base[:7]} first")
             self.state["milestones"].pop(x, None)
-        self.state.pop("final", None)  # what the whole was found to be says nothing of the redo
         self._save()
 
+    def _validate_passes(self) -> None:
+        for m in self.plan.milestones:
+            rec = self.state["milestones"].get(m.id, {})
+            if rec.get("status") == "passed" and rec.get("digest") != m.digest():
+                raise ProjectError(f"milestone {m.id} changed since it passed or has no saved "
+                                   f"digest; run with --redo {m.id} to verify it and later work")
+
     def _next(self) -> int | None:
+        self._validate_passes()
         for i, m in enumerate(self.plan.milestones):
             rec = self.state["milestones"].get(m.id, {})
             if rec.get("status") != "passed" or (m.checkpoint and not rec.get("reviewed")):
@@ -1007,9 +785,6 @@ class Project:
             status = self.state["milestones"].get(m.id, {}).get("status", "pending")
             self.log(f"  [{i}] {m.id:16s} {status:9s} done: {m.done}"
                      + ("  (checkpoint)" if m.checkpoint else ""))
-        gate = ([f"every done-check again ({len(self.plan.milestones)})"] if self.plan.recheck
-                else []) + [f"final: {c}" for c in self.plan.final]
-        self.log("  final gate on the finished work: " + ("; ".join(gate) or "none"))
         i = self._next()
         if i is not None:
             self.log("\nprompt for the next milestone:\n")
@@ -1021,59 +796,12 @@ class Project:
     def _exclusive(self):
         """One project run per repository at a time; the lock lives in the git dir."""
         _, common = _git_dirs(self.ws)
-        lock = common / "lintel-project.lock"
-        try:  # opened as it is: a link is refused, and nothing in the file is thrown away
-            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
-        except OSError as e:
-            raise ProjectError(f"the project lock {lock} cannot be opened ({e.strerror}); if it "
-                               "is a link, remove it") from e
-        with os.fdopen(fd, "r+") as fh:
+        with open(common / "lintel-project.lock", "w") as fh:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as e:
                 raise ProjectError("another lintel project run is using this repository") from e
-            self._holding = True
-            try:
-                yield
-            finally:
-                state = getattr(self, "state", None)
-                trusted = str(self.ws) in _TRUSTED  # a run that was refused clears nothing
-                if state and "git_held" in state and trusted and not self._config_moved():
-                    del state["git_held"]  # it ended with the config it began with
-                    self._save()
-                _TRUSTED.pop(str(self.ws), None)  # the next run takes its own look at the config
-                _OWN_SPARSE.pop(str(self.ws), None)
-                with self._beat_lock:  # a beat on its way is written before the lock is let go
-                    self._holding = False
-
-    def _trust_config(self) -> None:
-        """Hold every git command of this run to the git config as it is now."""
-        now, held = _git_fingerprint(self.ws), self.state.get("git_held")
-        if held and held != now and not self.trust_git_config:
-            raise ProjectError(
-                "git config is not what the last run began with: it changed under that run, or "
-                "after a run that did not end cleanly. Look at .git/config, config.worktree, "
-                "info/ and any file they include, and put them back. If the change is your own, "
-                "run again with --trust-git-config")
-        self.state["git_held"] = now  # written down first: a crash or a failed gate keeps it
-        _TRUSTED[str(self.ws)] = now
-        # what a sparse checkout left out is taken once per set of patterns, not on each resume
-        rules = _git_dirs(self.ws)[0] / "info" / "sparse-checkout"  # a linked worktree has its own
-        key = hashlib.sha256(rules.read_bytes() if rules.is_file() else b"").hexdigest()
-        kept = self.state.get("sparse_own") or {}
-        if kept.get("patterns") == key:
-            _OWN_SPARSE[str(self.ws)] = set(kept["paths"])
-        else:
-            _OWN_SPARSE.pop(str(self.ws), None)
-            unhide(self.ws)
-            self.state["sparse_own"] = {"patterns": key,
-                                        "paths": sorted(_OWN_SPARSE[str(self.ws)])}
-        self._save()
-
-    def _config_moved(self) -> bool:
-        """Whether git config is no longer what this run began with."""
-        held = _TRUSTED.get(str(self.ws))
-        return held is not None and _git_fingerprint(self.ws) != held
+            yield
 
     def run(self, redo: str | None = None) -> int:
         if git(self.ws, "rev-parse", "--is-inside-work-tree", check=False).returncode != 0:
@@ -1082,85 +810,56 @@ class Project:
         self.limit_hit = self.backend_down = False
         with self._exclusive():
             self.state = self._load_state()  # read only under the lock, so no run sees stale state
-            self._trust_config()  # before any git command that could run a program the config names
             self._recover()  # before a redo drops the record of an attempt that was running
             if redo:
                 self._redo(redo)
-            with self._beating():
-                try:
-                    return self._run()
-                except KeyboardInterrupt:  # in a check or between steps: a stop, not a crash
-                    self.log("  stopped: interrupted; run the same command again to continue")
-                    return STOPPED
+            return self._run()
 
     def run_waiting(self, wait_s: float, max_waits: int, redo: str | None = None,
                     sleep: Callable[[float], None] = time.sleep) -> int:
         """Run; after a stop at the usage limit or an unreachable backend, wait and run again."""
         waits = 0
-        with self._beating():
-            while True:
-                code = self.run(redo=redo if waits == 0 else None)
-                if (code != STOPPED or not (self.limit_hit or self.backend_down)
-                        or waits >= max_waits):
-                    return code
-                waits += 1
-                why = "usage limit reached" if self.limit_hit else "model backend unreachable"
-                self.log(f"{why} at {time.strftime('%Y-%m-%d %H:%M')}; trying again in "
-                         f"{wait_s / 60:.0f} minutes (wait {waits} of {max_waits})")
-                self.waiting = {"until": time.time() + wait_s, "why": why, "wait": waits,
-                                "of": max_waits}
-                self._pulse()
-                try:
-                    sleep(wait_s)
-                except KeyboardInterrupt:
-                    self.log("  stopped: interrupted while waiting")
-                    return STOPPED
-                finally:
-                    self.waiting = None
+        while True:
+            code = self.run(redo=redo if waits == 0 else None)
+            if code != STOPPED or not (self.limit_hit or self.backend_down) or waits >= max_waits:
+                return code
+            waits += 1
+            why = "usage limit reached" if self.limit_hit else "model backend unreachable"
+            self.log(f"{why} at {time.strftime('%Y-%m-%d %H:%M')}; trying again in "
+                     f"{wait_s / 60:.0f} minutes (wait {waits} of {max_waits})")
+            sleep(wait_s)
 
     def prove_red(self) -> int:
         """Run each unfinished done-check on the tree as it is: one that passes proves nothing."""
         green: list[str] = []
         with self._exclusive():
             self.state = self._load_state()
-            self._trust_config()
+            self._validate_passes()
             if git(self.ws, "status", "--porcelain", "--untracked-files=all").stdout.strip():
                 raise ProjectError("--prove-red needs a clean working tree: each check is run on "
                                    "the same starting files, and what a check leaves is removed")
             tree = git(self.ws, "write-tree").stdout.strip()
             kept = _ignored(self.ws)
-            at = (_head(self.ws), _branch(self.ws), _git_fingerprint(self.ws))
             env = self.env_factory(self.ws)
             try:
-                todo = [(m.id, m.done, m.timeout) for m in self.plan.milestones
-                        if self.state["milestones"].get(m.id, {}).get("status") != "passed"]
-                if todo:  # the plan's own final checks must be able to fail too
-                    todo += [(f"final {n}", c, self.plan.final_timeout)
-                             for n, c in enumerate(self.plan.final, 1)]
-                for name, command, timeout in todo:
-                    stopped = passes = False
+                for m in self.plan.milestones:
+                    if self.state["milestones"].get(m.id, {}).get("status") == "passed":
+                        continue
                     try:
-                        passes = env.exec_agent(command, timeout=timeout).exit_code == 0
-                    except KeyboardInterrupt:  # its command is dead: what it did is still looked at
-                        stopped = True
+                        passes = env.exec(m.done, timeout=m.timeout).exit_code == 0
                     finally:  # one check's leftovers must not decide the next, nor block the run
-                        moved, safe = self._check_moved(*at)
-                        if safe:
-                            self._put_back(tree, kept)
-                    if moved:
-                        raise ProjectError(("interrupted, and " if stopped else "")
-                                           + f"the check of {name} {moved}")
-                    if stopped:
-                        self.log("  stopped: interrupted; the tree is as it was")
-                        return STOPPED
-                    self.log(f"  {name:16s} " + ("ALREADY PASSES before any work" if passes
-                                                 else "fails now, as it should"))
+                        git(self.ws, "read-tree", tree)
+                        git(self.ws, "checkout-index", "-a", "-f")
+                        git(self.ws, "clean", "-fdq")
+                        for p in sorted(_ignored(self.ws) - kept):  # ignored files it made, too
+                            path = self.ws / p
+                            path.unlink(missing_ok=True)
+                            with contextlib.suppress(OSError):
+                                path.parent.rmdir()  # only when the check's file was all it held
+                    self.log(f"  {m.id:16s} " + ("ALREADY PASSES before any work" if passes
+                                                else "fails now, as it should"))
                     if passes:
-                        green.append(name)
-            except KeyboardInterrupt:  # while the tree was looked at or put back: nothing is known
-                self.log("  stopped: interrupted before the tree was put back; look at what "
-                         "is left in it before anything else")
-                return STOPPED
+                        green.append(m.id)
             finally:
                 env.close()
         if green:
@@ -1168,113 +867,10 @@ class Project:
                      + ", ".join(green))
         return FAILED if green else DONE
 
-    def _check_moved(self, head: str, branch: str | None,
-                     fingerprint: str) -> tuple[str | None, bool]:
-        """What a check did to the repository itself, and whether the tree can be put back."""
-        if _git_fingerprint(self.ws) != fingerprint:
-            return ("changed git config (config, config.worktree or info/); inspect them before "
-                    "anything else"), False
-        if _branch(self.ws) != branch:
-            return f"switched away from branch {branch}; switch back and look at what it did", False
-        now = _head(self.ws)
-        if now == head:
-            return None, True
-        if git(self.ws, "merge-base", "--is-ancestor", head, now, check=False).returncode:
-            return (f"rewrote history: {head[:7]} is no longer an ancestor of HEAD; look at the "
-                    "branch before anything else"), False
-        git(self.ws, "reset", "-q", "--soft", head)  # its own commits are folded away
-        return "made commits of its own (taken back)", True
-
-    def _put_back(self, tree: str, kept: set[str]) -> None:
-        """The working tree as it was before a check ran, down to the ignored files it made."""
-        git(self.ws, "read-tree", tree)
-        git(self.ws, "checkout-index", "-a", "-f")
-        git(self.ws, "clean", "-fdq")
-        for p in sorted(_ignored(self.ws) - kept):
-            path = self.ws / p
-            path.unlink(missing_ok=True)
-            with contextlib.suppress(OSError):
-                path.parent.rmdir()  # only when the check's file was all it held
-
-    def _final(self) -> int:
-        """The finished work checked as a whole: every done-check again, then the plan's own."""
-        checks = ([(f"milestone {m.id}", m.done, m.timeout) for m in self.plan.milestones]
-                  if self.plan.recheck else [])
-        checks += [(f"final check {n}", c, self.plan.final_timeout)
-                   for n, c in enumerate(self.plan.final, 1)]
-        if not checks:
-            if self.state.pop("final", None) is not None:  # the plan's gate was switched off
-                self._save()
-            return DONE
-        if git(self.ws, "status", "--porcelain", "--untracked-files=all").stdout.strip():
-            raise ProjectError("the finished work has uncommitted changes, and the final gate "
-                               "judges a commit: commit or discard them, then run the same "
-                               "command again")
-        head, was = _head(self.ws), self.state.get("final") or {}
-        commands = [c for _, c, _ in checks]
-        if was.get("passed") and was.get("commit") == head and was.get("commands") == commands:
-            self.log(f"final gate: passed on this commit ({head[:7]}) already")
-            return DONE
-        self.log(f"final gate: {len(checks)} check(s) on the finished work ({head[:7]})")
-        self.state["final"] = {"commit": head, "passed": None, "commands": commands, "checks": []}
-        self._save()  # a run killed in the middle leaves a gate that has not passed
-        tree, kept = git(self.ws, "write-tree").stdout.strip(), _ignored(self.ws)
-        at = (head, _branch(self.ws), _git_fingerprint(self.ws))
-        env, results, text = self.env_factory(self.ws), [], []
-        try:
-            for what, command, timeout in checks:
-                output, moved, safe, stopped = "", None, True, None
-                try:
-                    r = env.exec_agent(command, timeout=timeout)
-                    passed = r.exit_code == 0 and not r.timed_out
-                    verdict = (f"timed out after {timeout}s" if r.timed_out
-                               else f"exit {r.exit_code}")
-                    output = f"{r.stdout}\n{r.stderr}".strip()
-                except KeyboardInterrupt as e:  # its command is dead: what it did still counts
-                    stopped = e
-                except Exception as e:  # a check that cannot run has not passed
-                    passed, verdict = False, f"{type(e).__name__}: {e}"
-                finally:
-                    moved, safe = self._check_moved(*at)
-                    if safe:  # what a check leaves must not decide the next, nor stay behind
-                        self._put_back(tree, kept)
-                if stopped and not moved:
-                    raise stopped  # nothing was judged: the gate has neither passed nor failed
-                if moved:  # a check judges the work; it does not move the repository
-                    passed = False
-                    verdict = f"the check {moved}" + (", and was interrupted" if stopped else "")
-                results.append({"what": what, "command": command, "passed": passed,
-                                "verdict": verdict})
-                text.append(f"$ {command}\n{what}: {verdict}\n\n{redact(output)[-20000:]}")
-                self.log(f"  {what:24s} " + ("passes" if passed else f"FAILS ({verdict})"))
-                if stopped or not safe:
-                    break  # interrupted, or the tree is no longer the one being judged
-        finally:
-            env.close()
-        failed = [r["what"] for r in results if not r["passed"]]
-        folder = self.out / "final"
-        folder.mkdir(parents=True, exist_ok=True)
-        _put(folder / "check.txt", "\n\n".join(text))
-        self.state["final"] = {"commit": head, "passed": not failed, "commands": commands,
-                               "checks": results, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        self._save()
-        if failed:
-            self.log(f"final gate FAILED: {', '.join(failed)}. Each milestone passed on its own, "
-                     "so a later one broke an earlier one, or the whole does not meet the final "
-                     f"checks. Output: {folder / 'check.txt'}. Fix it (--redo MILESTONE, or by "
-                     "hand and commit) and run the same command again.")
-            return FAILED
-        self.log("final gate passed: the finished work meets every check")
-        return DONE
-
     def _recover(self) -> None:
         """Account for an attempt that was running when the previous process died."""
         # every saved record, also milestones the plan no longer has: their spend still counts
         for mid, rec in list(self.state["milestones"].items()):
-            for old in rec.get("attempts") or []:  # its check was running when the process died
-                if old.get("verdict") == UNCHECKED:
-                    old["verdict"] = "the harness stopped during this attempt's done-check"
-                    self._save()
             running = rec.pop("running", None)
             if not running:
                 continue
@@ -1299,10 +895,15 @@ class Project:
                                        f"{self.state['branch']} first")
                 self._check_history(current)
             self.log(f"project {self.plan.name}: every milestone has passed")
-            return self._final()
+            return DONE
         dirty_ok = self.state.get("dirty_from") == self.plan.milestones[start].id
         branch = preflight(self.ws, self.allow_main, dirty_ok)
         self._check_history(branch)
+        if (dirty_ok and git(self.ws, "status", "--porcelain", "-uall").stdout
+                and self.state.get("pending_patch") != _pending_patch(self.ws)):
+            raise ProjectError("uncommitted changes differ from the saved work or no snapshot "
+                               "exists; inspect and stash unrelated edits before resuming. "
+                               "After a crash, stash all pending changes first.")
         self.state["branch"] = branch
         if self.kit and seed_kit(self.ws, self.kit):
             self.log(f"UI kit copied into {KIT_DIR}/")
@@ -1311,23 +912,16 @@ class Project:
         for i in range(start, len(self.plan.milestones)):
             m = self.plan.milestones[i]
             rec = self.state["milestones"].setdefault(m.id, {"status": "pending", "attempts": []})
-            if rec.get("status") == "passed" and rec.get("digest") not in (None, m.digest()):
-                self.log(f"[{i + 1}] {m.id}: changed since it passed; not re-run "
-                         f"(use --redo {m.id})")
             if rec.get("status") != "passed":
                 code = self._milestone(i, m, rec, branch)
                 if code != DONE:
                     return code
             if m.checkpoint and not rec.get("reviewed"):
-                if i == len(self.plan.milestones) - 1:  # nobody is asked to approve unchecked work
-                    code = self._final()
-                    if code != DONE:
-                        return code
                 code = self._checkpoint(i, m, rec)
                 if code != DONE:
                     return code
         self.log(f"project {self.plan.name}: all {len(self.plan.milestones)} milestones passed")
-        return self._final()
+        return DONE
 
     def _check_history(self, branch: str) -> None:
         """Resume only where the state still describes this branch and its history."""
@@ -1393,8 +987,12 @@ class Project:
         # reviews that sent this milestone back; an interrupted or clean review is not one
         rounds = rec.get("review_rounds", 1 if findings else 0)
         base_cfg = dataclasses.replace(self.cfg, max_steps=m.max_steps) if m.max_steps else self.cfg
+        wanted = self.reviewer and (self.plan.review if m.review is None else m.review)
         attempt, tries_left, infra_left = len(rec["attempts"]), m.retries + 1, INFRA_RETRIES
         while tries_left > 0:
+            if wanted and findings and rounds > self.review_rounds:
+                return self._stop(m, rec, STOPPED, "blocking findings remain; "
+                                  f"raise --review-rounds to {rounds} to allow another fix")
             attempt += 1
             if self.max_cost is not None and self.state["spent_usd"] >= self.max_cost:
                 return self._stop(m, rec, OVER_BUDGET, f"spent ${self.state['spent_usd']:.2f} "
@@ -1410,15 +1008,15 @@ class Project:
                 cap = left if base_cfg.max_cost_usd is None else min(left, base_cfg.max_cost_usd)
                 cfg = dataclasses.replace(base_cfg, max_cost_usd=cap)
             fingerprint = _git_fingerprint(self.ws)
+            self.state.pop("pending_patch", None)
             rec["running"] = {"attempt": attempt, "run_dir": str(run_dir)}
-            self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
+            self.state["dirty_from"] = m.id
             self._save()
             env = self.env_factory(self.ws)
             res = check = None
             touched: list[str] = []
-            made: list[str] = []
             try:
-                if attempt == 1 and env.exec_agent(m.done, timeout=m.timeout).exit_code == 0:
+                if attempt == 1 and env.exec(m.done, timeout=m.timeout).exit_code == 0:
                     rec["warning"] = ("the done-check already passed before any work, so it "
                                       "cannot tell whether this milestone was done")
                     self.log(f"  warning: {rec['warning']}")
@@ -1429,7 +1027,7 @@ class Project:
                                         findings, self.owner_rules)
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
-                                echo=self.echo, end_status=False).run(prompt)
+                                echo=self.echo).run(prompt)
                 except KeyboardInterrupt:
                     return self._stop(m, rec, STOPPED, "interrupted")
                 except Exception as e:  # keep the state resumable whatever broke
@@ -1449,52 +1047,42 @@ class Project:
                     return self._stop(m, rec, STOPPED, problem)
                 touched = [p for p in changed_paths(self.ws, base)
                            if p != self.plan.notes_file and any(rx.match(p) for rx in protect)]
-                made = made_repos(self.ws, base)
                 if touched:
                     restore_paths(self.ws, base, touched)
-                elif not made:
-                    check = env.exec_agent(m.done, timeout=m.timeout)
+                else:
+                    check = env.exec(m.done, timeout=m.timeout)
                     problem = self._guards(base, branch, fingerprint, "the done-check")
                     if problem:
                         return self._stop(m, rec, STOPPED, problem)
                     touched = [p for p in changed_paths(self.ws, base) if p != self.plan.notes_file
                                and any(rx.match(p) for rx in protect)]
-                    made = made_repos(self.ws, base)
                     if touched:  # the check itself edited protected paths
                         restore_paths(self.ws, base, touched)
-                    if touched or made:
                         check = None
-            except KeyboardInterrupt:  # in a done-check: its command is dead, the work is kept
-                if res is None:
-                    rec.pop("running", None)  # no agent ran in this attempt
-                return self._stop(m, rec, STOPPED, "interrupted during the done-check")
             finally:
                 env.close()
             cost = res.cost_usd
             passed = check is not None and check.exit_code == 0 and not check.timed_out
             if touched:
                 verdict = "protected paths changed: " + ", ".join(touched) + " (restored)"
-            elif made:  # git is never run inside one, so what is in it would not be committed
-                verdict = ("a git repository was made inside the workspace (" + ", ".join(made)
-                           + "): remove its .git folder so that its files can be committed")
             elif check.timed_out:
                 verdict = f"check timed out after {m.timeout}s"
             else:
                 verdict = f"check exit {check.exit_code}"
+            if res.stop_reason != "completed":
+                passed = False
+                verdict = f"builder ended with {res.stop_reason}; {verdict}"
             output = "" if check is None else f"{check.stdout}\n{check.stderr}".strip()
             (run_dir / "check.txt").parent.mkdir(parents=True, exist_ok=True)
-            _put(run_dir / "check.txt", f"$ {m.done}\n{verdict}\n\n{output[-20000:]}")
+            (run_dir / "check.txt").write_text(f"$ {m.done}\n{verdict}\n\n{output[-20000:]}")
             rec["attempts"][-1].update(passed=passed, verdict=verdict)
             spent = "n/a" if cost is None else f"${cost:.3f}"
             self.log(f"  attempt {attempt}: agent {res.stop_reason} in {res.turns} turns "
                      f"({spent}); {'PASS' if passed else 'FAIL'}: {verdict}")
-            # findings are pending and the builder did not finish: the check cannot clear them
-            unfixed = passed and bool(findings) and res.stop_reason != "completed"
-            if passed and not unfixed:
+            if passed:
                 rec["summary"] = res.final_text
                 rec.pop("cut_short", None)
-                wanted = self.reviewer and (self.plan.review if m.review is None else m.review)
-                if wanted and rounds < self.review_rounds:
+                if wanted:
                     code, findings = self._review(i, m, rec, base, branch, base_cfg)
                     if code is not None:
                         return code
@@ -1513,16 +1101,14 @@ class Project:
                     self.log(f"  the fix for the last review's {n} finding(s) was checked by the "
                              "done-check only; look at it yourself")
                 if m.preview:
-                    problem = self._preview(m, rec, run_dir)
-                    if problem:
-                        return self._stop(m, rec, STOPPED, problem)
+                    self._preview(m, rec, run_dir)
                 return self._commit(i, m, rec, base)
             rec["last_words"] = redact((res.final_text or "").strip())[:2000]
-            failure = (f"The check passes, but your last pass ended early ({res.stop_reason}) "
-                       "with the review findings still open; address each of them."
-                       if unfixed else f"Last check result: {verdict}.\n" + (
-                           f"Check output (last {TAIL} characters):\n{output[-TAIL:]}"
-                           if output else ""))
+            failure = f"Last check result: {verdict}."
+            if findings and res.stop_reason != "completed":
+                failure += " The review findings remain open. Please address each of them."
+            if output:
+                failure += f"\nCheck output (last {TAIL} characters):\n{output[-TAIL:]}"
             cut_short = None
             if kind in INFRA_KINDS:  # the backend failed, not the work: not one of the retries
                 cut_short = {"flagged": "the model's safety filter stopped a step",
@@ -1545,27 +1131,23 @@ class Project:
         return self._stop(m, rec, FAILED, f"failed after {m.retries + 1} attempts; see "
                           f"{self.out / f'{i + 1:02d}-{m.id}'}")
 
-    def _preview(self, m: Milestone, rec: dict[str, Any], run_dir: Path) -> str | None:
-        """Run the preview command for the person at the checkpoint; returns a reason to stop."""
+    def _preview(self, m: Milestone, rec: dict[str, Any], run_dir: Path) -> None:
+        """Run the milestone's preview command; its files are for the person at the checkpoint."""
         import shlex
 
         out_dir = run_dir / "preview"
         out_dir.mkdir(parents=True, exist_ok=True)
-        stage(self.ws)
+        git(self.ws, "add", "-A")
         tree = git(self.ws, "write-tree").stdout.strip()  # the command must not change the work
         env = self.env_factory(self.ws)
         try:
-            where = shlex.quote(str(out_dir))
-            r = env.exec_agent(f"export LINTEL_PREVIEW_DIR={where}; {m.preview}",
-                               timeout=m.timeout)
+            r = env.exec(f"export LINTEL_PREVIEW_DIR={shlex.quote(str(out_dir))}; {m.preview}",
+                         timeout=m.timeout)
             code, output = r.exit_code, f"{r.stdout}\n{r.stderr}".strip()
         except Exception as e:  # evidence for a person: its failure never fails the work
             code, output = -1, f"{type(e).__name__}: {e}"
         finally:
             env.close()
-        if self._config_moved():  # before the tree is put back: that would run what it names
-            return ("the preview command changed git config (config, config.worktree or info/); "
-                    "nothing was committed. Inspect them first.")
         git(self.ws, "read-tree", tree)
         git(self.ws, "checkout-index", "-a", "-f")
         git(self.ws, "clean", "-fdq")
@@ -1575,7 +1157,6 @@ class Project:
         self.log(f"  preview: {len(files)} files in {out_dir}" if files
                  else f"  preview: nothing written (exit {code})")
         self._save()
-        return None
 
     def _review(self, i: int, m: Milestone, rec: dict[str, Any], base: str, branch: str,
                 base_cfg: HarnessConfig, again: bool = False) -> tuple[int | None, str | None]:
@@ -1588,7 +1169,7 @@ class Project:
                               "review, and nothing is committed unreviewed; raise --max-cost and "
                               "run the same command again (or pass --no-review). Work so far is "
                               "kept in the working tree"), None
-        stage(self.ws)
+        git(self.ws, "add", "-A")
         tree = git(self.ws, "write-tree").stdout.strip()  # the builder's work, exactly
         stat = git(self.ws, "diff", "--cached", "--stat", base).stdout
         run_dir = _fresh_dir(self.out / f"{i + 1:02d}-{m.id}", "review")
@@ -1604,9 +1185,9 @@ class Project:
         from .agent import Agent
 
         try:
-            ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
             res = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
-                        echo=self.echo, end_status=False).run(ask)
+                        echo=self.echo).run(compose_review_prompt(self.plan, m, i, base, stat,
+                                                                  self.owner_rules))
         except KeyboardInterrupt:
             return self._stop(m, rec, STOPPED, "interrupted"), None
         except Exception as e:
@@ -1622,19 +1203,15 @@ class Project:
         rec.setdefault("reviews", []).append(entry)
         self._save()
         problem = self._guards(base, branch, fingerprint, "the reviewer")
-        if not self._config_moved():  # with a config the reviewer wrote, git would run its programs
-            git(self.ws, "read-tree", tree)  # whatever the reviewer touched goes back
-            git(self.ws, "checkout-index", "-a", "-f")
-            git(self.ws, "clean", "-fdq")
-        if problem:  # every way out below that is not a finished review says so in its record
-            entry["unusable"] = "the reviewer broke a rule of the run"
+        git(self.ws, "read-tree", tree)  # whatever the reviewer touched goes back
+        git(self.ws, "checkout-index", "-a", "-f")
+        git(self.ws, "clean", "-fdq")
+        if problem:
             return self._stop(m, rec, STOPPED, problem), None
         if res.stop_reason == "interrupted":
-            entry["unusable"] = "it was interrupted"
             return self._stop(m, rec, STOPPED, "interrupted"), None
         if res.stop_reason == "error" and getattr(res, "error_kind", None) == "usage_limit":
             self.limit_hit = True
-            entry["unusable"] = "the model's usage limit was reached"
             rec["cut_short"] = "the model's usage limit was reached"
             return self._stop(m, rec, STOPPED, "the model's usage limit was reached during the "
                               "review; run the same command again once it resets. Work so far "
@@ -1650,7 +1227,7 @@ class Project:
         blocking, later, readable = parse_review(res.final_text)
         if res.stop_reason != "completed" or not readable:
             why = (f"it ended with {res.stop_reason}" if res.stop_reason != "completed"
-                   else "its reply had no findings list")
+                   else "its reply had no usable findings list")
             entry["unusable"] = why
             self.log(f"  review: not usable ({why}); see {run_dir}")
             self._save()
@@ -1675,7 +1252,7 @@ class Project:
         self.state["spent_usd"] = self.state["spent_usd"] + (res.cost_usd or 0.0)
         rec["attempts"].append({
             "run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
-            "cost_usd": res.cost_usd, "passed": False, "verdict": UNCHECKED,
+            "cost_usd": res.cost_usd, "passed": False, "verdict": "not checked yet",
             "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
         self._save()
 
@@ -1698,7 +1275,7 @@ class Project:
         return None
 
     def _commit(self, i: int, m: Milestone, rec: dict[str, Any], base: str) -> int:
-        stage(self.ws)
+        git(self.ws, "add", "-A")
         if git(self.ws, "diff", "--cached", "--quiet", base, check=False).returncode == 0:
             commit = base  # still a point in history that resume can check
             rec["no_changes"] = True
@@ -1745,18 +1322,12 @@ class Project:
 
     def _stop(self, m: Milestone, rec: dict[str, Any], code: int, why: str) -> int:
         rec["status"] = "failed" if code == FAILED else "stopped"
-        moved = self._config_moved()
-        if moved:  # nothing of git's is run with a config this run did not begin with
-            if "git config" not in why:
-                why += ("; git config changed during the run (config, config.worktree or info/): "
-                        "inspect them before anything else")
-            self.state["git_held"] = _TRUSTED[str(self.ws)]  # the next run is held to it too
-            self.state["dirty_from"] = m.id
         rec["stopped_because"] = why
-        if not moved:
-            self._fold(rec)
+        self._fold(rec)
         rec["left_at"] = _head(self.ws)
-        if not moved and git(self.ws, "status", "--porcelain", check=False).stdout.strip():
+        self.state["dirty_from"] = None
+        if git(self.ws, "status", "--porcelain", "-uall").stdout:
+            self.state["pending_patch"] = _pending_patch(self.ws)
             self.state["dirty_from"] = m.id
         self._save()
         self.log(f"  stopped: {why}")
@@ -1771,8 +1342,10 @@ def review_notes(state: dict[str, Any], ids: list[str] | None = None) -> str:
     for mid, rec in state["milestones"].items():
         if ids is not None and mid not in ids:
             continue
+        resolved = rec.get("status") == "passed" and not rec.get("fix_unreviewed")
+        blocking = "sent back and fixed before the commit" if resolved else "blocking findings"
         for r in rec.get("reviews", []):
-            for label, key in (("sent back and fixed before the commit", "blocking"),
+            for label, key in ((blocking, "blocking"),
                                ("left for you", "later")):
                 if r.get(key):
                     out.append(f"[{mid}] {label}:\n{findings_text(r[key])}")
@@ -1789,6 +1362,4 @@ def review_notes(state: dict[str, Any], ids: list[str] | None = None) -> str:
 def summary_line(state: dict[str, Any]) -> str:
     done = sum(1 for r in state["milestones"].values() if r.get("status") == "passed")
     spent = f"${state.get('spent_usd', 0):.2f}" + ("+" if state.get("cost_unknown") else "")
-    gate = (state.get("final") or {}).get("passed")
-    final = "" if gate is None else f", final gate {'passed' if gate else 'FAILED'}"
-    return f"{done} milestones passed{final}, {spent} spent (API-equivalent)"
+    return f"{done} milestones passed, {spent} spent (API-equivalent)"

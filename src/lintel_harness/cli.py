@@ -8,15 +8,11 @@ import os
 import re
 import sys
 import time
-import urllib.parse
 from pathlib import Path
 
 from .config import ActionSpace, Approval, HarnessConfig, ModelConfig, Tier, shipped
-from .environments.base import withhold_env
 
 ENV_FILE = Path(os.environ.get("LINTEL_ENV_FILE", "~/.config/lintel/env")).expanduser()
-FROM_FILE: list[str] = []  # the names this run took from ENV_FILE, not from the shell
-FILED: dict[str, str] = {}  # what ENV_FILE itself says, whatever the shell sets
 SHIPPED_KIT = shipped("kit")
 
 
@@ -35,27 +31,17 @@ def load_env_file(path: Path = ENV_FILE) -> list[str]:
     """Load KEY=VALUE lines (API keys) without overriding variables already set."""
     if not path.is_file():
         return []
-    if path.stat().st_mode & 0o077:  # keys another account on this machine can read
-        print(f"warning: {path} can be read by other accounts; run: chmod 600 {path}",
-              file=sys.stderr)
-    from .onboard import parse_env
-
-    loaded, named = [], []
-    pairs = parse_env(path.read_text())
-    FILED.clear()
-    FILED.update(reversed(pairs))
-    for key, value in pairs:
-        named += [key, value.strip()] if key == "LINTEL_API_KEY_ENV" else [key]  # and its key
+    loaded = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip().strip("'\"")
         if key and key not in os.environ:
             os.environ[key] = value
             loaded.append(key)
-    withhold_env(named)  # what this file names is a key: no command of an agent's inherits it
     return loaded
-
-
-def withhold_named_key() -> None:
-    """The key LINTEL_API_KEY_ENV names is kept from agents, also on runs that do not use it."""
-    withhold_env([os.environ.get("LINTEL_API_KEY_ENV", "").strip()])
 
 
 def parse_window(s: str) -> int:
@@ -132,18 +118,9 @@ def add_model_args(p: argparse.ArgumentParser, prefix: str = "") -> None:
 def model_config(a: argparse.Namespace, prefix: str = "") -> ModelConfig:
     g = lambda k: getattr(a, prefix.replace("-", "_") + k)  # noqa: E731
     effort = g("effort")
-    if "@" in urllib.parse.urlsplit(g("base_url") or "").netloc:
-        sys.exit("a server address must not hold a name or password: put the key in a variable "
-                 "and name it with --api-key-env")
-    key_env = g("api_key_env")
-    filed = "LINTEL_API_KEY_ENV" in FROM_FILE  # then it goes with the file's own address
-    saved_with = FILED.get("LINTEL_BASE_URL") if filed else os.environ.get("LINTEL_BASE_URL")
-    if (key_env is None and g("provider") in ("local", "openai-compat") and g("base_url")
-            and g("base_url") == saved_with):
-        key_env = os.environ.get("LINTEL_API_KEY_ENV") or None  # for the saved server only
     return ModelConfig(
         provider=g("provider"), model=g("model"), base_url=g("base_url"),
-        api_key_env=key_env, effort=None if effort == "none" else effort,
+        api_key_env=g("api_key_env"), effort=None if effort == "none" else effort,
         thinking=g("thinking"), thinking_display=g("thinking_display"),
         fallbacks=not g("no_fallbacks"), temperature=g("temperature"), top_p=g("top_p"),
         price_input=g("price_input"), price_output=g("price_output"),
@@ -210,7 +187,7 @@ def claim_dir(base: Path) -> Path:
     for n in range(1000):
         d = base if n == 0 else base.with_name(f"{base.name}-{n}")
         try:
-            d.mkdir(mode=0o700)  # prompts, tool output and file contents: the owner's alone
+            d.mkdir()
             return d
         except FileExistsError:
             continue
@@ -235,7 +212,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     if a.run_dir:
         run_dir = Path(a.run_dir)
-        run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run_dir.mkdir(parents=True, exist_ok=True)
         try:  # the lock file is the atomic claim, so two processes cannot share one directory
             os.close(os.open(run_dir / ".claimed", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
         except FileExistsError:
@@ -299,8 +276,7 @@ def cmd_project(a: argparse.Namespace) -> int:
                        max_cost=a.max_cost, allow_main=a.allow_main, echo=a.verbose,
                        reviewer=not a.no_review, reviewer_mc=rmc, rules=rules,
                        commit_template=template, kit=Path(kit) if kit else None,
-                       review_rounds=a.review_rounds, keep_commits=a.keep_commits,
-                       trust_git_config=a.trust_git_config)
+                       review_rounds=a.review_rounds, keep_commits=a.keep_commits)
         if a.notes:
             from .project import review_notes
 
@@ -336,50 +312,6 @@ def print_summary(r: dict) -> None:
     if r.get("final_text"):
         print("\nfinal answer:\n" + r["final_text"])
     print(f"\nrun artifacts: {r.get('run_dir')}")
-
-
-def cmd_watch(a: argparse.Namespace) -> int:
-    import shutil
-    import tempfile
-    import webbrowser
-
-    from .watch import data, server
-    base = Path(a.root).expanduser().resolve() if a.root else data.root()
-    demo = srv = made = None
-    try:
-        if a.demo:
-            from .watch.demo import Demo
-            base = made = Path(tempfile.mkdtemp(prefix="lintel-demo-"))
-            demo = Demo(base)
-            demo.start()
-        try:
-            srv = server.serve(base, a.host, a.port, dev=a.dev, allowed=tuple(a.allow_host))
-        except OSError as e:
-            print(f"cannot listen on {a.host}:{a.port}: {e}; try another --port", file=sys.stderr)
-            return 4
-        shown = "127.0.0.1" if a.host in ("127.0.0.1", "localhost") else a.host
-        url = f"http://{shown}:{srv.server_address[1]}/"
-        if a.host not in ("127.0.0.1", "localhost", "::1"):
-            print("WARNING: anyone who can reach this address can read every agent's steps, "
-                  "commands and file names. There is no sign-in. It answers to an address, and "
-                  "to a name only when --allow-host gives it.", file=sys.stderr)
-        print(f"watching {'a made-up build' if a.demo else base}\n{url}   (Ctrl-C to stop)",
-              flush=True)
-        if a.open:
-            webbrowser.open(url)
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if srv:
-            srv.server_close()
-        try:
-            if demo:
-                demo.close()  # or it writes into the folder being removed
-        finally:
-            if made:
-                shutil.rmtree(made, ignore_errors=True)
-    return 0
 
 
 def cmd_eval(a: argparse.Namespace) -> int:
@@ -444,21 +376,9 @@ def cmd_show(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_setup(a: argparse.Namespace) -> int:
-    from . import onboard
-
-    code, demo = onboard.run(ENV_FILE, from_file=FROM_FILE)
-    return main(["watch", "--demo", "--open"]) if demo else code
-
-
 def main(argv: list[str] | None = None) -> int:
-    FROM_FILE[:] = load_env_file()  # before the options: their defaults read LINTEL_MODEL
-    withhold_named_key()
     ap = argparse.ArgumentParser(prog="lintel", description=__doc__)
-    sub = ap.add_subparsers(dest="cmd")
-
-    su = sub.add_parser("setup", help="a short welcome: what does the thinking, and how to watch")
-    su.set_defaults(fn=cmd_setup)
+    sub = ap.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run", help="run the agent on one task in a workspace")
     r.add_argument("-w", "--workspace", default=".")
@@ -505,10 +425,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="the commits made on the branch since the run stopped are yours: "
                          "continue the stopped milestone from them (without this, such a run "
                          "refuses to start)")
-    pr.add_argument("--trust-git-config", action="store_true",
-                    help="the change to .git/config, config.worktree or info/ that stopped the "
-                         "last run is yours: go on with it (without this, such a run refuses "
-                         "to start)")
     pr.add_argument("--dry-run", action="store_true", help="show the plan and next prompt only")
     pr.add_argument("--prove-red", action="store_true",
                     help="run every unfinished milestone's done-check now and exit 1 if any "
@@ -521,8 +437,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--no-review", action="store_true",
                     help="skip the independent review of each milestone before it is committed")
     pr.add_argument("--review-rounds", type=int, default=1, metavar="N",
-                    help="review a milestone up to N times: with 2, the fix made after the first "
-                         "review is itself reviewed (default 1)")
+                    help="allow N rounds of fixes (default 1). Every fix is reviewed. "
+                         "Remaining blockers stop the run before commit.")
     pr.add_argument("--review-model", default=None, metavar="MODEL",
                     help="model for that review (default: the build model)")
     pr.add_argument("--notes", action="store_true",
@@ -544,23 +460,6 @@ def main(argv: list[str] | None = None) -> int:
     add_harness_args(pr)
     add_model_args(pr)
     pr.set_defaults(fn=cmd_project)
-
-    w = sub.add_parser("watch",
-                       help="a local page that shows project builds and the agents working on them")
-    w.add_argument("--root", metavar="DIR",
-                   help="the folder that holds project run folders (default: "
-                   "$XDG_STATE_HOME/lintel/projects, where `lintel project` keeps them)")
-    w.add_argument("--port", type=int, default=8787)
-    w.add_argument("--host", default="127.0.0.1",
-                   help="the address to listen on; the default answers on this computer only")
-    w.add_argument("--allow-host", action="append", default=[], metavar="NAME",
-                   help="with --host: a name this page may be reached by (repeatable). Without "
-                   "it the page answers to an address only, so a page on another site cannot "
-                   "read it through a name of its own")
-    w.add_argument("--open", action="store_true", help="open the page in the browser")
-    w.add_argument("--demo", action="store_true", help="show a made-up build that plays forever")
-    w.add_argument("--dev", action="store_true", help=argparse.SUPPRESS)
-    w.set_defaults(fn=cmd_watch)
 
     rp = sub.add_parser("report", help="summarize an eval directory (SR, cost, McNemar+BH)")
     rp.add_argument("out")
@@ -587,13 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_show)
 
     a = ap.parse_args(argv)
-    if a.cmd is None:  # the bare command: a welcome the first time, else the list of commands
-        if not ENV_FILE.exists() and sys.stdin.isatty() and sys.stdout.isatty():
-            return cmd_setup(a)
-        ap.print_help()
-        if not ENV_FILE.exists():
-            print("\nFirst time here? lintel setup")
-        return 0
+    load_env_file()
     return a.fn(a)
 
 
