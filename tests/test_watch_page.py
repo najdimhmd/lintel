@@ -1692,6 +1692,29 @@ def test_project_options_are_scoped_to_the_next_message(site, monkeypatch, tmp_p
 
 
 @in_a_browser
+def test_add_project_opens_planner_after_filter_rerenders(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    q('[popovertarget="folder-filter"]').click();
+    await until(() => q("#folder-filter").matches(":popover-open"));
+    const search = q("#folder-filter input");
+    Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype, "value").set.call(search, "missing");
+    search.dispatchEvent(new f.contentWindow.Event("input", {bubbles: true}));
+    out.filtered = await until(() => flat(q("#folder-filter")).includes("No matching projects"));
+    q("#add-project").click();
+    out.open = await until(() => q("#project-guide").open && q("#guide-progress").value === 1);
+    out.closed = !q("#folder-filter").matches(":popover-open");
+    if (out.open) {
+      q("#guide-body .guide-choice").click();
+      out.answered = await until(() => q("#guide-progress").value === 2);
+      q("#project-guide").close();
+      q("#welcome-plan").click();
+      out.resume = await until(() => q("#project-guide").open && q("#guide-body .guide-row"));
+    }
+""")
+    assert out == {"filtered": True, "open": True, "closed": True, "answered": True, "resume": True}
+
+
+@in_a_browser
 def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, monkeypatch, tmp_path):
     working(demo, model(1, "bash", "read_file"),
             {"type": "tool_start", "name": "bash", "call_id": "a", "arguments": {"command": "pytest -q"}},

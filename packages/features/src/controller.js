@@ -1066,10 +1066,11 @@ export function startWorkspace() {
       target.onchange();
     }
   }
-  $("add-project").onclick = () => {
+  $("add-project").addEventListener("click", () => {
+    $("folder-filter").hidePopover();
     if (!wizard.open) wizard.showModal();
     guideRun(guideHome);
-  };
+  });
   $("new-session").onclick = () => {
     $("new-path").value = $("new-session").dataset.workspace || "";
     $("new-dialog").showModal();

@@ -247,7 +247,7 @@ export function Sidebar() {
             }}
           />
         </label>
-        <Button id="add-project" onClick={() => menu.current?.hidePopover()}>
+        <Button id="add-project" aria-haspopup="dialog" aria-controls="project-guide">
           <Icon name="plus" />
           Add project
         </Button>
