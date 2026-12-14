@@ -1,5 +1,6 @@
 import io
 import os
+import sys
 import stat
 
 import pytest
@@ -163,7 +164,14 @@ def test_the_whole_welcome_in_a_terminal_folds_each_answer(tmp_path):
     assert said.count("\x1b[2F\x1b[J") == 2  # the model and the house rules, each folded
 
 
-def test_the_bare_command_welcomes_only_a_first_time_in_a_terminal(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("term", ["dumb", "xterm-256color", None])
+def test_the_bare_command_welcomes_only_a_first_time_in_a_terminal(tmp_path, monkeypatch, capsys, term):
+    if term is None:
+        monkeypatch.delenv("TERM", raising=False)
+    else:
+        monkeypatch.setenv("TERM", term)
+    # The fake TTY has no file descriptor for raw input. Leave the returning-user menu.
+    monkeypatch.setattr(onboard.Fancy, "keys", lambda self: (yield "quit"))
     monkeypatch.setattr(cli, "ENV_FILE", tmp_path / "env")
     ran = []
     monkeypatch.setattr(onboard, "run", lambda path, **k: ran.append(path) or (0, False))
@@ -174,6 +182,7 @@ def test_the_bare_command_welcomes_only_a_first_time_in_a_terminal(tmp_path, mon
     assert cli.main([]) == 0 and ran == [tmp_path / "env"]
     (tmp_path / "env").write_text("A=1\n")
     assert cli.main([]) == 0 and len(ran) == 1
+    assert "Welcome back" in sys.stdout.getvalue()
 
 
 def test_setup_can_open_the_demo_at_the_end(monkeypatch):
