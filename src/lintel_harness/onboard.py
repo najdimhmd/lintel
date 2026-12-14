@@ -554,7 +554,8 @@ def run(path: Path, inp: TextIO | None = None, out: TextIO | None = None,
     for k in shell:
         t.say(f"  {t.paint(RED, '!')} {k} is also set in your shell, which wins over the file")
     t.say()
-    lines = [(f"{NAME} watch --demo --open", "a made-up build, no model needed"),
+    lines = [(f"{NAME} plan", "start a guided project"),
+             (f"{NAME} watch --demo --open", "a made-up build, no model needed"),
              (f"{NAME} watch --open", f"your builds, at http://127.0.0.1:{PORT}"),
              (f"{NAME} project plan.toml -w .", "build a repository from a plan"),
              (f"{NAME} setup", "change any of this")]

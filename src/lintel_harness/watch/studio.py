@@ -195,7 +195,7 @@ class Studio:
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
 
-    def submit(self, sid: str, body: dict) -> dict:
+    def submit(self, sid: str, body: dict, *, guided: Path | None = None) -> dict:
         request = body.get("request_id")
         if not isinstance(request, str) or not KEY.fullmatch(request):
             raise ValueError("a message needs a stable request id")
@@ -238,7 +238,7 @@ class Studio:
             workspace = Path(state["workspace"])
             if options["mode"] == "project":
                 path = (workspace / options["plan"]).resolve()
-                if not path.is_relative_to(workspace) or not path.is_file():
+                if (path != guided and not path.is_relative_to(workspace)) or not path.is_file():
                     raise ValueError("choose a plan file inside the workspace")
                 from ..project import load_plan
 
@@ -258,6 +258,8 @@ class Studio:
                 attached.append({"name": name, "file": filename, "type": mime or "text/plain"})
             message = {"id": request, "role": "user", "text": prompt, "options": options,
                        "attachments": attached, "time": time.time(), "status": "queued"}
+            if guided:
+                message["guided"] = True
             state["messages"].append(message)
             state["queue"].append(request)
             self.save(state)
@@ -317,8 +319,9 @@ class Studio:
             message["project_id"] = "workspace-" + state["id"] + "-" + plan_key
             args += [options["plan"], "--out", str(self.base / message["project_id"]),
                      "--review-rounds", str(options.get("review_rounds", 2)),
-                     "--brief-file", str(task),
                      "--workspace-request", message["id"]]
+            if not message.get("guided") or message["attachments"]:
+                args += ["--brief-file", str(task)]
             if message["attachments"]:
                 names = {a["file"]: a["name"][:255] for a in message["attachments"]}
                 prompt += "\n\nOriginal reference filenames: " + json.dumps(
@@ -347,8 +350,8 @@ class Studio:
         for attachment in message["attachments"]:
             args += ["--attachment", str(folder / "attachments" / attachment["file"])]
         if options["budget"] is not None:
-            args += ["--session-max-cost" if options["mode"] == "project" else "--run-max-cost",
-                     str(options["budget"])]
+            flag = "--session-max-cost" if options["mode"] == "project" else "--run-max-cost"
+            args += ["--max-cost" if message.get("guided") else flag, str(options["budget"])]
         if options["base_url"]:
             args += ["--base-url", options["base_url"]]
         for skill in options["skills"]:

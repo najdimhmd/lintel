@@ -208,6 +208,10 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     raise ValueError("expected a JSON object")
                 if len(parts) == 2:
                     result = studio.create(body)
+                elif parts == ["api", "workspace", "wizard"]:
+                    from ..planner import Planner
+
+                    result = Planner(studio).request(body)
                 elif len(parts) == 4 and parts[3] == "messages":
                     result = studio.submit(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "stop":
@@ -375,10 +379,10 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
 
 
 def serve(base: Path, host: str = "127.0.0.1", port: int = 8787, dev: bool = False,
-          allowed: tuple[str, ...] = ()) -> ThreadingHTTPServer:
+          allowed: tuple[str, ...] = (), *, studio: Studio | None = None) -> ThreadingHTTPServer:
     """A server ready to run; `port` 0 picks a free one."""
     names = tuple(a.strip().lower() for a in allowed if a.strip())
-    studio = Studio(base)
+    studio = studio or Studio(base)
     handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host), studio=studio)
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True

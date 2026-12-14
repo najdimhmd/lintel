@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from lintel_harness import cli, guided
+from lintel_harness.plan_cli import change
+from lintel_harness.planner import Planner
+from lintel_harness.project import compose_prompt, compose_review_prompt, git, load_plan
+from lintel_harness.watch.studio import Studio, read_json
+from test_workspace import wait_for
+
+
+@pytest.fixture
+def planner(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINTEL_PROVIDER", "scripted")
+    monkeypatch.setenv("LINTEL_MODEL", "test")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    config = tmp_path / "identity"
+    config.write_text("[user]\n\tname = Test\n\temail = test@example.org\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    studio = Studio(tmp_path / "projects")
+    yield Planner(studio)
+    studio.close()
+
+
+def complete(p, draft=None, **answers):
+    d = draft or p.request({"action": "new"})
+    while d["next"]:
+        q = next(q for q in d["questions"] if q["key"] == d["next"])
+        value = answers.get(d["next"], q["default"] or "input-" + q["key"])
+        if d["next"] == "folder" and "folder" not in answers:
+            value = str(p.root.parent / "test app")
+        d = change(p, d, "answer", key=d["next"], value=value)
+    return d
+
+
+def start(p, d):
+    return change(p, d, "start", engine=d["engine"], allow_build=True)
+
+
+@pytest.mark.parametrize("kind", guided.TYPES)
+@pytest.mark.parametrize("mode", guided.MODES)
+def test_answers_reach_both_prompts_and_real_plan(planner, kind, mode, tmp_path):
+    d = complete(planner, kind=kind, mode=mode, idea="Real examples in العربية", level="Premium",
+                 budget="12.50")
+    path = tmp_path / "preview.json"
+    path.write_text(json.dumps(d["plan"]))
+    plan = load_plan(path)
+    assert plan.kind == guided.TYPES[kind][0]
+    assert not Path(d["answers"]["folder"]).exists()
+    assert "12.50" in d["policy"]
+    assert all(m.retries == 2 and m.criteria and m.review for m in plan.milestones)
+    assert plan.final == [guided.CHECKS[d["answers"]["stack"]][1].strip()]
+    prompts = [compose_prompt(plan, plan.milestones[0], 0, {"milestones": {}}, None),
+               compose_review_prompt(plan, plan.milestones[0], 0, "abcdef", "diff")]
+    for key, value in d["answers"].items():
+        if key not in {"folder", "budget", "level"}:
+            assert all(value in prompt for prompt in prompts), key
+    assert ("style" in d["answers"]) == (plan.kind in {"app", "dashboard", "site", "store"} and mode != "Quick")
+
+
+def test_suggest_edit_and_resume(planner, monkeypatch):
+    d = complete(planner, kind="Website", flow="old action", style="old style")
+    seen = []
+    def respond(history, tools, size):
+        seen.append((history.task, tools))
+        return SimpleNamespace(usage=None, model="test", message=SimpleNamespace(text=json.dumps({
+            "question": "What is shown after booking?", "choices": ["Receipt", "Message"]})))
+
+    monkeypatch.setattr("lintel_harness.providers.make_provider", lambda mc: SimpleNamespace(complete=respond, cost=lambda usage, model: 0.03))
+    follow = change(planner, d, "suggest")
+    assert len(seen) == 1 and "old action" in seen[0][0] and seen[0][1] == []
+    assert d["answers"]["folder"] not in seen[0][0]
+    assert "plan" not in follow and "$0.0300" in follow["planning"]
+    updated = complete(planner, follow, follow="A calendar link")
+    assert "A calendar link" in updated["plan"]["goal"]
+    with pytest.raises(ValueError, match="changed"):
+        start(planner, d)
+    edited = change(planner, updated, "answer", key="kind", value="API")
+    assert not edited.get("plan")
+    new = complete(planner, edited, flow="Return the saved reservation")
+    assert "calendar link" not in str(new["plan"]) and "old" not in new["plan"]["goal"]
+    assert "Return the saved reservation" in new["plan"]["goal"]
+    assert Planner(planner.studio).request({"action": "get", "id": d["id"]}) == new
+
+
+def test_start_prepares_git_and_uses_the_reviewed_settings(planner, monkeypatch):
+    d = complete(planner, level="Premium", budget="9.75", stack="Python · pytest")
+    d = change(planner, d, "files", files=[dict(name="example.txt", data=base64.b64encode(b"sample").decode())])
+    monkeypatch.setattr(planner.studio, "start", lambda sid: None)
+    launched = start(planner, d)
+    ws = Path(d["answers"]["folder"])
+    assert git(ws, "branch", "--show-current").stdout.strip() == d["branch"]
+    assert git(ws, "status", "--porcelain").stdout == ""
+    session = planner.studio.session(launched["session"])
+    args, _ = planner.studio.command(session, session["messages"][0])
+    path = Path(session["messages"][0]["options"]["plan"])
+    assert not path.is_relative_to(ws) and read_json(path) == d["plan"]
+    assert args[args.index("--review-rounds") + 1] == "3"
+    assert args[args.index("--max-cost") + 1] == "9.75" and "--session-max-cost" not in args
+    assert Path(args[args.index("--attachment") + 1]).read_bytes() == b"sample"
+    with pytest.raises(ValueError, match="changed"):
+        start(planner, d)
+    with pytest.raises(ValueError, match="read-only"):
+        change(planner, launched, "answer", key="idea", value="wrong")
+
+
+def test_real_worker_gets_plan_and_fails_an_empty_suite(planner):
+    d = complete(planner, mode="Quick", kind="API", level="Economy")
+    result = start(planner, d)
+    session = wait_for(planner.studio, result["session"])
+    user = session["messages"][0]
+    record = read_json(planner.studio.base / user["project_id"] / "state.json")
+    assert "first" in record.get("milestones", {}), planner.studio.console(session["id"], user["id"])
+    assert session["status"] != "completed"
+    assert record["milestones"]["first"]["status"] != "passed"
+
+
+def test_dirty_repo_and_exploration_cannot_start(planner, tmp_path):
+    ws = tmp_path / "target"
+    ws.mkdir()
+    git(ws, "init", "-b", "main")
+    git(ws, "commit", "--allow-empty", "-m", "initial")
+    file = ws / "work.txt"
+    file.write_text("keep")
+    d = complete(planner, folder=str(ws), path=guided.PATHS[1], kind="API")
+    with pytest.raises(ValueError, match="Uncommitted"):
+        start(planner, d)
+    assert git(ws, "branch", "--show-current").stdout.strip() == "main"
+    assert file.read_text() == "keep"
+    d = complete(planner, path=guided.PATHS[2])
+    with pytest.raises(ValueError, match="Complete"):
+        start(planner, d)
+    assert not Path(d["answers"]["folder"]).exists()
+
+
+@pytest.mark.parametrize("bad", ["nan", "0", "1e309", "-2", "50;exit", None])
+def test_reject_bad_budget(planner, bad):
+    d = complete(planner)
+    with pytest.raises(ValueError):
+        change(planner, d, "answer", key="budget", value=bad)
+    assert planner.request(dict(action="get", id=d["id"])) == d
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_node_check_needs_passing_tests(tmp_path):
+    command = guided.CHECKS["Node · built-in tests"][1]
+    def status():
+        return subprocess.run(command, cwd=tmp_path, shell=True).returncode
+    assert status() != 0
+    test = tmp_path / "thing.test.js"
+    test.write_text("require('node:test')('works', () => {})")
+    assert status() == 0
+    test.write_text(test.read_text() + "\nrequire('node:test')('fails', () => {throw Error()})")
+    assert status() != 0
+
+
+def test_cli_to_workspace(tmp_path, monkeypatch, planner, capsys):
+    monkeypatch.setattr("lintel_harness.watch.data.root", lambda: planner.studio.base)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n1\nBooking website\n\n\n3\nBook a table\n\n\n\n\n"))
+    assert cli.main(["plan"]) == 0
+    d = planner.request({"action": "get", "id": planner.listing()[0]["id"]})
+    assert d["answers"]["flow"] == "Book a table" and d["answers"]["mode"] == "Quick"
+    assert d["plan"]["goal"] in capsys.readouterr().out
+    assert not Path(d["answers"]["folder"]).exists()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_build_through_studio_reviewer_and_final_gate(planner, tmp_path, monkeypatch):
+    import os
+
+    from test_claude_code import fake_claude, reply
+
+    def run(name, **args):
+        return reply({"thought": "test", "tool_calls": [{"name": name, "arguments": args}]})
+
+    def finish(text):
+        return reply({"thought": "finished", "tool_calls": [], "final_answer": text})
+
+    command = "node --test"
+    review = finish(json.dumps({"blocking": [], "later": [], "criteria": {
+        "1": {"command": command, "observed": "The tests passed."}}}))
+    replies = []
+    for name, expr in [("valid", "1 + 2 === 3"), ("invalid", "Number.isNaN(Number('x'))")]:
+        replies += [run("write_file", path=f"{name}.test.js",
+                        content=f"require('node:test')('{name}', () => require('node:assert')({expr}))\n"),
+                    finish("Tested the behavior."), run("bash", command=command), review]
+    binary, log = fake_claude(tmp_path, replies, monkeypatch)
+    monkeypatch.setenv("PATH", str(binary.parent) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("LINTEL_PROVIDER", "claude-code")
+    monkeypatch.setenv("LINTEL_MODEL", "haiku")
+    d = complete(planner, mode="Quick", kind="Automation", idea="Check numeric inputs",
+                 flow="Sum numbers", stack="Node · built-in tests")
+    d = change(planner, d, "files", files=[dict(name="contract.txt", data="SGVsbG8=")])
+    result = start(planner, d)
+    session = wait_for(planner.studio, result["session"])
+    user = session["messages"][0]
+    assert session["status"] == "completed", planner.studio.console(session["id"], user["id"])
+    record = read_json(planner.studio.base / user["project_id"] / "state.json")
+    assert all(r["status"] == "passed" for r in record["milestones"].values())
+    assert record["final"]["passed"] and record["final"]["commands"] == d["plan"]["final"]
+    assert "Hello" in log.read_text() and "Sum numbers" in log.read_text()
+    assert git(Path(d["answers"]["folder"]), "rev-list", "--count", "HEAD").stdout.strip() == "3"
+    assert not planner.request({"action": "get", "id": d["id"]})["can_resume"]
+
+
+def test_fast_defaults_keep_custom_answers(planner):
+    d = complete(planner, mode="Quick", idea="My website", budget="31", flow="Custom booking")
+    changed = change(planner, d, "answer", key="mode", value="Guided")
+    defaults = change(planner, changed, "defaults")
+    assert defaults["next"] is None and "Custom booking" in defaults["plan"]["goal"]
+    assert defaults["answers"]["budget"] == "31"
+    assert "scope" in defaults["answers"] and defaults["answers"]["scope"] == ""
+
+
+def test_switching_modes_discloses_removed_answers(planner):
+    d = complete(planner, mode="Advanced", kind="Store", limits="Only local orders")
+    new = change(planner, d, "answer", key="mode", value="Quick")
+    assert "Only local orders" in new["removed"]["limits"]
+    assert "Only local orders" not in new["plan"]["goal"]
+
+
+def test_authorization_and_stopped_budget(planner, monkeypatch):
+    d = complete(planner, kind="API", budget="3.00")
+    with pytest.raises(ValueError, match="Confirm permission"):
+        change(planner, d, "start", engine=d["engine"])
+    assert not Path(d["answers"]["folder"]).exists()
+    monkeypatch.setattr(planner.studio, "start", lambda sid: None)
+    started = start(planner, d)
+    state = planner.studio.session(started["session"])
+    state.update(status="over budget", queue=[])
+    planner.studio.save(state)
+    more = change(planner, started, "budget", value="6.00")
+    assert more["plan"] == d["plan"]
+    assert start(planner, more)["session"] == started["session"]
+    fresh = planner.studio.session(started["session"])
+    args, _ = planner.studio.command(fresh, fresh["messages"][-1])
+    assert args[args.index("--max-cost") + 1] == "6.0"
+    assert args[args.index("--approval") + 1] == "auto"
+    assert "--brief-file" not in args
+
+
+def test_existing_repo_on_main_gets_its_own_branch(planner, tmp_path, monkeypatch):
+    ws = tmp_path / "existing"
+    ws.mkdir()
+    git(ws, "init", "-b", "main")
+    (ws / "pyproject.toml").write_text("")
+    git(ws, "add", "pyproject.toml")
+    git(ws, "commit", "-m", "initial")
+    d = complete(planner, path=guided.PATHS[1], folder=str(ws))
+    assert d["answers"]["stack"] == "Python · pytest"
+    monkeypatch.setattr(planner.studio, "start", lambda sid: None)
+    start(planner, d)
+    assert git(ws, "branch", "--show-current").stdout.strip() == d["branch"]
+    assert git(ws, "diff", "main").stdout == ""
+
+
+def test_unpriced_model_needs_a_deliberate_choice(planner, monkeypatch):
+    monkeypatch.setenv("LINTEL_PROVIDER", "local")
+    monkeypatch.setenv("LINTEL_BASE_URL", "http://127.0.0.1:8100/v1")
+    d = planner.request({"action": "new"})
+    assert not d["engine"]["priced"]
+    field = next(q for q in d["questions"] if q["key"] == "budget")
+    assert not field["default"] and field["choices"] == ["No limit"]
+    with pytest.raises(ValueError):
+        guided.validate(field, "15")
+    assert guided.validate(field, "No limit") == "No limit"
+
+
+def test_unknown_or_missing_input_never_launches(planner):
+    d = planner.request({"action": "new"})
+    with pytest.raises(ValueError, match="Complete"):
+        start(planner, d)
+    with pytest.raises(ValueError, match="question"):
+        change(planner, d, "answer", key="unknown", value="x")
+    with pytest.raises(ValueError, match="Choose a saved project"):
+        planner.request({"action": "get", "id": "../oops"})

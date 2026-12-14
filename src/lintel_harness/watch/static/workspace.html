@@ -11,7 +11,8 @@
 <div class="shell">
  <aside class="sidebar">
   <div class="sidebar-heading"><h2>Workspace</h2><p>Your conversations and builds</p></div>
-  <button id="new-session" class="primary">＋ New conversation</button>
+  <button id="new-project" class="primary">＋ New project</button>
+  <button id="new-session">＋ New conversation</button>
   <button id="jump"><span>Quick switch</span><kbd>⌘ K</kbd></button>
   <button id="browse-work" aria-expanded="false" aria-controls="work-list">Recent work</button>
   <div id="work-list">
@@ -30,7 +31,7 @@
   <div id="notice" role="status" hidden></div>
   <div class="working-area">
    <section class="conversation" aria-label="Conversation">
-    <div id="messages"><div class="welcome"><svg class="compose-symbol" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="3" aria-hidden="true"><path d="M26 10H13Q6 10 6 17V35Q6 42 13 42H31Q38 42 38 35V22"/><path d="m18 30 2-7L37 6q5-5 7 2l-18 20zM35 9l5 5"/></svg><h2>What are you building?</h2><p>Start with a task or choose a project plan for milestone reviews.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
+    <div id="messages"><div class="welcome"><svg class="compose-symbol" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="3" aria-hidden="true"><path d="M26 10H13Q6 10 6 17V35Q6 42 13 42H31Q38 42 38 35V22"/><path d="m18 30 2-7L37 6q5-5 7 2l-18 20zM35 9l5 5"/></svg><h2>What are you building?</h2><p>Turn an idea into a plan, or jump straight into a task.</p><button class="primary" id="welcome-plan">Plan a project</button> <button id="welcome-new">Choose a workspace</button></div></div>
     <form id="composer">
      <div id="run-summary" aria-live="polite"></div>
      <div id="attachment-list" aria-label="Attached files"></div>
@@ -161,5 +162,17 @@
  </div>
  <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save options</button></div>
 </form></dialog>
+
+<dialog id="project-guide" aria-labelledby="guide-title">
+ <div id="guide-scroll">
+  <div class="guide-top"><strong id="guide-step">Project planner</strong><button data-close aria-label="Close planner">×</button></div>
+  <progress id="guide-progress" hidden></progress>
+  <h2 id="guide-title" tabindex="-1">Your projects</h2>
+  <p id="guide-caption"></p>
+  <div id="guide-body"></div>
+ </div>
+ <p id="guide-error" role="alert"></p>
+ <div id="guide-actions"></div>
+</dialog>
 <script src="/ui.js"></script><script src="/workspace.js"></script>
 </body></html>

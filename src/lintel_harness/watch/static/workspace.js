@@ -584,6 +584,197 @@
       event.preventDefault(); $("jump").click();
     }
   });
+  const wizard = $("project-guide");
+  const guideBody = $("guide-body"), guideActions = $("guide-actions");
+  let planDraft, pending = false;
+  function guideButton(title, fn, cls) {
+    const b = el("button", title, cls);
+    b.type = "button";
+    b.onclick = () => guideRun(fn);
+    return b;
+  }
+  async function guideRun(fn) {
+    if (pending) return;
+    pending = true;
+    $("guide-error").textContent = "";
+    wizard.setAttribute("aria-busy", "true");
+    try { await fn(); }
+    catch (error) { $("guide-error").textContent = error.message; }
+    finally { pending = false; wizard.removeAttribute("aria-busy"); }
+  }
+  function guideScreen(heading, text, title) {
+    $("guide-step").textContent = heading;
+    $("guide-title").textContent = title;
+    $("guide-caption").textContent = text;
+    guideBody.replaceChildren();
+    guideActions.replaceChildren();
+    $("guide-progress").hidden = true;
+    $("guide-scroll").scrollTop = 0;
+    $("guide-title").focus({preventScroll:true});
+  }
+  const guideApi = (action, fields = {}) => api("/api/workspace/wizard",
+    {action, id: planDraft?.id, rev: planDraft?.rev, ...fields});
+  async function guideHome() {
+    const {drafts} = await guideApi("list");
+    if (!drafts.length) return guideLoad();
+    guideScreen("Project planner", "Pick up where you left off in Terminal or Workspace.", "Your projects");
+    guideBody.append(guideButton("＋  New plan", () => guideLoad(), "primary"));
+    for (const d of drafts) {
+      const row = guideButton(d.name, () => guideLoad(d.id), "guide-row");
+      row.append(el("small", (d.session ? "Build" : "Draft") + " · " + d.id.slice(0, 8) + (d.folder ? " · " + d.folder : "")));
+      guideBody.append(row);
+    }
+  }
+  async function guideLoad(id) {
+    planDraft = await guideApi(id ? "get" : "new", {id});
+    guideQuestion();
+  }
+  function guideQuestion(key = planDraft.next) {
+    if (!key) return guideReview();
+    const d = planDraft, index = d.questions.findIndex(q => q.key === key), q = d.questions[index];
+    const old = d.answers[key] ?? q.default;
+    guideScreen("Question " + (index + 1) + " of " + d.questions.length + " · Saved locally", q.hint, q.title);
+    const bar = $("guide-progress");
+    bar.hidden = false; bar.max = d.questions.length; bar.value = index + 1;
+    async function save(value) {
+      planDraft = await guideApi(d.session ? "budget" : "answer", {key, value});
+      guideQuestion();
+    }
+    const group = el("div", null, "guide-options");
+    if (q.choices.length) {
+      guideBody.append(group);
+      for (const value of q.choices) {
+        const choice = guideButton(value, () => save(value), "guide-choice");
+        choice.setAttribute("aria-label", value);
+        choice.setAttribute("aria-pressed", String(old === value));
+        choice.onkeydown = event => {
+          const delta = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[event.key];
+          if (!delta) return;
+          event.preventDefault();
+          group.children[(q.choices.indexOf(value) + delta + q.choices.length) % q.choices.length].focus();
+        };
+        group.append(choice);
+        if (value === old || (!old && value === q.choices[0])) choice.focus();
+      }
+    }
+    guideActions.append(guideButton(index || !d.next ? "Back" : "Close", () => {
+      if (d.session || !d.next) return guideReview();
+      return index ? guideQuestion(d.questions[index-1].key) : wizard.close();
+    }));
+    const spacer = el("span", null, "spacer"); guideActions.append(spacer);
+    if (["research","stack","level"].includes(key) && d.next && !d.follow) {
+      guideActions.append(guideButton("Use recommended settings", async () => {
+        planDraft = await guideApi("defaults"); guideQuestion();
+      }));
+    }
+    if (q.optional) guideActions.append(guideButton("Skip", () => save("")));
+    if (!q.choices.length || q.custom) {
+      const single = ["folder", "budget"].includes(key);
+      const input = el(single ? "input" : "textarea");
+      input.setAttribute("aria-labelledby", "guide-title");
+      input.maxLength = 1800;
+      input.placeholder = q.custom ? "Or write your own…" : q.optional ? "Optional" : "Type your answer…";
+      input.value = q.choices.includes(old) ? "" : old;
+      if (!single) input.rows = q.custom ? 2 : 4;
+      const next = guideButton("Continue", () => save(input.value || (q.custom ? old : "")), "primary");
+      input.onkeydown = event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); next.click(); }
+      };
+      guideBody.append(input);
+      guideActions.append(next);
+      if (!q.choices.length || input.value || (!old && !q.optional)) input.focus();
+      input.oninput = () => {
+        for (const choice of group.children) choice.setAttribute("aria-pressed",
+          String(!input.value && choice.textContent === old));
+      };
+    }
+    if (d.answers[key] && (d.follow || ["idea","kind","path","mode","flow","audience","folder"].includes(key)))
+      guideBody.append(el("p", "Changing this answer resets dependent choices. Review them before building."));
+  }
+  function guideReview() {
+    const d = planDraft;
+    guideScreen("Plan review · " + d.id.slice(0, 8), d.policy, d.plan.name);
+    const summary = el("section", null, "guide-summary");
+    summary.append(el("strong", d.answers.idea), el("p", d.answers.folder),
+      el("p", d.branch + " · " + d.engine.provider + " / " + d.engine.model));
+    if (d.planning) summary.append(el("p", d.planning));
+    if (d.status) summary.append(el("strong", "Build · " + d.status));
+    guideBody.append(summary);
+    if (Object.keys(d.removed || {}).length) {
+      const removed = el("details");
+      removed.append(el("summary", "No longer in scope after edits"));
+      for (const text of Object.values(d.removed)) removed.append(el("p", text));
+      guideBody.append(removed);
+    }
+    const answers = el("details");
+    answers.append(el("summary", d.session ? "View answers" : "Review & edit answers"));
+    for (const q of d.questions) {
+      const line = guideButton(q.title, () => guideQuestion(q.key), "guide-row");
+      line.disabled = Boolean(d.session);
+      line.append(el("small", d.answers[q.key] || "Skipped"));
+      answers.append(line);
+    }
+    const brief = el("details");
+    brief.append(el("summary", "Instructions for the builder and reviewer"), el("p", d.plan.goal));
+    guideBody.append(answers, brief, el("h3", "Milestones"));
+    for (const m of d.plan.milestones) {
+      const detail = el("details", null, "guide-stage");
+      detail.append(el("summary", m.title), el("p", m.task));
+      guideBody.append(detail);
+      for (const c of m.criteria) guideBody.append(el("p", c, "guide-criterion"));
+    }
+    const check = el("details");
+    check.append(el("summary", "Test each milestone · " + d.answers.stack), el("code", d.plan.final[0]));
+    guideBody.append(check);
+    if (d.can_resume) guideBody.append(guideButton("Change cumulative budget", () => guideQuestion("budget")));
+    if (d.files.length) guideBody.append(el("p", "Reference files · " + d.files.join(", ")));
+    if (!d.session) {
+      const tools = el("div", null, "guide-tools");
+      const file = el("input"); file.type = "file"; file.multiple = true; file.hidden = true;
+      file.accept = $("files").accept;
+      file.onchange = () => guideRun(async () => {
+        if (file.files.length > 4) throw new Error("Choose up to four files.");
+        const files = await Promise.all(Array.from(file.files, async f => {
+          if (f.size > 4000000) throw new Error("Choose files under 4 MB.");
+          const data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(",")[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(f);
+          });
+          return {name:f.name, data};
+        }));
+        planDraft = await guideApi("files", {files}); guideReview();
+      });
+      tools.append(file, guideButton(d.files.length ? "Replace files" : "＋ Attach references", () => file.click()));
+      if (d.files.length) tools.append(guideButton("Clear files", async () => {
+        planDraft = await guideApi("files", {files:[]}); guideReview();
+      }));
+      if (d.engine.ready && !d.follow) tools.append(guideButton("Ask for a follow-up", async () => {
+        if (!confirm("Send your brief answers to " + d.engine.model + " for one follow-up? This may cost extra. Files and the folder path stay local.")) return;
+        $("guide-caption").textContent = "Thinking about your brief…";
+        try { planDraft = await guideApi("suggest"); guideQuestion(); }
+        finally { if (!planDraft.follow) $("guide-caption").textContent = d.policy; }
+      }));
+      guideBody.append(tools);
+    }
+    if (!d.engine.ready) guideBody.append(el("p", d.engine.setup));
+    if (d.answers.path === "Explore an idea") guideBody.append(guideButton("Choose where to build", () => guideQuestion("path")));
+    guideBody.append(el("p", "Builds run locally on a dedicated branch. New projects get an empty first commit. Cost and duration are unknown. A call in progress may exceed the budget."));
+    guideActions.append(guideButton("Save & close", () => wizard.close()), el("span", null, "spacer"));
+    if (d.session) guideActions.append(guideButton("Open session", async () => { wizard.close(); await choose(d.session); }));
+    if (d.engine.ready && d.can_resume !== false && d.answers.path !== "Explore an idea") {
+      guideActions.append(guideButton(d.session ? "Continue build" : "Approve & build", async () => {
+        if (!confirm("Allow automatic file edits, local commands and Git commits in " + d.answers.folder + "?\n\n" + d.policy + ". A call in progress can exceed the budget.")) return;
+        planDraft = await guideApi("start", {engine:d.engine, allow_build:true});
+        wizard.close(); await choose(planDraft.session);
+      }, "primary"));
+    }
+  }
+  $("new-project").onclick = $("welcome-plan").onclick = () => {
+    if (!wizard.open) wizard.showModal();
+    guideRun(guideHome);
+  };
   $("new-session").onclick = () => $("new-dialog").showModal(); $("welcome-new").onclick = $("new-session").onclick;
   document.querySelectorAll("[data-close]").forEach(button => { button.onclick = () => button.closest("dialog").close(); });
   $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });

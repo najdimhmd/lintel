@@ -495,11 +495,32 @@ def cmd_setup(a: argparse.Namespace) -> int:
     return main(["watch", "--demo", "--open"]) if demo else code
 
 
+def cmd_guided(a: argparse.Namespace) -> int:
+    from .plan_cli import command
+
+    return command(a)
+
+
 def main(argv: list[str] | None = None) -> int:
     FROM_FILE[:] = load_env_file()  # before the options: their defaults read LINTEL_MODEL
     withhold_named_key()
     ap = argparse.ArgumentParser(prog="lintel", description=__doc__)
     sub = ap.add_subparsers(dest="cmd")
+
+    for name, help_text in (
+        ("plan", "plan a project with a guided interview"),
+        ("build", "review and launch a saved plan"),
+        ("continue", "resume a guided build"),
+        ("projects", "list builds and saved plans"),
+        ("status", "show progress and spend"),
+        ("open", "open the local Workspace"),
+        ("doctor", "check the provider and local tools"),
+    ):
+        guide = sub.add_parser(name, help=help_text)
+        if name in ("plan", "build", "continue"):
+            guide.add_argument("id", nargs="?", help="saved plan ID or unique prefix")
+            guide.add_argument("--no-open", action="store_true", help="skip browser launch")
+        guide.set_defaults(fn=cmd_guided)
 
     su = sub.add_parser("setup", help="a short welcome: what does the thinking, and how to watch")
     su.set_defaults(fn=cmd_setup)
@@ -657,8 +678,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a = ap.parse_args(argv)
     if a.cmd is None:  # the bare command: a welcome the first time, else the list of commands
-        if not ENV_FILE.exists() and sys.stdin.isatty() and sys.stdout.isatty():
-            return cmd_setup(a)
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return cmd_guided(a) if ENV_FILE.exists() else cmd_setup(a)
         ap.print_help()
         if not ENV_FILE.exists():
             print("\nFirst time here? lintel setup")
