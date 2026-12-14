@@ -53,7 +53,11 @@ def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
         q("[data-theme-choice=light]").click();
         out.light = !bg() && q('.light.pick[aria-pressed=true]').ariaLabel === "Lintel light";
         q('.pick[aria-label="Patina light"]').click();
-        out.square = all(".pick").every(b => b.offsetHeight === b.offsetWidth);
+        out.square = all(".pick").every(b => {
+          const css = f.contentWindow.getComputedStyle(b);
+          return b.offsetHeight === b.offsetWidth && css.borderWidth === "0px" &&
+            css.boxShadow === "none" && css.outlineStyle === "none";
+        });
         input(q(".settings-search input"), "Enter to send");
         q("[data-pref=enter]").click();
         q("#settings-close").click();

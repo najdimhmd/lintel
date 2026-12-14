@@ -60,12 +60,13 @@ html[data-wrap=false] body :is(pre,pre code,.event) {white-space:pre;overflow:au
 .tile:has(.actions button:nth-child(2)) .tile-name {margin-right:98px}
 .swatches {display:flex;justify-content:center;gap:clamp(10px,1.4vw,22px);margin-bottom:15px}
 #settings .gallery .tile button.pick {display:block;position:relative;width:min(43%,66px);aspect-ratio:1;border-radius:10px;padding:0;min-height:0;
-color:var(--sample-ink);border:1px solid color-mix(in srgb,var(--sample-ink) 12%,transparent);
-background:linear-gradient(135deg,transparent 48%,color-mix(in srgb,var(--sample-acc) 42%,var(--sample-panel)) 48% 66%,var(--sample-acc) 66%),linear-gradient(135deg,var(--sample-panel),var(--sample-bg));box-shadow:0 2px 3px #0001}
-#settings .gallery .tile button.pick[aria-pressed=true] {outline:2px solid var(--acc);outline-offset:3px}
-#settings .gallery .tile button.pick:is(:hover,:focus-visible) {box-shadow:0 0 0 2px var(--mut)}
-#settings .pick svg {position:absolute;left:10%;top:10%;width:29%;height:29%}
-#settings .pick svg:last-child {left:auto;top:auto;right:-4px;bottom:-4px;background:var(--ink);color:var(--panel);width:18px;height:18px;padding:2px;border-radius:5px;stroke-width:3}
+color:var(--sample-ink);border:0;box-shadow:none;
+background:radial-gradient(ellipse at 94% 100%,var(--sample-acc) 4%,transparent 76%),
+linear-gradient(135deg,var(--sample-panel),color-mix(in srgb,var(--sample-acc) 26%,var(--sample-bg)))}
+#settings .gallery .tile button.pick:hover {filter:saturate(1.25);translate:0 -1px}
+#settings .gallery .tile button.pick:focus-visible {outline:2px solid var(--acc);outline-offset:3px}
+#settings .pick svg {position:absolute;left:10%;top:10%;width:27%;height:27%}
+#settings .pick svg:last-child {left:auto;top:auto;right:8%;bottom:8%;background:var(--sample-panel);color:var(--sample-ink);width:17px;height:17px;padding:2px;border-radius:5px;stroke-width:3}
 #settings .pick[aria-pressed=false] svg:last-child {display:none}
 .actions {position:absolute;right:8px;bottom:10px;gap:0}
 .setting-row {display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 16px;min-height:67px}
