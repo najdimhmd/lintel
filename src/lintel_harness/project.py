@@ -1532,9 +1532,9 @@ class Project:
 
     @contextlib.contextmanager
     def _exclusive(self):
-        """One project run per repository at a time; the lock lives in the git dir."""
-        _, common = _git_dirs(self.ws)
-        lock = common / "lintel-project.lock"
+        """Lock the checkout's index and HEAD, not sibling worktrees' independent indexes."""
+        gd, _ = _git_dirs(self.ws)
+        lock = gd / "lintel-project.lock"
         try:  # opened as it is: a link is refused, and nothing in the file is thrown away
             fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
         except OSError as e:
