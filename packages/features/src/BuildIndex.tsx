@@ -13,6 +13,7 @@ type Build = Project & {
   cost: string;
 };
 export const builds = live<Build[]>([]);
+const batchOf = (p: Build) => p.branch?.match(/^lintel\/(batch-[\w-]+)\//)?.[1];
 const filters: Record<string, (p: Build) => boolean> = {
   All: () => true,
   Attention: (p) => p.priority < 2,
@@ -23,6 +24,8 @@ export function BuildIndex() {
   const list = builds.useValue();
   const [mode, setMode] = useState("All");
   const [query, setQuery] = useState("");
+  const [batch, setBatch] = useState(() => new URLSearchParams(location.search).get("batch") || "");
+  const batches = Array.from(new Set([batch, ...list.map(batchOf)].filter(Boolean)));
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -51,7 +54,7 @@ export function BuildIndex() {
       document.removeEventListener("keydown", focus);
     };
   }, []);
-  const found = list.filter((p) =>
+  const found = list.filter((p) => (!batch || batchOf(p) === batch) &&
     [p.name, p.workspace, p.branch, p.id]
       .join(" ")
       .toLowerCase()
@@ -62,6 +65,19 @@ export function BuildIndex() {
     .sort((a, b) => a.priority - b.priority);
   return (
     <section className="buildIndex" aria-label="Build overview">
+      <div className="mission">
+        <strong>Mission Control</strong>
+        <span>{found.reduce((n,p) => n + p.passed, 0)} / {found.reduce((n,p) => n + p.milestones, 0)} milestones passed</span>
+        {batches.length > 0 && (
+          <select aria-label="Build batch" value={batch} onChange={e => {
+            setBatch(e.target.value);
+            history.replaceState(null, "", e.target.value ? "/?batch=" + encodeURIComponent(e.target.value) : "/");
+          }}>
+            <option value="">All batches</option>
+            {batches.map(id => <option key={id} value={id}>{id}</option>)}
+          </select>
+        )}
+      </div>
       <div className="indexTools">
         <div className="filters" role="group" aria-label="Filter builds">
           {Object.entries(filters).map(([key, test]) => (
@@ -127,7 +143,8 @@ export function BuildIndex() {
         })}
       </div>
       <p className="noHits" hidden={!!rows.length}>
-        No matching builds.
+        {batch && !list.some(p => batchOf(p) === batch) ?
+          <>Waiting for batch records. <a href="/workspace">Check Workspace chats</a></> : "No matching builds."}
       </p>
     </section>
   );

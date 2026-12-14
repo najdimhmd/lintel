@@ -293,7 +293,18 @@ button:disabled {cursor:not-allowed;opacity:.5}
 #options-form header h2 {margin:0}
 #options-form header p {margin:4px 0 0}
 #options-form .dialog-actions {margin:0;border-top:1px solid var(--line);border-bottom:0}
-.option-body {overflow:auto;overscroll-behavior:contain;padding:8px 24px 6px;scrollbar-width:thin}
+.option-body {overflow:auto;min-height:0;overscroll-behavior:contain;padding:8px 24px 20px;scrollbar-width:thin}
+#parallel-tools {padding:8px 0;border-bottom:1px solid var(--line);margin-bottom:10px}
+#parallel-tools summary {cursor:pointer;color:var(--ink);font-weight:500}
+#parallel-tools label {display:block;margin-block:10px}
+#parallel-tools #parallel-plan {display:block;width:100%;margin-top:6px}
+#parallel-status {overflow-wrap:anywhere}
+@media (max-width:700px) {
+  .workspace-page #options-dialog[open] {animation:none;background:var(--panel);opacity:1}
+  .workspace-page #inspector .tabs button {transition:none}
+  #preview-pin {scroll-margin-top:128px}
+  #preview-panel:has(#preview-frame[src]) .preview-tools + .hint {display:none}
+}
 .option-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 .option-grid label {min-width:0;display:block;margin:8px 0}
 #project-controls {min-width:0;margin:12px 0;padding:8px 16px;background:var(--bg2)}
@@ -1268,3 +1279,6 @@ input:not([dir]),textarea:not([dir]) {direction:ltr;text-align:start}
 #preview-panel[data-managed=true] :is(#preview-form,.preview-tools + .hint) {display:none}
 #preview-panel[data-managed=true] .preview-tools {gap:4px}
 #preview-panel[data-managed=true] .preview-tools :is(a,button) {font-size:12px;padding-inline:8px}
+.mission{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:14px;font:13px var(--sans)}
+.mission span{color:var(--muted)}
+.mission select{margin-left:auto;max-width:100%;color:var(--ink);background:var(--panel);border:1px solid var(--line2);border-radius:8px;padding:6px}

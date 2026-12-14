@@ -612,6 +612,7 @@ function Preview({ hidden }: { hidden: boolean }) {
           Mobile
         </button>
         <button id="preview-refresh">Reload</button>
+        <button id="preview-pin" aria-pressed="false" disabled>Point to change</button>
         <button id="preview-copy">Copy URL</button>
         <a id="preview-external" target="_blank" rel="noopener">
           Open tab ↗
@@ -628,7 +629,9 @@ function Preview({ hidden }: { hidden: boolean }) {
           sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
           referrerPolicy="no-referrer"
         ></iframe>
+        <button id="preview-target" hidden aria-label="Select preview position" />
       </div>
+      <p className="hint" id="pin-hint" role="status"></p>
       <p className="hint">If the app prevents embedding, use Open tab.</p>
     </div>
   );
@@ -696,6 +699,19 @@ function RunOptions() {
           </div>
           <fieldset id="project-controls" hidden>
             <legend>Review for the next message</legend>
+            <details id="parallel-tools">
+              <summary>Run two plans in parallel</summary>
+              <label>
+                Second plan file
+                <input id="parallel-plan" placeholder="plans/second.toml" />
+              </label>
+              <p className="hint">
+                Starts two chats from committed HEAD. Both use the model, execution,
+                tool approval and per-build budget below.
+              </p>
+              <button type="button" id="start-parallel">Start both builds</button>
+              <p id="parallel-status" role="status" />
+            </details>
             <div className="option-grid">
               <label>
                 Reuse checks from

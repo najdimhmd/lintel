@@ -228,6 +228,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = studio.update(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "memory":
                     result = {"memory": studio.memory(parts[2], body)}
+                elif len(parts) == 4 and parts[3] == "parallel":
+                    result = studio.parallel(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "delete":
                     result = studio.remove(parts[2])
                 elif len(parts) == 4 and parts[3] == "stop":
