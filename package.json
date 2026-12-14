@@ -1,0 +1,19 @@
+{
+  "name": "harness",
+  "private": true,
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm typecheck && pnpm --filter @harness/web build",
+    "dev": "pnpm build && node scripts/dev.mjs",
+    "dev:desktop": "pnpm build && pnpm --filter @harness/desktop start",
+    "desktop:mac": "pnpm build && bash scripts/mac.sh",
+    "test": "node --experimental-strip-types --test packages/sdk/test/*.mjs"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.3",
+    "prettier": "^3.6.0"
+  }
+}

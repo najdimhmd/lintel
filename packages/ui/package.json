@@ -1,0 +1,9 @@
+{
+  "name": "@overbuilt/ui",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.tsx",
+  "dependencies": {
+    "react": "^19.2.0"
+  }
+}

@@ -196,7 +196,7 @@ def test_http_workspace_requires_local_origin_and_token(tmp_path):
         assert state["workspace"] == str(tmp_path)
         with urllib.request.urlopen(base + "/workspace") as response:
             assert "frame-src" in response.headers["Content-Security-Policy"]
-            assert b"workspace.js" in response.read()
+            assert b"app.js" in response.read()
     finally:
         server.shutdown()
         server.server_close()

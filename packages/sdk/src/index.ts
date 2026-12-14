@@ -1,0 +1,61 @@
+export interface Project {
+  id: string;
+  name: string;
+  workspace: string;
+  status: string;
+  asking?: unknown;
+  milestones: number;
+  passed: number;
+}
+export interface Session {
+  id: string;
+  title: string;
+  workspace: string;
+  status: string;
+}
+export interface Message {
+  role: string;
+  status: string;
+  text: string;
+  formatted?: [string, string, number?][];
+  project_id?: string;
+  attachments?: { name: string; file: string; type: string }[];
+}
+
+export class Harness {
+  readonly baseUrl: string;
+  constructor(baseUrl = "") {
+    this.baseUrl = baseUrl;
+  }
+  async request<T>(path: string, body?: unknown, token?: string): Promise<T> {
+    if (!path.startsWith("/api/"))
+      throw new Error("Expected a Harness API path");
+    const response = await fetch(
+      this.baseUrl + path,
+      body === undefined
+        ? { cache: "no-store", signal: AbortSignal.timeout(15000) }
+        : {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Watch-Token": token ?? "",
+            },
+            body: JSON.stringify(body),
+          },
+    );
+    const data = await response.json();
+    if (!response.ok)
+      throw new Error(
+        data?.error || "Request failed (" + response.status + ")",
+      );
+    return data;
+  }
+  projects() {
+    return this.request<{ projects: Project[] }>("/api/projects");
+  }
+  session(id: string) {
+    return this.request<Session & { messages: Message[] }>(
+      "/api/workspace/" + encodeURIComponent(id),
+    );
+  }
+}

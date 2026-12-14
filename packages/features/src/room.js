@@ -1,5 +1,5 @@
 // The control room: every build on one screen, and one build's whole run on one board. It reads three JSON routes and changes nothing.
-(function () {
+export function startRoom() {
   "use strict";
   // a table keyed by names that come from a build: it has no inherited entries, so "constructor" is just a name
   function dict(from) { var d = Object.create(null); Object.keys(from || {}).forEach(function (k) { d[k] = from[k]; }); return d; }
@@ -778,7 +778,7 @@
   var TOKEN = null, ANSWERED = dict(), ASKED = null, WAITS = null;
   function waits(list) {
     var them = list.filter(function (p) { return p.asking && !ANSWERED[p.asking.id]; });
-    document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Harness";
+    document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Lintel";
     if (!WAITS) { WAITS = h("div.asking", {hidden: true}); HOME.band.parentNode.insertBefore(WAITS, HOME.band.parentNode.firstChild); }
     once(WAITS, JSON.stringify(them.map(function (p) { return p.id; })), function () {
       fill(WAITS, them.map(function (p) { return h("a.ask", {href: "/p/" + encodeURIComponent(p.id), "data-f": "ask:" + p.id}, icon("bell"), h("span", p.name + " waits for your answer"), h("b", "Answer")); }));
@@ -1732,4 +1732,4 @@
   }
 
   if (PID) { build(); builds(); } else home();
-})();
+}

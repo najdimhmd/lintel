@@ -975,7 +975,7 @@ def test_the_server_answers_reads_only_and_only_by_a_local_name(site):
     assert headers["Server"].strip() == "lintel-watch", "it does not say which Python serves it"
     assert get(site + "/api/projects", host="evil.example")[0] == 403
     assert get(site + "/api/projects", host="evil.example:8787")[0] == 403
-    for path in ("/", f"/p/{PLANES}", "/ui.js", "/room.js", "/room.css", "/buddy.css",
+    for path in ("/", f"/p/{PLANES}", "/app.js", "/room.css", "/buddy.css",
                  "/theme.js", "/kit/logo.svg", "/kit/kit.css", "/kit/fonts/noto-arabic.woff2"):
         assert get(site + path)[0] == 200, path
     for path in ("/kit/audit.py", "/kit/../pyproject.toml", "/kit/%2e%2e/pyproject.toml",
@@ -2162,7 +2162,7 @@ def test_another_sites_page_is_refused_before_any_work_and_a_followed_link_is_no
     assert ask(api, Origin="null") == 403
     assert ask(api, Origin=f"http://{host}.evil.example") == 403
     cross = {"Sec-Fetch-Site": "cross-site"}
-    assert ask(api, **cross) == 403 and ask(site + "/room.js", **cross) == 403
+    assert ask(api, **cross) == 403 and ask(site + "/app.js", **cross) == 403
     link = {**cross, "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
     assert ask(site + "/", **link) == 200, "a link from elsewhere may open the page"
     assert ask(api, **link) == 403 and ask(site + "/_audit.html", **link) == 403
@@ -2208,10 +2208,10 @@ def test_only_so_many_requests_are_answered_at_once(demo, monkeypatch):
         t = threading.Thread(target=lambda: first.append(ask(url + "/api/projects")))
         t.start()
         assert held.wait(10)
-        assert ask(url + "/room.js") == 503, "the one place is taken"
+        assert ask(url + "/app.js") == 503, "the one place is taken"
         hold.set()
         t.join(10)
-        assert first == [200] and ask(url + "/room.js") == 200, "and it is given back"
+        assert first == [200] and ask(url + "/app.js") == 200, "and it is given back"
 
 
 def test_a_state_file_of_no_sensible_size_is_told_only_so_far(demo):
@@ -2316,7 +2316,7 @@ def test_watch_queues_parallel_asset_connections(tmp_path):
         clients = [stack.enter_context(socket.create_connection(srv.server_address, timeout=3))
                    for _ in range(12)]
         for conn in clients:
-            conn.sendall(b"GET /settings.js HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+            conn.sendall(b"GET /app.js HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
         srv.timeout = 2
         for _ in clients:
             srv.handle_request()
