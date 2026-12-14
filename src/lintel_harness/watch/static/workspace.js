@@ -105,6 +105,7 @@
   async function choose(id, creating = false) {
     $("browse-work").setAttribute("aria-expanded", "false");
     watchingId = null;
+    historyIndex = -1;
     const firstDraft = creating && !sid && !logs;
     if (projectId || (logs && creating)) { location.href = (creating ? "/workspace" : "/logs") + "?session=" + id; return; }
     if (sid !== id && !firstDraft) resetProjectOptions();
@@ -838,6 +839,25 @@
     } finally { busy = false; $("send").disabled = false; }
   });
   $("prompt").oninput = handle(async () => { requestId = uid(); await saveDraft(); });
+  let historyIndex = -1;
+  $("prompt").addEventListener("input", () => { historyIndex = -1; });
+  $("prompt").addEventListener("keydown", event => {
+    const input = event.currentTarget;
+    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+        !["ArrowUp", "ArrowDown"].includes(event.key) || input.selectionStart !== input.selectionEnd) return;
+    const prompts = (state?.messages || []).filter(m => m.role === "user").reverse();
+    const up = event.key === "ArrowUp";
+    if (historyIndex < 0 && (input.value || !up)) return;
+    if (historyIndex >= 0 && (input.value !== prompts[historyIndex]?.text ||
+        input.selectionStart !== input.value.length)) { historyIndex = -1; return; }
+    const index = historyIndex + (up ? 1 : -1);
+    if (index >= prompts.length) return;
+    event.preventDefault();
+    input.value = prompts[index]?.text || "";
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    historyIndex = index;
+  });
   $("prompt").onkeydown = event => { if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); } };
   $("attach").onclick = () => $("files").click(); $("files").onchange = handle(async () => { await addFiles($("files").files); $("files").value = ""; });
   $("prompt").onpaste = handle(async event => { if (event.clipboardData.files.length) { event.preventDefault(); await addFiles(event.clipboardData.files); } });
