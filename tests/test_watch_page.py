@@ -1715,6 +1715,38 @@ def test_add_project_opens_planner_after_filter_rerenders(site, monkeypatch, tmp
 
 
 @in_a_browser
+def test_project_types_toggle_then_continue_and_reopen(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    const step = n => until(() => q("#guide-progress").value === n && !q("#project-guide").hasAttribute("aria-busy"));
+    const choice = name => button("#guide-body", new RegExp(name));
+    const next = () => button("#guide-actions", /Continue/);
+    q("#welcome-plan").click();
+    await step(1);
+    choice("Start a new project").click();
+    await step(2);
+    choice("Guided").click();
+    await step(3);
+    q("#guide-body textarea").value = "A booking API";
+    next().click();
+    await step(4);
+    choice("API").click();
+    out.empty = next().disabled;
+    choice("Web app").click();
+    choice("API").click();
+    const pressed = () => all('#guide-body [aria-pressed=true]').map(flat);
+    out.types = pressed();
+    out.still = q("#guide-progress").value;
+    next().click();
+    await step(5);
+    button("#guide-actions", /Back/).click();
+    await step(4);
+    out.saved = pressed();
+""")
+    assert out == {"empty": True, "types": ["Web app", "API"], "still": 4,
+                   "saved": ["Web app", "API"]}
+
+
+@in_a_browser
 def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, monkeypatch, tmp_path):
     working(demo, model(1, "bash", "read_file"),
             {"type": "tool_start", "name": "bash", "call_id": "a", "arguments": {"command": "pytest -q"}},

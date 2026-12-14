@@ -27,6 +27,23 @@ def pick(t, title, values, default=""):
 
 def ask(t, q, old):
     default = old if old is not None else q["default"]
+    if q.get("multiple"):
+        selected = default.split(", ") if default else []
+        t.say("  " + q["hint"])
+        while True:
+            choices = {c: ("✓ " if c in selected else "  ") + c for c in q["choices"]}
+            if selected:
+                choices[":next"] = "Continue · " + ", ".join(selected)
+            choices.update({":back": "Back", ":save": "Save and exit"})
+            answer = pick(t, q["title"], choices, ":next")
+            if answer == ":next":
+                return ", ".join(selected)
+            if answer in (":back", ":save"):
+                return answer
+            if answer in selected:
+                selected.remove(answer)
+            else:
+                selected.append(answer)
     if q["choices"]:
         choices = {c: c for c in q["choices"]}
         if q["custom"]:

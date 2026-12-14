@@ -27,6 +27,16 @@ TYPES = {
                    "Run a scheduled sync"),
     "Other": (None, "What is the first useful result?", "A working end-to-end example"),
 }
+TYPE_CHECKS = {
+    "Website": "A visitor can reach the main action from the website on desktop and mobile.",
+    "Web app": "The web app shows the result of the action and handles failure and retry.",
+    "Internal tool": "The staff workflow respects access boundaries and shows the changes.",
+    "Mobile app": "The mobile workflow works by touch and survives interruption and resume.",
+    "Store": "The store verifies order totals and handles an unsuccessful checkout safely.",
+    "API": "The API contract is tested for valid requests, invalid input and error responses.",
+    "Automation": "The automation can be retried without duplicating the main action.",
+    "Other": "The additional component has a working example connected to the main flow.",
+}
 CHECKS = {
     "Node · built-in tests": ("node", "out=$(node --test --test-reporter=tap) && "
                               "echo \"$out\" | grep -E '^# pass [1-9]'"),
@@ -69,6 +79,10 @@ def infer(idea: str) -> str:
     return "Web app"
 
 
+def project_types(a: dict) -> list[str]:
+    return a.get("kind", infer(a.get("idea", ""))).split(", ")
+
+
 def recommended(a: dict) -> str:
     if a.get("path") == PATHS[1] and a.get("folder"):
         path = Path(a["folder"])
@@ -76,9 +90,10 @@ def recommended(a: dict) -> str:
                              ("pubspec.yaml", "Flutter"), ("pyproject.toml", "Python")]:
             if (path / file).is_file():
                 return next(k for k in CHECKS if k.startswith(prefix))
-    if a.get("kind") in ("API", "Automation"):
+    primary = project_types(a)[0]
+    if primary in ("API", "Automation"):
         return "Python · pytest"
-    return "Flutter" if a.get("kind") == "Mobile app" else "Node · built-in tests"
+    return "Flutter" if primary == "Mobile app" else "Node · built-in tests"
 
 
 def questions(a: dict, follow: dict | None = None) -> list[dict]:
@@ -94,9 +109,10 @@ def questions(a: dict, follow: dict | None = None) -> list[dict]:
         "Deep covers risks. Advanced adds engineering constraints.", MODES, "Guided")
     ask("idea", "What are you building?", "One sentence is enough. Include who it helps.")
     idea = a.get("idea", "")
-    kind = a.get("kind", infer(idea))
-    ask("kind", "What kind of project is it?", "Sets the questions and engineering rules.",
-        TYPES, infer(idea))
+    kinds = project_types(a)
+    ask("kind", "What are the parts of your project?",
+        "Select one or more. The first choice sets the suggested test setup.", TYPES, infer(idea))
+    result[-1]["multiple"] = True
     existing = a.get("path") == PATHS[1]
     words = re.findall(r"\w+", idea.lower())
     while words and words[0] in {"a", "an", "the", "build", "my"}:
@@ -112,15 +128,20 @@ def questions(a: dict, follow: dict | None = None) -> list[dict]:
     if mode != "Quick":
         ask("audience", "Who will use it?", "Name the people and the context.",
             ["Customers", "My team", "Just me"], custom=True, optional=True)
-    _, prompt, *choices = TYPES[kind]
-    ask("flow", prompt, "Choose an example or describe your own.", choices, custom=True)
+    if len(kinds) == 1:
+        _, prompt, *choices = TYPES[kinds[0]]
+        ask("flow", prompt, "Choose an example or describe your own.", choices, custom=True)
+    else:
+        ask("flow", "Which workflow should connect these parts?",
+            "Describe how they work together or choose a starting point.",
+            [TYPES[k][2] for k in kinds], custom=True)
     if follow:
         ask("follow", follow["question"], "Suggested by your model. Only your answer is applied.",
             follow["choices"], custom=True, optional=True)
     if mode != "Quick":
         ask("scope", "What else must be included?", "Features, integrations or languages.",
             optional=True)
-        if TYPES[kind][0] in {"site", "app", "dashboard", "store"}:
+        if any(TYPES[k][0] in {"site", "app", "dashboard", "store"} for k in kinds):
             ask("style", "How should it feel?", "Choose a direction or describe your own.",
                 ["Quiet and minimal", "Editorial photography and subtle motion",
                  "Compact and keyboard-first"], custom=True, optional=True)
@@ -156,7 +177,14 @@ def questions(a: dict, follow: dict | None = None) -> list[dict]:
     return result
 
 
-def validate(q: dict, value: str) -> str:
+def validate(q: dict, value: str | list[str]) -> str:
+    if q.get("multiple"):
+        items = value.split(",") if isinstance(value, str) else value
+        if not isinstance(items, list) or not items or len(items) > len(q["choices"]):
+            raise ValueError("Choose one or more project types.")
+        if any(not isinstance(item, str) or item.strip() not in q["choices"] for item in items):
+            raise ValueError("Choose a project type from the list.")
+        return ", ".join(dict.fromkeys(item.strip() for item in items))
     if not isinstance(value, str) or len(value) > 1800 or any(
             not c.isprintable() and c != "\n" for c in value):
         raise ValueError("Use plain text up to 1,800 characters.")
@@ -180,7 +208,12 @@ def validate(q: dict, value: str) -> str:
 
 
 def compile_plan(a: dict, follow: dict | None = None) -> dict:
-    kind, flow, *_ = TYPES[a["kind"]]
+    from .project import KINDS
+
+    kinds = project_types(a)
+    codes = list(dict.fromkeys(TYPES[k][0] for k in kinds if TYPES[k][0]))
+    kind = next((k for k in codes if KINDS[k][1]), codes[0] if codes else None)
+    flow = TYPES[kinds[0]][1] if len(kinds) == 1 else "Shared workflow"
     _, retries = LEVELS[a["level"]]
     check = CHECKS[a["stack"]][1]
     lines = [a["idea"], f'{a["path"]} · {a["kind"]} · {a["mode"]}',
@@ -214,6 +247,11 @@ def compile_plan(a: dict, follow: dict | None = None) -> dict:
         start + "Implement the main action for "
         + (a.get("audience") or "the intended user") + ": " + a["flow"],
         ["A user can complete this flow: " + a["flow"]])
+    if len(kinds) > 1:
+        add("integrate", "Connect " + a["kind"],
+            "Connect the selected parts through the shared workflow. Test the boundaries "
+            "between them, including a failed operation and recovery",
+            [TYPE_CHECKS[k] for k in kinds])
     features = [s.strip() for s in a.get("scope", "").splitlines() if s.strip()]
     if len(features) > 8:
         features = [a["scope"]]
@@ -238,6 +276,11 @@ def compile_plan(a: dict, follow: dict | None = None) -> dict:
     title = title[:1].upper() + title[1:]
     plan = dict(name=title or "New project", kind=kind, goal="\n".join(lines), milestones=stages,
                 final=[check], recheck=False, review=True, commit="feat({id}): {title}")
+    if len(codes) > 1:
+        packs = dict.fromkeys(pack for code in codes for pack in KINDS[code][0])
+        plan["rules_files"] = ["pack:" + pack for pack in packs if pack not in KINDS[kind][0]]
+        if any(KINDS[code][2] for code in codes):
+            plan["kit"] = True
     if a.get("exclude"):
         plan["rules"] = ["Out of scope. Preserve existing behavior here: " + a["exclude"]]
     if a.get("style"):

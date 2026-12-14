@@ -914,10 +914,26 @@ export function startWorkspace() {
       guideQuestion();
     }
     const group = el("div", null, "guide-options");
+    const selected = new Set(q.multiple && old ? old.split(", ") : []);
+    const nextTypes = guideButton("Continue", () => save([...selected]), "primary");
+    const summary = el("span");
+    summary.setAttribute("role", "status");
+    function syncChoices() {
+      nextTypes.disabled = !selected.size;
+      summary.textContent = selected.size ? selected.size + " selected · First: " + [...selected][0] : "Select at least one";
+      for (const button of group.children) button.setAttribute("aria-pressed", String(selected.has(button.textContent)));
+    }
     if (q.choices.length) {
       guideBody.append(group);
       for (const value of q.choices) {
-        const choice = guideButton(value, () => save(value), "guide-choice");
+        const choice = el("button", value, "guide-choice");
+        choice.type = "button";
+        choice.onclick = () => {
+          if (!q.multiple) return guideRun(() => save(value));
+          if (selected.has(value)) selected.delete(value);
+          else selected.add(value);
+          syncChoices();
+        };
         choice.setAttribute("aria-label", value);
         choice.setAttribute("aria-pressed", String(old === value));
         choice.onkeydown = event => {
@@ -927,7 +943,7 @@ export function startWorkspace() {
           group.children[(q.choices.indexOf(value) + delta + q.choices.length) % q.choices.length].focus();
         };
         group.append(choice);
-        if (value === old || (!old && value === q.choices[0])) choice.focus();
+        if (value === (q.multiple ? [...selected][0] : old) || (!old && value === q.choices[0])) choice.focus();
       }
     }
     guideActions.append(guideButton(index || !d.next ? "Back" : "Close", () => {
@@ -939,6 +955,10 @@ export function startWorkspace() {
       guideActions.append(guideButton("Use recommended settings", async () => {
         planDraft = await guideApi("defaults"); guideQuestion();
       }));
+    }
+    if (q.multiple) {
+      guideActions.append(summary, nextTypes);
+      syncChoices();
     }
     if (q.optional) guideActions.append(guideButton("Skip", () => save("")));
     if (!q.choices.length || q.custom) {

@@ -36,7 +36,8 @@ def prepare(path: Path, existing: bool, branch: str) -> None:
         if not path.is_dir() or not (path / ".git").exists():
             raise ValueError("Choose the root of an existing Git repository.")
         if git(path, "status", "--porcelain", "--untracked-files=all").stdout.strip():
-            raise ValueError("Uncommitted work found. Commit or stash it before starting.")
+            raise ValueError("Uncommitted work found. Choose a clean copy under Review & edit "
+                             "answers, or commit or stash your changes before starting.")
         preflight(path, allow_main=True, dirty_ok=False)
         git(path, "switch", "-c", branch)
 
@@ -172,9 +173,10 @@ class Planner:
                 a.pop(field)
         if key in ("path", "idea"):
             a.pop("folder", None)
-        if key in ("idea", "kind"):
+        changed_type = key == "kind" and guided.project_types(old)[0] != guided.project_types(a)[0]
+        if key == "idea" or changed_type:
             a.pop("flow", None)
-        if key in ("path", "idea", "kind", "folder"):
+        if key in ("path", "idea", "folder") or changed_type:
             a.pop("stack", None)
         for q in fields:
             field = q["key"]

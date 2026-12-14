@@ -347,3 +347,48 @@ def test_docker_preflight_and_image_approval(planner, tmp_path, monkeypatch):
     finally:
         if sid in studio.workers:
             studio.cancel(sid)
+
+
+def test_multiple_types_reach_the_build_and_review(planner, tmp_path):
+    from lintel_harness.project import has_screens, kind_packs, load_rules, wants_kit
+
+    kinds = ["API", "Web app", "Mobile app", "Automation", "Internal tool"]
+    d = complete(planner, kind=kinds, flow="Schedule a delivery", style="High contrast")
+    assert d["answers"]["stack"] == "Python · pytest"
+    assert d["answers"]["kind"] == ", ".join(kinds)
+    assert planner.request({"action": "get", "id": d["id"]}) == d
+    path = tmp_path / "preview.json"
+    path.write_text(json.dumps(d["plan"]))
+    plan = load_plan(path)
+    assert has_screens(plan) and wants_kit(plan) and plan.design == "High contrast"
+    packs = kind_packs(plan) + plan.rules_files
+    assert len(packs) == len(set(packs))
+    assert set(packs) == {"pack:" + p for p in ("api", "app", "ui", "cli", "going-live", "screens")}
+    assert len(load_rules(tmp_path, packs, repo=False)) == len(packs)
+    integration = next(m for m in plan.milestones if m.id == "integrate")
+    assert list(integration.criteria) == [guided.TYPE_CHECKS[k] for k in kinds]
+    for prompt in (compose_prompt(plan, integration, 0, {"milestones": {}}, None),
+                   compose_review_prompt(plan, integration, 0, "abcdef", "diff")):
+        assert all(k in prompt and guided.TYPE_CHECKS[k] in prompt for k in kinds)
+    edited = change(planner, d, "answer", key="kind", value=["API", "Automation"])
+    assert "style" not in edited["answers"]
+    assert edited["answers"]["flow"] == "Schedule a delivery"
+    assert edited["answers"]["stack"] == d["answers"]["stack"]
+
+
+def test_project_type_input(planner):
+    d = complete(planner, kind="API")
+    q = next(q for q in d["questions"] if q["key"] == "kind")
+    assert q["multiple"] and guided.validate(q, ["API", "API"]) == "API"
+    for bad in ([], None, ["API", 3], ["fake"], "API, ", "API, Unknown"):
+        with pytest.raises(ValueError):
+            change(planner, d, "answer", key="kind", value=bad)
+    assert planner.request({"action": "get", "id": d["id"]}) == d
+
+
+def test_terminal_selects_two_types(monkeypatch, planner):
+    monkeypatch.setattr("lintel_harness.watch.data.root", lambda: planner.studio.base)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n1\nBooking website\n6\n\n\n:save\n"))
+    cli.main(["plan"])
+    d = planner.request({"action": "get", "id": planner.listing()[0]["id"]})
+    assert d["answers"]["kind"] == "Website, API"
