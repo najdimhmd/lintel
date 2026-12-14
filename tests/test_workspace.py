@@ -242,3 +242,22 @@ def test_task_guidance_is_selected_explicitly_and_once():
     assert instructions(["debugging", "debugging"]).count("Task skill:") == 1
     with pytest.raises(ValueError, match="unknown skills"):
         instructions(["missing"])
+
+
+def test_tool_starts_correct_station_without_starting_queued_calls(tmp_path):
+    run = data._Run(tmp_path, tmp_path)
+    run._event({"type": "run_start", "tool_events": True})
+    run._event({"type": "model_call", "turn": 1, "tool_calls": ["bash", "bash"]})
+    assert run.view()["totals"]["places"] == {}
+    rev = run.rev
+    run._event({"type": "tool_start", "name": "bash", "index": 1, "call_id": "test",
+                "turn": 1, "arguments": {"command": "pytest -q"}})
+    view = run.view(after=2, rev=rev)
+    assert view["totals"]["places"] == {"bench": 1}
+    assert view["turns"][0]["calls"][1]["brief"] == "pytest -q"
+    rev = run.rev
+    run._event({"type": "tool_result", "name": "bash", "call_id": "test", "seconds": 2})
+    view = run.view(after=2, rev=rev)
+    first, second = view["turns"][0]["calls"]
+    assert "seconds" not in first and second["seconds"] == 2
+    assert not view["active_calls"]

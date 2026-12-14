@@ -13,6 +13,8 @@
 
   var SVG = "http://www.w3.org/2000/svg";
   var ICON = {
+    lintel: '<path d="M4 19V6a1 1 0 0 1 1-1h14v4H8v10Z" fill="currentColor" stroke="none"/><path d="M12 13h7v6h-7Z" fill="currentColor" opacity=".7" stroke="none"/>',
+    disclose: '<path d="m9 5 7 7-7 7" stroke-width="2.5"/>',
     home: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
     bot: '<rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><path d="M9 13h.01M15 13h.01"/>',
@@ -221,7 +223,7 @@
         icon(mode === "dark" ? "moon" : "sun"), h("span", mode === "dark" ? "Dark" : "Light")));
     });
     fill(header, h("a.app-logo", {href: "/workspace", "aria-label": "Lintel workspace"},
-      h("span.app-logo-mark", {"aria-hidden": "true"}, "⌜"), "Lintel"), nav, themes);
+      h("span.app-logo-mark", {"aria-hidden": "true"}, icon("lintel")), "Lintel"), nav, themes);
   }
   function theme() {
     document.addEventListener("click", function (e) {

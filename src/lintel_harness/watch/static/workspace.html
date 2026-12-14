@@ -30,7 +30,7 @@
   <div id="notice" role="status" hidden></div>
   <div class="working-area">
    <section class="conversation" aria-label="Conversation">
-    <div id="messages"><div class="welcome"><h2>What are you building?</h2><p>Start with a task or choose a project plan for milestone reviews.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
+    <div id="messages"><div class="welcome"><svg class="compose-symbol" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="3" aria-hidden="true"><path d="M26 10H13Q6 10 6 17V35Q6 42 13 42H31Q38 42 38 35V22"/><path d="m18 30 2-7L37 6q5-5 7 2l-18 20zM35 9l5 5"/></svg><h2>What are you building?</h2><p>Start with a task or choose a project plan for milestone reviews.</p><button class="primary" id="welcome-new">Choose a workspace</button></div></div>
     <form id="composer">
      <div id="run-summary" aria-live="polite"></div>
      <div id="attachment-list" aria-label="Attached files"></div>
@@ -46,6 +46,59 @@
      <div class="panel-heading"><div><p id="role-label" class="eyebrow">WORKSHOP</p><h2 id="activity-title">Ready when you are</h2></div><span id="run-status">Idle</span></div>
      <div id="progress-strip" hidden><progress id="milestone-progress" aria-label="Milestones passed"></progress><span id="milestone-count"></span></div>
      <div id="scene" aria-label="Live tool activity">
+      <svg class="interior" viewBox="0 0 600 400" preserveAspectRatio="none" aria-hidden="true">
+       <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="var(--sky-top)"/><stop offset="1" stop-color="var(--sky-end)"/></linearGradient>
+        <linearGradient id="wall" x2="0" y2="1"><stop stop-color="var(--studio-top)"/><stop offset="1" stop-color="var(--studio-base)"/></linearGradient>
+        <linearGradient id="boards" x2="0" y2="1"><stop stop-color="var(--wood-dark)"/><stop offset=".32" stop-color="var(--wood)"/><stop offset="1" stop-color="var(--wood-dark)"/></linearGradient>
+        <linearGradient id="pool" x2="0" y2="1"><stop stop-color="#ffd592" stop-opacity=".38"/><stop offset="1" stop-color="#ffd592" stop-opacity="0"/></linearGradient>
+        <pattern id="bricks" width="56" height="26" patternUnits="userSpaceOnUse"><path d="M0 0H56M0 13H56M14 0V13M42 13V26" fill="none" stroke="var(--ink)" stroke-opacity=".055"/></pattern>
+        <pattern id="glints" width="14" height="10" patternUnits="userSpaceOnUse"><path d="M2 2h4v4H2zm7 1h2v3H9z" fill="#ffe5a2" opacity=".65"/></pattern>
+        <g id="plant">
+         <path d="M0 2Q-12-50-37-55Q-37-19 0 2" fill="#47806e"/><path d="M0 2Q-22-37 4-72Q23-28 0 2" fill="#7caa7b"/>
+         <path d="M0 2Q4-40 32-47Q32-13 0 2" fill="#4e917a"/><path d="M0 5Q-3-29-32-29Q-27-4 0 5" fill="#96b17b"/>
+         <path d="M-19 0H19L14 26H-14Z" fill="#bb7453"/><rect x="-21" y="-2" width="42" height="7" rx="2" fill="#dd9b6c"/>
+         <path d="M9 5h10l-5 21H6" fill="#8b463e" opacity=".5"/>
+        </g>
+        <g id="lamp">
+         <path d="M0 0V22" stroke="#13282c" stroke-width="3"/>
+         <path d="M-12 30L-54 121H54L12 30" fill="url(#pool)"/>
+         <circle cy="29" r="6" fill="#ffe9b1"/>
+         <path d="M-16 30Q-10 16-5 16H5Q10 16 16 30" fill="#b67844"/><rect x="-16" y="28" width="32" height="4" rx="2" fill="#f4cb87"/>
+        </g>
+        <g id="view">
+         <rect x="-45" y="0" width="90" height="88" rx="4" fill="url(#sky)"/>
+         <path class="cloud" d="M-38 26q0-6 7-6q6-12 15 0q7-2 8 6z" fill="#f5ebd7" opacity=".55"/>
+         <path d="M-45 50h14V38h10v17h13V28h8v13h10v12h8v-8h13v18h14v25h-90" fill="#395064" opacity=".7"/>
+         <path d="M-45 61h9V48h12v20h7V57h15v9h10V40h13v21h8v-7h16v34h-90" fill="#203648"/>
+         <path d="M-36 50h12v28h-12zm44-8h13v38H8zm21 15h16v26H29z" fill="url(#glints)" class="office-lights"/>
+         <path d="M0 0v88M-45 35h90" stroke="#293335" stroke-width="4"/>
+         <rect x="-45" width="90" height="88" rx="4" fill="none" stroke="#17262d" stroke-width="6"/>
+         <rect x="-51" y="87" width="102" height="6" rx="2" fill="#936844"/>
+        </g>
+        <g id="level">
+         <path fill="url(#wall)" d="M0 0h600v146H0z"/><path fill="url(#bricks)" d="M0 0h600v146H0z"/>
+         <path d="M0 128H600V146H0" fill="#152227" opacity=".26"/><path d="M0 131H600" stroke="#a17553" stroke-width="3"/>
+         <path d="M0 139H600V200H0" fill="url(#boards)"/>
+         <path d="M0 152H600M0 169H600M0 189H600M26 139L-35 194M106 139L66 194M184 139L159 194M260 139L250 194M340 139L350 194M416 139L441 194M494 139L534 194M574 139L635 194" fill="none" stroke="#231b19" opacity=".26" stroke-width="1.4"/>
+         <path d="M0 193H600" stroke="#bb9065" stroke-width="3"/><path d="M0 197H600" stroke="#1a2026" stroke-width="6"/>
+         <use href="#lamp" x="29"/><use href="#lamp" x="571"/>
+         <g fill="#1a1717" opacity=".24"><ellipse cx="100" cy="149" rx="65" ry="10"/><ellipse cx="300" cy="149" rx="65" ry="10"/><ellipse cx="500" cy="149" rx="65" ry="10"/></g>
+        </g>
+       </defs>
+       <use href="#level"/><use href="#level" y="200"/>
+       <use href="#view" x="200" y="21"/><circle cx="222" cy="39" r="9" fill="#fff0bf"/><use href="#view" transform="translate(400 21) scale(-1 1)"/>
+       <use href="#plant" transform="translate(579 125) scale(.58)"/><use href="#plant" transform="translate(21 123) scale(.7)"/>
+       <use href="#plant" transform="translate(198 318) scale(.96)"/><use href="#plant" transform="translate(573 329) scale(.5)"/>
+       <use href="#lamp" x="200" y="200"/><use href="#lamp" x="400" y="200"/>
+       <g transform="translate(367 257)">
+        <rect width="66" height="50" rx="3" fill="#18292b"/><rect x="3" y="3" width="60" height="44" rx="2" fill="#b9936f"/>
+        <g fill="#e5ddc6"><rect x="7" y="7" width="24" height="32" transform="rotate(-5 17 15)"/><rect x="38" y="8" width="19" height="16" transform="rotate(8 48 19)"/></g>
+        <path stroke="#529487" stroke-width="2" fill="none" d="M13 34V20l7 3 7-8M40 13l11 2m-11 2 7 1"/><circle cx="17" cy="9" r="2" fill="#c57457"/><circle cx="48" cy="10" r="2" fill="#c57457"/>
+        <rect x="40" y="28" width="13" height="13" fill="#f0c66b"/>
+       </g>
+       <g transform="translate(14 296)" fill="#ac7b54"><rect width="34" height="25" rx="2"/><rect x="3" y="27" width="36" height="23" rx="2"/><path d="M4 5H29M8 33H35" stroke="#63452e" stroke-width="3"/><path d="M14 0h8v11h-8zm2 27h9v12h-9z" fill="#e2b18d"/></g>
+      </svg>
       <button class="station" data-place="board"><span class="station-art">▤</span><strong>Plan</strong><small>Next steps</small></button>
       <button class="station" data-place="shelf"><span class="station-art">▥</span><strong>Files</strong><small>Read & explore</small></button>
       <button class="station" data-place="desk"><span class="station-art">⌨</span><strong>Build</strong><small>Write & edit</small></button>

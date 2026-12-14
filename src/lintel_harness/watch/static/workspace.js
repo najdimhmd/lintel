@@ -263,6 +263,9 @@
       $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."), link);
       return;
     }
+    const path = "/logs?project=" + encodeURIComponent(pid);
+    document.querySelector('[data-nav="logs"]').href = path;
+    $("logs-link").href = path;
     projectSnapshot = project;
     const listed = projects.find(item => item.id === pid);
     if (listed && (listed.status !== project.status || listed.passed !== project.passed)) {
@@ -296,7 +299,7 @@
         .filter(c => c.seconds != null).slice(-100);
       drawTrail();
     }
-    if (project.status === "running" && project.final?.state === "running") {
+    if (project.status === "running" && project.final?.state === "checking") {
       active.set("final", {place: "bench", what: "Running final checks"});
     } else if (project.status === "running" && agent) {
       if (agent.phase === "checking") active.set("check", {place: "bench", what: "Checking the milestone"});
@@ -311,11 +314,14 @@
     $("back-workspace").href = "/p/" + encodeURIComponent(projectId); $("back-workspace").textContent = "Back to milestone workshop ↗";
     const runs = (project.stones || []).flatMap(stone => stone.runs.map(run => ({...run, title: stone.title || stone.id})));
     for (const agent of project.agents || []) if (!runs.some(r => r.stage === agent.stage && r.name === agent.name)) runs.push({...agent, kind: agent.role});
+    const activeRun = project.agents?.[0];
     const optionsKey = runs.map(r => r.stage + "/" + r.name).join("|");
     if (version !== optionsKey) {
       version = optionsKey; const old = $("log-run").value;
       $("log-run").replaceChildren(...runs.map(run => { const option = el("option", run.title + " · " + run.kind + " · " + run.name); option.value = run.stage + "/" + run.name; return option; }));
-      $("log-run").value = runs.some(r => r.stage + "/" + r.name === old) ? old : runs.length ? runs.at(-1).stage + "/" + runs.at(-1).name : "";
+      const latest = activeRun || runs.at(-1);
+      $("log-run").value = runs.some(r => r.stage + "/" + r.name === old) ? old
+        : latest ? latest.stage + "/" + latest.name : "";
     }
     const key = $("log-run").value;
     logState(key, "No agent run has been recorded yet.");
@@ -367,8 +373,10 @@
     lastPlace = place; lastMood = mood;
     const target = document.querySelector('.station[data-place="' + place + '"]');
     if (!target || selectedView !== "workspace" || logs) return;
-    const worker = $("worker"), x = target.offsetLeft + (target.offsetWidth - worker.offsetWidth) / 2;
-    const y = target.offsetTop + target.offsetHeight - 4;
+    const worker = $("worker");
+    const x = target.offsetLeft + target.offsetWidth * (target.dataset.place === "window" ? .36 : .64) - worker.offsetWidth / 2;
+    const y = target.offsetTop + target.offsetHeight * .94 - worker.offsetHeight;
+    if (worker.dataset.at && worker.dataset.at !== place && !HW.still()) worker.classList.add("walking");
     worker.style.transform = "translate(" + x + "px," + y + "px)";
     HW.set(worker.firstChild, "mood", mood);
     worker.dataset.at = place;
@@ -425,16 +433,36 @@
     if (record.id) node.dataset.eventId = record.id;
     const summary = el("summary"), time = record.time ? new Date(record.time * 1000).toLocaleTimeString() : "+" + Number(record.t || 0).toFixed(1) + "s";
     summary.append(el("time", time), el("span", record.type.replaceAll("_", " "), "kind"), el("span", String(describe(record)).slice(0, 180), "description"));
-    node.append(summary, el("pre", JSON.stringify(record, null, 2))); return node;
+    node.append(summary);
+    node.addEventListener("toggle", () => {
+      if (node.open && !node.querySelector("pre")) node.append(el("pre", JSON.stringify(record, null, 2)));
+    });
+    return node;
   }
-  function filtered() { const query = $("log-filter").value.toLowerCase(); return events.filter(e => !query || JSON.stringify(e).toLowerCase().includes(query)); }
+  function filtered() {
+    const query = logs && $("log-filter").value.toLowerCase();
+    return query ? events.filter(e => JSON.stringify(e).toLowerCase().includes(query)) : events;
+  }
+  let eventRows = new WeakMap();
   function drawEvents() {
-    const opened = new Set(Array.from(document.querySelectorAll("details.event[open]")).map(n => n.dataset.eventId).filter(Boolean));
-    const latest = events.slice(-100);
-    $("activity").replaceChildren(...latest.map(eventNode));
-    if (follow) $("activity").scrollTop = $("activity").scrollHeight;
-    if (logs) { const list = filtered(); $("full-log").replaceChildren(...list.slice(-visible).map(eventNode)); $("more-logs").hidden = list.length <= visible; $("more-logs").textContent = "Show earlier events (" + Math.max(0, list.length - visible) + ")"; }
-    document.querySelectorAll("details.event").forEach(n => { n.open = opened.has(n.dataset.eventId); });
+    const target = logs ? $("full-log") : $("activity");
+    const list = filtered(), nextRows = new WeakMap();
+    const rows = list.slice(logs ? -visible : -100).map(record => {
+      const node = eventRows.get(record) || eventNode(record);
+      nextRows.set(record, node);
+      return node;
+    });
+    eventRows = nextRows;
+    const keep = new Set(rows);
+    for (const child of Array.from(target.children)) if (!keep.has(child)) child.remove();
+    rows.forEach((row, i) => {
+      if (target.children[i] !== row) target.insertBefore(row, target.children[i] || null);
+    });
+    if (!logs && follow) target.scrollTop = target.scrollHeight;
+    if (logs) {
+      $("more-logs").hidden = list.length <= visible;
+      $("more-logs").textContent = "Show earlier events (" + Math.max(0, list.length - visible) + ")";
+    }
   }
   function openPreview(url) {
     $("preview-frame").src = url; $("preview-external").href = url;
@@ -507,6 +535,9 @@
     button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
   };
   $("worker").append(HW.buddy("", "builder", "sleep"));
+  $("worker").ontransitionend = event => {
+    if (event.target === $("worker")) $("worker").classList.remove("walking");
+  };
   document.querySelectorAll(".station").forEach(button => {
     button.dataset.caption = button.querySelector("small").textContent;
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));

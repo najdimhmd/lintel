@@ -372,6 +372,7 @@ class _Run:
         if self.light and kind not in ("run_start", "run_end"):
             return  # a line in a list shows no turns
         if kind == "run_start":
+            self.precise_activity = e.get("tool_events") is True
             cfg = e.get("config") if isinstance(e.get("config"), dict) else {}
             model, provider = _s(e.get("model")), _s(e.get("provider"))
             tools = e.get("tools") if isinstance(e.get("tools"), list) else []
@@ -407,19 +408,38 @@ class _Run:
             self.precise_activity = True
             key = _s(e.get("call_id"))
             name = _s(e.get("name"))
-            self.active_calls[key] = {"state": "tool", "what": name,
-                                      "brief": brief(name, e.get("arguments")),
-                                      "place": place(name, e.get("arguments")), "call_id": key}
+            args = e.get("arguments")
+            at, n = e.get("index"), _i(e.get("turn"))
+            if not n:
+                n = max(self.turns, default=0)
+            turn = self.turns.get(n)
+            calls = turn["calls"] if turn else []
+            if type(at) is not int:
+                at = next((i for i, c in enumerate(calls) if c["name"] == name
+                           and "started" not in c and "seconds" not in c), -1)
+            detail, station = brief(name, args), place(name, args)
+            if turn and 0 <= at < len(calls) and calls[at]["name"] == name:
+                call = calls[at]
+                if not detail:
+                    detail, station = call["brief"], call["place"]
+                call.update(started=True, brief=detail, place=station)
+                self.rev += 1
+                turn["rev"] = self.rev
+            self.active_calls[key] = {"state": "tool", "what": name, "brief": detail,
+                                      "place": station, "call_id": key, "turn": n, "index": at}
         elif kind == "tool_result":
-            self.active_calls.pop(_s(e.get("call_id")), None)
+            start = self.active_calls.pop(_s(e.get("call_id")), None) or {}
             self.tools += 1
             self.errors += bool(e.get("is_error"))
-            calls = self._turn(e.get("turn"))["calls"]
-            at = e.get("index")  # which call of the turn; older logs give only the name
+            turn = self._turn(e.get("turn", start.get("turn")))
+            calls = turn["calls"]
+            at = e.get("index", start.get("index"))
             exact = (type(at) is int and 0 <= at < len(calls)
                      and calls[at]["name"] == e.get("name") and "seconds" not in calls[at])
             for call in [calls[at]] if exact else calls:
                 if call["name"] == e.get("name") and "seconds" not in call:
+                    self.rev += 1
+                    turn["rev"] = self.rev
                     call.update(seconds=_n(e.get("seconds")) or 0.0, error=bool(e.get("is_error")))
                     if _n(e.get("exit_code")) is not None:
                         call["exit"] = _i(e.get("exit_code"))
@@ -495,7 +515,8 @@ class _Run:
                              for g in said["given"] if g]
         for i, g in enumerate(said["given"]):
             if g and i < len(turn["calls"]) and turn["calls"][i]["name"] == g[0]:
-                turn["calls"][i].update(brief=g[1], place=g[2])
+                if not turn["calls"][i].get("started") or not turn["calls"][i]["brief"]:
+                    turn["calls"][i].update(brief=g[1], place=g[2])
                 if g[3] is not None:
                     turn["calls"][i]["plan"] = g[3]
         if not turn.get("text"):
@@ -653,11 +674,12 @@ class _Run:
         places: dict[str, int] = {}
         for k in shown:
             for c in self.turns[k]["calls"]:
-                places[c["place"]] = places.get(c["place"], 0) + 1
+                if not self.precise_activity or c.get("started") or "seconds" in c:
+                    places[c["place"]] = places.get(c["place"], 0) + 1
         return {
             "start": dict(self.start), "end": dict(self.end) if self.end else None,
             "plan": list(self.plan), "doing": doing,
-            "active_calls": list(self.active_calls.values()),
+            "active_calls": list(self.active_calls.values()), "tool_events": self.precise_activity,
             "step": (active or {}).get("active") or (active or {}).get("content") or "",
             "totals": {"cost": None if self.unpriced else round(self.cost, 4),
                        "cost_known": round(self.cost, 4), "cost_unknown": self.unpriced,
@@ -665,7 +687,8 @@ class _Run:
                        "turns": len(shown), "tools": self.tools, "errors": self.errors,
                        "prompt_tokens": self.prompt, "window": self.start.get("window"),
                        "places": places},
-            "turns": [{**self.turns[k], "calls": [dict(c) for c in self.turns[k]["calls"]]}
+            "turns": [{**self.turns[k], "precise": self.precise_activity,
+                       "calls": [dict(c) for c in self.turns[k]["calls"]]}
                       for k in shown
                       if k >= after or (rev is not None and self.turns[k].get("rev", 0) > rev)],
             "last_turn": shown[-1] if shown else 0,
@@ -1385,7 +1408,7 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
                                "tries": m["tries"], "round": len(reviews) + (role == "reviewer"),
                                **{k: view[k] for k in ("start", "end", "plan", "doing", "step",
                                                        "totals", "turns", "last_turn",
-                                                       "moments", "active_calls")}})
+                                                       "moments", "active_calls", "tool_events")}})
         elif status == "running" and not live:
             status = "stopped"  # the record says running, but no process is
         for r in reviews:

@@ -632,6 +632,63 @@
       if (el) el.scrollIntoView({block: "start"});
     }
   }
+  function priority(p) {
+    if (p.asking || p.status === "yours") return 0;
+    if (p.status === "failed") return 1;
+    if (p.status === "running") return 2;
+    if (p.status === "waiting") return 3;
+    return 4;
+  }
+  function buildReason(p) {
+    var b = HOME.det[p.id], n = p.now;
+    if (p.asking) return "A question needs your answer";
+    if (n) return n.doing && n.doing.brief || nowText(n);
+    if (p.status === "running") return "Preparing the next step";
+    if (p.status === "waiting") return restText(p);
+    if (b && b.status === p.status) {
+      var issue = b.needs.find(function (x) { return x.kind === "failed" || x.kind === "final" || x.kind === "checkpoint" || x.kind === "stopped"; });
+      if (issue) return issue.text || issue.where || "Check the last run";
+    }
+    return restText(p);
+  }
+  function buildIndex() {
+    var input = h("input", {type: "search", placeholder: "Find a build or folder", "aria-label": "Find a build or folder"});
+    var filters = h("div.filters", {role:"group", "aria-label":"Filter builds"});
+    var rows = h("div.results"), empty = h("p.noHits", "No matching builds.");
+    var mode = "All", choices = {All:function () {return true;}, Attention:function (p) {return priority(p) < 2;},
+      Running:function (p) {return p.status === "running";}, Paused:function (p) {return p.status === "stopped" || p.status === "waiting";}};
+    var buttons = Object.keys(choices).map(function (key) {
+      var button = h("button", {type:"button", on:{click:function () { mode = key; update(); }}}, key, h("b"));
+      add(filters, button); return button;
+    });
+    function update() {
+      var query = input.value.trim().toLowerCase();
+      var found = HOME.list.filter(function (p) { return [p.name, p.workspace, p.branch, p.id].join(" ").toLowerCase().indexOf(query) >= 0; });
+      Object.keys(choices).forEach(function (key, i) {
+        buttons[i].setAttribute("aria-pressed", String(mode === key));
+        fill(buttons[i].lastChild, String(found.filter(choices[key]).length));
+      });
+      var list = found.filter(choices[mode]).sort(function (a,b) { return priority(a) - priority(b); });
+      empty.hidden = !!list.length;
+      var items = list.map(function (p) { return [p.id, p.name, p.status, !!p.asking, p.passed, p.milestones, buildReason(p).slice(0,300), cash(spentOf(p),vagueOf(p))]; });
+      once(rows, JSON.stringify(items), function () { keep(rows, function () {
+        fill(rows, list.map(function (p,i) {
+          var msg = items[i][6];
+          return h("a.resultRow", {href:"/p/" + p.id, "data-f":"result:" + p.id, title:p.workspace + " · " + p.branch},
+            p.asking ? W.pill("warn", "question") : W.statusPill(p.status), h("b", W.readableName(p.name)),
+            h("span.reason", {title:msg}, msg), h("span", p.passed + " / " + p.milestones), h("span", items[i][7]), icon("disclose"));
+        }));
+      }); });
+    }
+    input.addEventListener("input", update);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter" && rows.firstChild) rows.firstChild.click(); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || $("m-text").open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+      e.preventDefault(); input.focus(); input.select();
+    });
+    HOME.updateIndex = update;
+    return h("section.buildIndex", {"aria-label":"Build overview"}, h("div.indexTools", filters, input), rows, empty);
+  }
   function drawHome(list) {
     list = list.slice().sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); });
     HOME.list = list;
@@ -641,8 +698,9 @@
     fill($("facts"), fact("builds", list.length), fact("working", working), fact("spent", cash(spent, vague, "n/a")));
     if (!HOME.body) {
       HOME.band = h("section.nowband", {"aria-label": "Working now"}); HOME.body = h("div.projects"); HOME.roads = h("div.roads");
-      main.className = "home"; fill(main, h("div.wall", HOME.band, HOME.roads, HOME.body));
+      main.className = "home"; fill(main, h("div.wall", buildIndex(), HOME.band, HOME.roads, HOME.body));
     }
+    HOME.updateIndex();
     once(HOME.band, JSON.stringify(list.map(function (p) { return [p.id, p.status, p.passed, p.now && nowText(p.now), p.now && moodOf(p.now.doing, p.now.role), p.status === "running" ? Math.round(spentOf(p) * 10) : restText(p), vagueOf(p)]; })),
       function () { keep(HOME.band, function () { fill(HOME.band, nowBand(list)); }); });
     var sig = JSON.stringify([HOME.metric, list.map(function (p) {
@@ -717,7 +775,7 @@
   function waits(list) {
     var them = list.filter(function (p) { return p.asking && !ANSWERED[p.asking.id]; });
     document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Harness";
-    if (!WAITS) { WAITS = h("div.asking", {hidden: true}); HOME.band.parentNode.insertBefore(WAITS, HOME.band); }
+    if (!WAITS) { WAITS = h("div.asking", {hidden: true}); HOME.band.parentNode.insertBefore(WAITS, HOME.band.parentNode.firstChild); }
     once(WAITS, JSON.stringify(them.map(function (p) { return p.id; })), function () {
       fill(WAITS, them.map(function (p) { return h("a.ask", {href: "/p/" + encodeURIComponent(p.id), "data-f": "ask:" + p.id}, icon("bell"), h("span", p.name + " waits for your answer"), h("b", "Answer")); }));
     });
@@ -1008,9 +1066,11 @@
   }
   // the last thing a run did at the cursor: where it happened, what to say of it, how the worker looks doing it
   function gist(name, brief) { return !brief || name === "update_plan" ? "" : name === "bash" ? " " + String(brief).slice(0, 30) : " " + tail(brief); }
+  function ran(turn, call) { return !turn.precise || call.started || call.seconds !== undefined; }
   function stops(key, t) {
     var st = runs[key], turn = st && st.list[Math.min(t, st.list.length) - 1], out = [];
     (turn ? turn.calls : []).forEach(function (c, i) {
+      if (!ran(turn, c)) return;
       var k = PLACE[c.place] ? c.place : "desk", last = out[out.length - 1];
       if (last && last.place === k) last.i = i; else out.push({place: k, i: i});
     });
@@ -1027,8 +1087,11 @@
   function lastPlace(key, t) {
     var st = runs[key], list = st ? st.list : [];
     for (var i = Math.min(t, list.length) - 2; i >= 0; i--) {
-      var calls = list[i].calls;
-      if (calls.length) return PLACE[calls[calls.length - 1].place] ? calls[calls.length - 1].place : "desk";
+      var turn = list[i];
+      for (var j = turn.calls.length - 1; j >= 0; j--) {
+        var call = turn.calls[j];
+        if (ran(turn, call)) return PLACE[call.place] ? call.place : "desk";
+      }
     }
     return "";
   }
@@ -1038,7 +1101,7 @@
     if (cur.mode !== "replay") return {plan: now, exact: true};
     var upto = Math.min(cur.t, list.length), reach = bound(cur), last = null, later = false;
     list.forEach(function (t, n) { t.calls.forEach(function (c, i) {
-      if (c.name !== "update_plan") return;
+      if (c.name !== "update_plan" || !ran(t, c)) return;
       if (n < upto - 1 || n === upto - 1 && i <= reach) last = c; else later = true;
     }); });
     if (!last) return {plan: [], exact: true};  // before its first plan there was none
@@ -1140,10 +1203,12 @@
         E.stage[x.k] = el; add(E.line, el);
       });
     }); });
+    var precise = cur.mode === "live" && cur.agent.tool_events;
     var people = cast(p, cur, list), tally = dict(), active = "", jump = E.jump || E.floorOf !== PID;
     var upto = bound(cur), cmd = null, test = "";
     turns.forEach(function (t, n) { t.calls.forEach(function (c, i) {
       var k = PLACE[c.place] ? c.place : "desk";
+      if (!ran(t, c)) return;
       if (n < turns.length - 1 || i <= upto) {
         tally[k] = (tally[k] || 0) + 1;
         if (k === "terminal") cmd = c;
@@ -1159,10 +1224,11 @@
       r.setAttribute("class", "row" + (!plan.length ? "" : !x ? " none" : x.status === "completed" ? " done" : x.status === "in_progress" ? " doing" : ""));
     });
     people.forEach(function (w) { if (w.busy && w.place) active = w.place; });
+    var working = precise ? cur.agent.active_calls.map(function (c) {return c.place;}) : [active];
     SPOTS.forEach(function (x) {
       var el = E.spot[x[0]], n = String(tally[x[0]] || 0);
       if (once(el.n, n, function () { fill(el.n, n); }) && n !== "0" && !jump) { el.n.classList.remove("tick"); void el.n.offsetWidth; el.n.classList.add("tick"); }
-      el.classList.toggle("on", active === x[0]); el.classList.toggle("used", n !== "0");
+      el.classList.toggle("on", working.indexOf(x[0]) >= 0); el.classList.toggle("used", n !== "0");
     });
     E.spots.classList.toggle("quiet", !!cur.gate || !cur.key);
     var s = cur.gate ? null : p.stones[cur.si], at = list.length && list[list.length - 1].state.indexOf("done") === 0 ? list[list.length - 1].k : "task", moving = false;
@@ -1201,7 +1267,7 @@
   function memo(m) { return h("p.memo", m.text); }
   function turnEl(t, before, after, going) {
     return h("li.turn", {"data-n": t.turn}, h("span.n", "turn " + t.turn + (t.cost ? " · " + money(t.cost) : "")), before.map(memo),
-      t.text ? h("p.txt", inline(t.text)) : null, t.calls.map(function (c) { return callEl(c, going); }), after.map(memo));
+      t.text ? h("p.txt", inline(t.text)) : null, t.calls.map(function (c) { return callEl(c, going && ran(t, c)); }), after.map(memo));
   }
   function drawFeed(p, cur) {
     var st = runs[cur.key], list = st ? st.list : [], upto = cur.mode === "replay" ? Math.min(cur.t, list.length) : list.length, box = E.feedBox;
@@ -1292,6 +1358,7 @@
       loading: !!cur.key && !a && !(st && (st.view || st.gone)), gone: !!(st && st.gone && !st.view), wait: false};
     list.slice(0, I.upto).forEach(function (t, n) {
       t.calls.forEach(function (c, i) {
+        if (!ran(t, c)) return;
         if (n === I.upto - 1 && i > reach) return;  // the worker has not got to this call yet
         var w = c.name === "edit_file" || c.name === "write_file";
         if (!w && c.name !== "read_file" || !c.brief) return;
@@ -1339,7 +1406,7 @@
     out.push({k: "files", title: "Files touched", ic: "file", big: I.loading ? "…" : String(I.names.length), sub: I.loading ? "Reading the run…" : I.gone ? "Its log is gone." : I.names.length ? I.names.slice(0, 3).map(tail).join(", ") : "None yet."});
     var sh = I.shown, last = I.reviews[I.reviews.length - 1];
     out.push({k: "check", title: "Done-check" + (sh && I.many ? " · pass " + sh.n : ""), ic: "check", big: I.running ? "running" : sh ? sh.verdict || sh.cut_short || "no verdict" : "not run",
-      tone: I.running ? "live" : !sh ? "" : sh.passed === true ? "ok" : sh.passed === false ? "bad" : "warn", sub: s.done ? "$ " + s.done : "This milestone has no done-check."});
+      tone: I.running ? "live" : !sh ? "" : sh.passed === true ? "ok" : sh.passed === false ? "bad" : "warn", sub: s.done ? "$ " + s.done : I.text && I.text.startsWith("$ ") ? I.text.split("\n")[0] : "This milestone has no done-check."});
     out.push({k: "review", title: "Review", ic: "eye", big: s.review ? reviewNote({review: true, runs: I.reviews}) : "switched off", tone: !last ? "" : last.unusable || last.blocking.length ? "warn" : "ok",
       sub: !s.review ? "This milestone is not reviewed." : !last ? "A second agent reads the work once the check passes." : last.unusable || (last.blocking[0] ? last.blocking[0].problem : count(I.reviews.length, "round") + " of review")});
     if (cur.mode !== "replay") out.push(mine());
@@ -1408,8 +1475,45 @@
     W.show.apply(null, parts);
     E.open = k; E.openSig = sigOf(k, P, cur, I);
   }
+  function focusPanel(p, cur, I) {
+    var s = I.s, a = cur.agent, sh = I.shown, latest = I.reviews[I.reviews.length - 1];
+    var label = "Milestone", title = s ? s.title || s.id : "Final gate", lines = [], tone = "", target = "plan";
+    if (cur.mode === "replay") {
+      label = "Replay"; lines.push(passOf(cur), "Turn " + cur.t);
+    } else if (cur.gate) {
+      label = "Whole build"; target = "gate";
+      (p.final ? p.final.checks : []).forEach(function (c) { if (!c.passed) lines.push(c.what + " · " + c.verdict); });
+      if (!lines.length) lines.push(p.final ? p.final.state : "Not checked yet");
+    } else if (a) {
+      label = [a.role, a.strategy || a.phase].join(" / "); tone = "live"; target = a.phase === "checking" ? "check" : "run";
+      if (a.phase === "checking") lines.push(s.done || "Running the milestone check");
+      else (a.active_calls || []).forEach(function (c) { lines.push(c.what + (c.brief ? " · " + c.brief : "")); });
+      if (!lines.length) lines.push(a.step || doingText(a.doing, a.phase));
+      if (latest && latest.blocking.length && a.role === "builder") lines.push("Fix requested · " + latest.blocking[0].problem);
+      else if (a.checks && a.checks.length) lines.push(a.checks[0]);
+    } else if (latest && latest === cur.e && (latest.blocking.length || latest.unusable)) {
+      label = "Review needs work"; target = "review"; tone = "warn";
+      lines.push(latest.unusable || latest.blocking[0].problem);
+    } else if (sh && sh === cur.e && sh.passed === false) {
+      label = "Check failed"; target = "check"; tone = "bad";
+      var problem = !cur.picked && I.needs.find(function (n) { return n.kind === "failed"; });
+      lines.push(problem && problem.text || I.text || s.done || sh.cut_short || sh.verdict);
+    } else if (s) {
+      label = cur.picked ? "Selected run" : s.stage === "you" ? "Review requested" : s.status;
+      target = s.stage === "you" ? "you" : latest ? "review" : sh ? "check" : "plan";
+      lines.push(cur.picked ? cur.e && runWords(cur.e) : s.because || s.summary || s.task);
+    }
+    var details = lines.filter(Boolean).map(function (text) {return text.slice(0,400);});
+    once(E.focus, JSON.stringify([label, title, details, tone, target]), function () {
+      keep(E.focus, function () {
+        fill(E.focus, h("button.focusInfo", {type:"button", "data-f":"focus-info", "data-tone":tone, on:{click:function () { openCard(target); }}},
+          h("small", label, icon("disclose")), h("strong", title), details.map(function (line) {return h("span",line);})));
+      });
+    });
+  }
   function drawCards(p, cur) {
     var I = info(p, cur), list = cardsOf(p, cur, I);
+    focusPanel(p, cur, I);
     once(E.cards, JSON.stringify(list), function () { keep(E.cards, function () {
       fill(E.cards, list.map(function (c) {
         return h("button.card" + (c.tone ? "." + c.tone : ""), {type: "button", "data-k": c.k, "data-f": "k:" + c.k, on: {click: function () { openCard(c.k); }}}, h("span.ic", icon(c.ic)), h("span.ttl", c.title), h("b", c.big), h("small", c.sub),
@@ -1553,11 +1657,12 @@
     E.floor = h("div.floor", {id: "floor"}, h("div.rear", E.sign, E.spots), h("div.ground", E.line, E.parcel), E.worker.builder, E.worker.reviewer);
     E.feed = h("ol.feed", {id: "feed"}); E.feedBox = h("div.scroll", E.feed); E.nums = h("span.nums"); E.gauge = h("span.gauge", h("i")); E.deck = h("footer.deck", {id: "deck", hidden: true}); E.acts = h("span.acts", {id: "acts"});
     E.who = h("button.who", {type: "button", "data-f": "who", "aria-label": "About this run", on: {click: function () { if (cursor(P).key) openCard("run"); }}});
+    E.focus = h("div.focusPanel");
     E.cards = h("div.cards", {id: "cards"});
     main.className = "room";
     E.crumb = h("div.crumbs", {hidden: true}); E.ask = h("div.asking", {hidden: true});
     fill(main, h("section.map", E.crumb, E.ask, h("div.say", E.lamp, E.say), h("div.track", {tabindex: "0", role: "group", "aria-label": "The milestones of this build"}, E.track), E.floor),
-      h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums, E.acts), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.cards)));
+      h("section.lower", h("article.pane", h("header.phead", E.who, E.gauge, E.nums, E.acts), E.feedBox, E.deck), h("aside.side", {"aria-label": "The milestone in hand"}, E.focus, E.cards)));
     $("foryou").addEventListener("click", function () { if (P) everything(); });
     $("m-text").addEventListener("close", function () { if (!$("m-text").open) E.open = null; });
     document.addEventListener("keydown", function (e) {
@@ -1615,7 +1720,7 @@
       }
       var busy = p && (p.status === "running" || p.status === "waiting");
       if (timer) clearTimeout(timer);
-      timer = setTimeout(build, busy ? 2000 : 8000);
+      timer = setTimeout(build, busy && !document.hidden ? 1000 : 8000);
     });
   }
   function builds() {

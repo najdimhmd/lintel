@@ -1697,6 +1697,7 @@ def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, mon
     f.height = 720;
     const active = () => all(".station.active").map(b => b.dataset.place);
     await until(() => active().length === 2);
+    out.links = [q("#logs-link").search, q('[data-nav="logs"]').search];
     out.live = [active(), flat(q("#parallel")), flat(q("#activity-detail")), flat(q("#milestone-count"))];
     out.fit = ["#send", "#activity-detail"].every(s => q(s).getBoundingClientRect().bottom <= 720)
       && q("#scene").getBoundingClientRect().left > q("#composer").getBoundingClientRect().left;
@@ -1735,6 +1736,7 @@ def test_laptop_workspace_follows_the_recorded_project_and_stops(site, demo, mon
     await until(() => active().length === 2);
     out.back = active();
 """)
+    assert out["links"] == ["?project=" + PLANES] * 2
     assert out["live"] == [["shelf", "bench"], "2 tools", "pytest -q", "2 / 5 milestones passed"]
     assert out["fit"] and out["save"] and out["calls"] == "Active · pytest -q"
     assert out["review"] == [["shelf"], "shelf", True, "review.py"]
@@ -1771,3 +1773,57 @@ def test_workspace_quick_switch_uses_the_keyboard_and_respects_the_current_view(
 """)
     assert out["focus"] == "switch-query" and out["closed"]
     assert out["selection"][0] == 1 and "Paper planes" in out["selection"][1]
+
+
+@in_a_browser
+def test_parallel_stations_match_started_tools(monkeypatch, tmp_path, site, demo):
+    working(demo, model(1, "bash", "bash", "read_file"),
+            dict(type="tool_start", turn=1, index=1, call_id="tests", name="bash",
+                 arguments={"command": "pytest -q"}),
+            dict(type="tool_start", turn=1, index=2, call_id="read", name="read_file",
+                 arguments={"path": "booking.py"}))
+    seen = drive(monkeypatch, tmp_path, site, f"/p/{PLANES}", """
+        out.active = all(".spot.on").map(el => el.dataset.p).sort();
+        out.tests = flat(q(".p-bench .plate b"));
+        out.terminal = flat(q(".p-terminal .plate b"));
+        out.focus = flat(q(".focusInfo"));
+        out.running = all(".call.going").length;
+    """)
+    assert seen["active"] == ["bench", "shelf"] and seen["running"] == 2
+    assert seen["terminal"] == "0" and seen["tests"] == "1"
+    assert "pytest -q" in seen["focus"] and "booking.py" in seen["focus"]
+
+
+@in_a_browser
+def test_build_index_search_and_filter(monkeypatch, tmp_path, site, demo):
+    working(demo, model(1, "bash"))
+    seen = drive(monkeypatch, tmp_path, site, "/", """
+        button(".filters", /Running/).click();
+        out.paths = all(".resultRow").map(a => a.pathname);
+        const search = q(".indexTools input");
+        search.value = "tide";
+        search.dispatchEvent(new Event("input"));
+        out.empty = !q(".noHits").hidden;
+        button(".filters", /All/).click();
+        out.other = all(".resultRow").map(a => a.pathname);
+    """)
+    assert seen == {"paths": [f"/p/{PLANES}"], "empty": True, "other": [f"/p/{TIDE}"]}
+
+
+@in_a_browser
+def test_log_filter_keeps_the_open_record_and_real_repeats(monkeypatch, tmp_path, site, demo):
+    event = dict(type="tool_start", name="bash", arguments={"command": "pytest -q"})
+    working(demo, model(1, "bash", "bash"), dict(event, id="one"), dict(event, id="one"),
+            dict(event, id="two"))
+    seen = drive(monkeypatch, tmp_path, site, f"/logs?project={PLANES}", """
+        await until(() => q('[data-event-id="two"]'));
+        const first = q('[data-event-id="one"]');
+        first.open = true;
+        const search = q("#log-filter");
+        search.value = "pytest"; search.dispatchEvent(new Event("input"));
+        out.ids = all("#full-log .event").map(n => n.dataset.eventId);
+        out.kept = first.isConnected && first.open;
+        await until(() => first.querySelector("pre"));
+        out.command = JSON.parse(first.querySelector("pre").textContent).arguments.command;
+    """)
+    assert seen == {"ids": ["one", "two"], "kept": True, "command": "pytest -q"}
