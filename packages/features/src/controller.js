@@ -696,10 +696,14 @@ export function startWorkspace() {
     button.dataset.caption = button.querySelector("small").textContent;
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
   });
+  let deliverAfterCreate = false;
   function commands() {
     return [
       ["ship","Deliver from a brief",() => {
-        if (!sid || state?.id !== sid) return $("new-session").click();
+        if (!sid || state?.id !== sid) {
+          deliverAfterCreate = true;
+          return $("new-session").click();
+        }
         $("ship-form").reset();
         $("ship-form").dataset.session = sid;
         $("ship-form").dataset.request = uid();
@@ -1070,7 +1074,16 @@ export function startWorkspace() {
     $("new-path").value = $("new-session").dataset.workspace || "";
     $("new-dialog").showModal();
   }; $("welcome-new").onclick = $("new-session").onclick;
-  $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });
+  $("new-dialog").addEventListener("close", () => { deliverAfterCreate = false; });
+  $("new-form").onsubmit = handle(async event => {
+    event.preventDefault();
+    const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value});
+    const ship = deliverAfterCreate;
+    $("new-dialog").close();
+    sessions.unshift(next);
+    await choose(next.id, true);
+    if (ship && sid === next.id) commands().find(([id]) => id === "ship")[2]();
+  });
   $("options-button").onclick = () => runConfig.current().advanced();
   $("start-parallel").onclick = async () => {
     const button = $("start-parallel"), status = $("parallel-status");

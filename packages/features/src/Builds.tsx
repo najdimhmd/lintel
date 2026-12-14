@@ -1,4 +1,5 @@
 import { BuildIndex } from "./BuildIndex";
+import { DeliveryHistory } from "./DeliveryHistory";
 import { Dialog } from "@overbuilt/ui";
 export function Builds() {
   return (
@@ -19,6 +20,7 @@ export function Builds() {
           <div className="wall">
             <BuildIndex />
             <section className="nowband" aria-label="Working now" />
+            <DeliveryHistory />
             <div className="roads" />
             <div className="projects" />
           </div>

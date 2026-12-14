@@ -2,7 +2,10 @@
 import { spawn } from "node:child_process";
 const children = [
   spawn("pnpm", ["--filter", "@harness/web", "watch"], { stdio: "inherit" }),
-  spawn(".venv/bin/lintel", ["watch", "--open"], { stdio: "inherit" }),
+  spawn(".venv/bin/lintel", ["watch", "--open"], {
+    stdio: "inherit",
+    env: { ...process.env, LINTEL_LIVE_RELOAD: "1" },
+  }),
 ];
 function stop() {
   for (const child of children) if (child.exitCode === null) child.kill();
