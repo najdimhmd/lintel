@@ -1373,6 +1373,7 @@
     }
     if (k === "review") return [where, "Review: " + (s.review ? reviewNote({review: true, runs: I.reviews}) : "switched off"), I.reviews.length ? I.reviews.map(function (e) {
       return [h("h3", "Round " + e.n), e.unusable ? finding("no review", "warn", "", e.unusable, "") : null,
+        (e.criteria || []).map(function (x) { return finding("check ran", "ok", x.criterion, x.observed, x.command); }),
         (e.visual || []).map(function (x) { return finding("screen", "info", x.file, x.observation, ""); }),
         e.blocking.map(function (x) { return finding("sent back", "warn", x.where, x.problem, x.evidence); }),
         e.later.map(function (x) { return finding("note", "dim", x.where, x.problem, x.evidence); }),
@@ -1387,8 +1388,11 @@
         : h("p.none", f.state !== "checking" ? "It ran no checks." : p.status === "running" ? "Running now." : "It stopped before it finished."),
       f && f.state === "passed" ? h("p.none", "The whole passed its " + count(f.checks.length, "final check") + " on commit " + (f.commit || "?") + ".") : null,
       I.needs.map(function (n) { return [h("h3", "What it said"), h("div.prose", rich(n.text))]; })];
-    var st = I.start || {}, t = I.tot || {};
+    var st = I.start || {}, t = I.tot || {}, direction = cur.agent || cur.e || {};
     return [where, nameOf(cur) + " · " + passOf(cur), h("dl.kv", h("dt", "model"), h("dd", (st.model || "unknown") + (st.via ? " · " + st.via : "")),
+      direction.strategy ? [h("dt", "strategy"), h("dd", direction.strategy)] : null,
+      direction.skills && direction.skills.length ? [h("dt", "skills"), h("dd", direction.skills.join(" · "))] : null,
+      direction.checks && direction.checks.length ? [h("dt", "prior lessons"), h("dd", direction.checks.join(" "))] : null,
       h("dt", "memory"), h("dd", "context tier " + (st.tier || "?") + ", " + W.thousands(st.window) + " tokens" + (t.prompt_tokens ? ", " + W.thousands(t.prompt_tokens) + " in use" : "")),
       h("dt", "tools"), h("dd", (st.tools || "") + (st.planning ? ", planning on" : "")), h("dt", "approval"), h("dd", st.approval || "ask"),
       h("dt", "so far"), h("dd", count(t.turns || 0, "turn") + " · " + count(t.tools || 0, "tool call") + " · " + runCash(I.tot) + " · " + span(t.seconds || 0)),

@@ -107,6 +107,7 @@ class Agent:
         self.summary_cost = 0.0
         self.priced = provider.price is not None
         self.history: History | None = None
+        self.successful_commands: set[str] = set()
         self._deadline: float | None = None
         self._cost_partial = False
 
@@ -264,6 +265,13 @@ class Agent:
 
         def done(k: int) -> None:  # logged as each ends, so the log says when it did
             content, is_error, meta, dt = results[k]
+            if calls[k].name == "bash" and isinstance(calls[k].arguments, dict):
+                command = calls[k].arguments.get("command")
+                if isinstance(command, str):
+                    if not is_error and meta.get("exit_code") == 0:
+                        self.successful_commands.add(command.strip())
+                    else:
+                        self.successful_commands.discard(command.strip())
             self.log.event("tool_result", turn=turn_index, name=calls[k].name,
                            call_id=calls[k].id, index=k, is_error=is_error, chars=len(content),
                            seconds=round(dt, 3),

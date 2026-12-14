@@ -1674,11 +1674,14 @@ def test_project_options_are_scoped_to_the_next_message(site, monkeypatch, tmp_p
     q("#mode").value = "project"; q("#mode").dispatchEvent(new Event("change"));
     out.project = !q("#project-controls").hidden && !q("#project-controls").disabled;
     q("#visual-review").click(); q("#clear-brief").click(); q("#review-rounds").value = 3;
+    q("#learn-from").selectedIndex = 1;
+    const source = q("#learn-from").value;
     q("#options-form").requestSubmit();
     await until(() => !q("#options-dialog").open);
     const saved = JSON.parse(f.contentWindow.localStorage.getItem("lintel.workspace.options"));
-    out.private = !saved.visual_review && !saved.clear_brief && !saved.review_rounds;
+    out.private = !saved.visual_review && !saved.clear_brief && !saved.review_rounds && !saved.learn_from;
     q("#options-button").click();
-    out.applied = q("#visual-review").checked && q("#clear-brief").checked && q("#review-rounds").value === "3";
+    out.applied = q("#visual-review").checked && q("#clear-brief").checked && q("#review-rounds").value === "3"
+      && !!source && q("#learn-from").value === source;
 """)
     assert out == {"task": True, "project": True, "private": True, "applied": True}

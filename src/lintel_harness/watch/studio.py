@@ -178,11 +178,19 @@ class Studio:
         for key in ("visual_review", "clear_brief"):
             if not isinstance(body.get(key, False), bool):
                 raise ValueError(f"{key} must be a boolean")
+        source = body.get("learn_from", "") if mode == "project" else ""
+        if not isinstance(source, str):
+            raise ValueError("choose a project for regression checks")
+        if source:
+            from .data import _state
+
+            if _state(self.base, source) is None:
+                raise ValueError("choose an existing project for regression checks")
         rounds = body.get("review_rounds", 2)
         if type(rounds) is not int or rounds < 1:
             raise ValueError("review rounds must be a positive whole number")
         return {"visual_review": body.get("visual_review", False), "review_rounds": rounds,
-                "clear_brief": body.get("clear_brief", False),
+                "clear_brief": body.get("clear_brief", False), "learn_from": source,
                 "provider": provider, "model": model, "approval": approval, "budget": budget,
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
@@ -315,6 +323,8 @@ class Studio:
                 names = {a["file"]: a["name"][:255] for a in message["attachments"]}
                 prompt += "\n\nOriginal reference filenames: " + json.dumps(
                     names, ensure_ascii=False)
+            if options.get("learn_from"):
+                args += ["--learn-from", str(self.base / options["learn_from"])]
             if options.get("visual_review"):
                 args.append("--visual-review")
             if options.get("clear_brief"):

@@ -30,8 +30,8 @@ from typing import Any
 from .brief import Brief
 from .config import HarnessConfig, ModelConfig, shipped
 from .costlog import recorded_cost
+from .director import Direction, direct, learned_checks, read_lessons, track_failure
 from .environments.base import withhold_env
-from .skills import project_skills
 from .terminal import open_terminal
 from .trajectory import write_new as _write_new
 
@@ -840,7 +840,8 @@ def _clip(text: str, limit: int) -> str:
 
 
 def parse_review(text: str, *, screenshots: tuple[str, ...] = (),
-                 evidence: dict | None = None) -> tuple[list[dict], list[dict], bool]:
+                 evidence: dict | None = None,
+                 coverage: dict | None = None) -> tuple[list[dict], list[dict], bool]:
     """(blocking, later, whether the reviewer's reply could be read)."""
     blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text or "", flags=re.S)
     start = (text or "").rfind('{"blocking"')
@@ -877,8 +878,27 @@ def parse_review(text: str, *, screenshots: tuple[str, ...] = (),
                 return [], [], False
             if evidence is not None:
                 evidence.update({name: observations[name][:1000] for name in screenshots})
+        if coverage is not None and isinstance(data.get("criteria"), dict):
+            coverage.update(data["criteria"])
         return blocking, later, True
     return [], [], False
+
+
+def verified_criteria(criteria: list[str], coverage: dict, commands: set[str]) -> list[dict]:
+    result = []
+    for index, criterion in enumerate(criteria, 1):
+        proof = coverage.get(str(index))
+        if not isinstance(proof, dict):
+            return []
+        command, observation = proof.get("command"), proof.get("observed")
+        if (not isinstance(command, str) or not command.strip() or command.strip() not in commands
+                or not isinstance(observation, str) or not observation.strip()):
+            return []
+        if command.strip() in {"true", ":", "pwd", "ls", "exit 0"}:
+            return []
+        result.append({"criterion": redact(criterion)[:500], "command": redact(command)[:500],
+                       "observed": redact(observation.strip())[:500]})
+    return result
 
 
 def findings_text(items: list[dict]) -> str:
@@ -1032,7 +1052,11 @@ class Project:
                  require_clean_review: bool = False, brief: str = "",
                  attachments: list[str] | None = None, clear_brief: bool = False,
                  session_max_cost: float | None = None, visual_review: bool = False,
-                 request_id: str | None = None):
+                 request_id: str | None = None, learn_from: list[Path] | None = None):
+        try:
+            self.lessons = read_lessons(learn_from or [])
+        except (OSError, ValueError) as exc:
+            raise ProjectError(f"cannot read lessons: {exc}") from exc
         if request_id is not None and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ProjectError("invalid workspace request ID")
         self.request_id = request_id
@@ -1397,6 +1421,11 @@ class Project:
             self.state.pop("brief_plan", None)
             self._save()
 
+    def _direction(self, m: Milestone, rec: dict, *, review: bool = False) -> Direction:
+        lessons = self.lessons + learned_checks(self.state)
+        return direct(self.plan, m, rec, self.cfg.skills, lessons, review=review,
+                      brief=self.brief.updates[-1] if self.brief.updates else "")
+
     def dry_run(self) -> int:
         self.log(f"project {self.plan.name}: {len(self.plan.milestones)} milestones "
                  "(dry run, nothing executed)")
@@ -1417,10 +1446,14 @@ class Project:
                 return DONE
             self.log("\nprompt for the next milestone:\n")
             self._prepare_brief()
-            self.log(self.brief.prompt() + compose_prompt(self.plan, m, i, self.state, None,
+            direction = self._direction(m, rec)
+            self.log(f"Strategy: {direction.strategy}. Skills: {', '.join(direction.skills)}")
+            prompt = compose_prompt(self.plan, m, i, self.state, rec.get("last_failure"),
+                                    cut_short=rec.get("cut_short"),
                                     review=rec.get("review_findings"),
                                     owner_rules=self.owner_rules,
-                                    reviewed=self._reviewed(m, _review_rounds(rec))))
+                                    reviewed=self._reviewed(m, _review_rounds(rec)))
+            self.log(self.brief.prompt() + direction.prompt() + prompt)
         return DONE
 
     @contextlib.contextmanager
@@ -1882,8 +1915,6 @@ class Project:
         findings = rec.get("review_findings")  # set while the builder is fixing what a review found
         rounds = _review_rounds(rec)
         base_cfg = dataclasses.replace(self.cfg, max_steps=m.max_steps) if m.max_steps else self.cfg
-        skills = project_skills(base_cfg.skills, self.plan.kind, m.task)
-        base_cfg = dataclasses.replace(base_cfg, skills=skills)
         if rec.get("needs_visual_review") and not (self.visual_review and m.preview):
             return self._stop(m, rec, STOPPED, "resume this pending review with --visual-review "
                               "and a preview command")
@@ -1948,10 +1979,11 @@ class Project:
                 cap = left if base_cfg.max_cost_usd is None else min(left, base_cfg.max_cost_usd)
                 cfg = dataclasses.replace(base_cfg, max_cost_usd=cap)
             fingerprint = _git_fingerprint(self.ws)
-            if (failure and not cut_short) or findings:
-                cfg = dataclasses.replace(cfg, skills=project_skills(
-                    skills, self.plan.kind, m.task, debugging=True))
-            rec["running"] = {"attempt": attempt, "run_dir": str(run_dir), "skills": cfg.skills}
+            direction = self._direction(m, rec)
+            cfg = dataclasses.replace(cfg, skills=direction.skills)
+            rec["running"] = {"attempt": attempt, "run_dir": str(run_dir),
+                              **direction.record()}
+            self.log(f"  strategy: {direction.strategy}, skills: {', '.join(cfg.skills) or 'base'}")
             self.state["dirty_from"] = m.id  # a crash from here on leaves the harness's own edits
             self._save()
             env = self.env_factory(self.ws)
@@ -1968,11 +2000,12 @@ class Project:
                 dirty = bool(git(self.ws, "status", "--porcelain").stdout.strip())
                 prompt = compose_prompt(self.plan, m, i, self.state, failure, dirty, cut_short,
                                         findings, self.owner_rules, self._reviewed(m, rounds))
+                prompt = self.brief.prompt() + direction.prompt() + prompt
                 try:
                     res = Agent(self.provider_factory(self.mc), env, cfg, run_dir=run_dir,
                                 echo=self.echo, end_status=False,
                                 attachments=self.brief.images,
-                                approval_callback=self._approve).run(self.brief.prompt() + prompt)
+                                approval_callback=self._approve).run(prompt)
                 except KeyboardInterrupt:
                     return self._stop(m, rec, STOPPED, "interrupted")
                 except Exception as e:  # keep the state resumable whatever broke
@@ -2049,6 +2082,10 @@ class Project:
                      f"({spent}); {'PASS' if passed else 'FAIL'}: {verdict}")
             # findings are pending and the builder did not finish: the check cannot clear them
             unfixed = passed and bool(findings) and res.stop_reason != "completed"
+            if passed and rec.get("warning") and res.stop_reason != "completed" and not unfixed:
+                return self._stop(m, rec, STOPPED, "the check already passed before work began "
+                                  f"and the builder stopped early ({res.stop_reason}). "
+                                  "Resume with a check that verifies the requested change")
             if passed and not unfixed:
                 rec["summary"] = res.final_text
                 rec.pop("cut_short", None)
@@ -2103,6 +2140,15 @@ class Project:
                                       "command again to continue")
             else:
                 tries_left -= 1
+                if not passed and check is not None:
+                    tree = git(self.ws, "write-tree").stdout.strip()
+                    scope = m.digest() + (self.state.get("brief_id") or "")
+                    count = track_failure(rec["attempts"], tree, scope, failure)
+                    if count >= 3 and tries_left:
+                        rec.update(last_failure=failure, cut_short=None)
+                        return self._stop(m, rec, STOPPED, "the same check failed three times "
+                                          "on identical code. Inspect the check and failure "
+                                          "before spending more on this milestone")
             rec.update(last_failure=failure, cut_short=cut_short)
             self._save()
         if rec.get("last_words"):  # a builder that says the check cannot pass is often right
@@ -2198,7 +2244,10 @@ class Project:
         fingerprint = _git_fingerprint(self.ws)
         ref = REVIEW_REFS + secrets.token_hex(16)  # its own: another worktree's review keeps its
         git(self.ws, "update-ref", ref, tree)  # kept from git gc until it is settled
+        direction = self._direction(m, rec, review=True)
+        cfg = dataclasses.replace(cfg, skills=direction.skills)
         rec["running"] = {"attempt": "review", "run_dir": str(run_dir), "tree": tree, "ref": ref,
+                          **direction.record(),
                           "moved": {x: out for x, (want, out, _) in self._submodules(tree).items()
                                     if out != want}}  # the builder's own moves, by commit
         self._save()
@@ -2208,6 +2257,16 @@ class Project:
         failed = None
         try:
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
+            if m.criteria and self.require_clean_review:
+                ask += ('\n\nTo approve, run the relevant tests with bash during this review. '
+                        'Include a "criteria" object in the same verdict JSON with one entry per '
+                        'number, for example {"1":{"command":"exact bash command",'
+                        '"observed":"specific behavior verified"}}. Each command must have '
+                        'succeeded in this review. If verification is impossible, report a '
+                        'blocker. Do not invent results.')
+            if again:
+                ask += ("\n\nThe prior verdict was unusable. Check all required evidence fields "
+                        "before replying and return one fenced JSON object.")
             if names:
                 ask += ("\n\nReview the rendered UI. After any reference images come these current "
                         f"screenshots in order: {json.dumps(names)}. Inspect each viewport for "
@@ -2216,10 +2275,10 @@ class Project:
                         "and region for blockers. Check motion in code or tests. A still cannot "
                         "prove motion. Include a visual object in the verdict JSON mapping each "
                         "exact screenshot filename to a concrete observation about its layout.")
-            res = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
-                        attachments=self.brief.images + screenshots, echo=self.echo,
-                        end_status=False, approval_callback=self._approve).run(
-                            self.brief.prompt() + ask)
+            reviewer = Agent(self.provider_factory(self.reviewer_mc), env, cfg, run_dir=run_dir,
+                             attachments=self.brief.images + screenshots, echo=self.echo,
+                             end_status=False, approval_callback=self._approve)
+            res = reviewer.run(self.brief.prompt() + direction.prompt() + ask)
         except KeyboardInterrupt:
             failed = "interrupted"
         except Exception as e:
@@ -2237,6 +2296,7 @@ class Project:
         self._record_cost(res)
         entry = {"run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
                  "cost_usd": res.cost_usd, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        entry.update(direction.record())
         if names:
             entry["screenshots"] = list(names)
         if self.state.get("brief_id"):
@@ -2268,13 +2328,19 @@ class Project:
             return self._stop(m, rec, STOPPED, "the model backend failed during the review "
                               f"({(res.error or '')[:200]}); run the same command again. Work so "
                               "far is kept in the working tree"), None
-        evidence = {}
+        evidence, coverage = {}, {}
         blocking, later, readable = parse_review(
-            res.final_text, screenshots=names, evidence=evidence)
+            res.final_text, screenshots=names, evidence=evidence, coverage=coverage)
         if evidence:
             entry["visual"] = evidence
-        if res.stop_reason != "completed" or not readable:
+        missing = False
+        if readable and not blocking and m.criteria and self.require_clean_review:
+            entry["criteria"] = verified_criteria(
+                m.criteria, coverage, reviewer.successful_commands)
+            missing = not entry["criteria"]
+        if res.stop_reason != "completed" or not readable or missing:
             why = (f"it ended with {res.stop_reason}" if res.stop_reason != "completed"
+                   else "criteria lacked matching successful test commands" if missing
                    else "missing findings or screenshot observations" if names
                    else "its reply had no findings list")
             entry["unusable"] = why
@@ -2489,8 +2555,9 @@ class Project:
             "run_dir": str(run_dir), "stop_reason": res.stop_reason, "turns": res.turns,
             "cost_usd": res.cost_usd, "passed": False, "verdict": UNCHECKED,
             "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        if rec.get("running", {}).get("skills"):
-            rec["attempts"][-1]["skills"] = list(rec["running"]["skills"])
+        for key in ("strategy", "skills", "checks"):
+            if value := rec.get("running", {}).get(key):
+                rec["attempts"][-1][key] = value if isinstance(value, str) else list(value)
         if self.state.get("brief_id"):
             rec["attempts"][-1]["brief_id"] = self.state["brief_id"]
         rec.pop("running", None)  # with its charge, never before it

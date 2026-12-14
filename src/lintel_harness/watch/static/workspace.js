@@ -208,6 +208,10 @@
     $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."));
     const link = el("a", "Open project logs ↗"); link.href = "/logs?project=" + encodeURIComponent(pid); $("full-log").append(link);
     const agent = project.agents?.[0]; active.clear();
+    if (agent?.strategy) {
+      const focus = [agent.strategy, ...(agent.skills || [])].join(" · ");
+      $("activity-detail").textContent = [agent.title, focus, ...(agent.checks || [])].filter(Boolean).join(" · ");
+    }
     for (const call of agent?.active_calls || []) active.set(call.call_id || call.what, call);
     if (agent) moveWorker(agent.phase === "checking" ? "bench" : agent.doing?.place || "board", "think");
     $("activity").replaceChildren(...(project.stones || []).map(stone => el("div", (stone.title || stone.id) + " · " + (stone.stage || stone.status), "event")));
@@ -304,6 +308,7 @@
     delete options.visual_review;
     delete options.clear_brief;
     delete options.review_rounds;
+    delete options.learn_from;
   }
   $("mode").onchange = () => {
     $("project-controls").hidden = $("project-controls").disabled = $("mode").value !== "project";
@@ -311,6 +316,8 @@
   function optionsForm() {
     for (const [id, key] of [["provider", "provider"], ["model", "model"], ["approval", "approval"], ["mode", "mode"], ["budget", "budget"], ["plan-file", "plan"], ["endpoint", "base_url"]]) $(id).value = options[key] ?? "";
     $("mode").onchange();
+    $("learn-from").replaceChildren(new Option("Current project only", ""), ...projects.map(p => new Option(HW.projectName(p) + " · " + p.name, p.id)));
+    $("learn-from").value = options.learn_from || "";
     $("review-rounds").value = options.review_rounds ?? 2;
     $("visual-review").checked = !!options.visual_review;
     $("clear-brief").checked = !!options.clear_brief;
@@ -328,6 +335,7 @@
     event.preventDefault(); options = {provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
     localStorage.setItem("lintel.workspace.options", JSON.stringify(options));
     if (options.mode === "project") {
+      options.learn_from = $("learn-from").value;
       options.review_rounds = Number($("review-rounds").value);
       options.visual_review = $("visual-review").checked;
       options.clear_brief = $("clear-brief").checked;

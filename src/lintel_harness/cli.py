@@ -322,7 +322,7 @@ def cmd_project(a: argparse.Namespace) -> int:
                 raise ProjectError("provide a nonempty project brief up to 24,000 characters")
         proj = Project(plan, Path(a.workspace), out, mc, harness_config(a, window="200k"),
                        brief=brief, attachments=a.attachment, clear_brief=a.clear_brief,
-                       request_id=a.workspace_request,
+                       request_id=a.workspace_request, learn_from=a.learn_from,
                        session_max_cost=a.session_max_cost, visual_review=a.visual_review,
                        env_factory=lambda ws: make_env(a, str(ws)), yes=a.yes,
                        max_cost=a.max_cost, allow_main=a.allow_main, echo=a.verbose,
@@ -549,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--clear-brief", action="store_true", help="forget the active project brief")
     pr.add_argument("--session-max-cost", type=usd, metavar="USD",
                     help="cap new spend across all builders, reviews and waits in this invocation")
+    pr.add_argument("--learn-from", type=Path, action="append", default=[], metavar="STATE_DIR",
+                    help="reuse relevant generic checks from a project with reviewed fixes")
     pr.add_argument("--visual-review", action="store_true",
                     help="send screenshots from milestone previews to the reviewer before commit")
     pr.add_argument("--yes", action="store_true", help="approve checkpoints without asking")

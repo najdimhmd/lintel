@@ -1256,12 +1256,27 @@ def _place(state: dict[str, Any]) -> dict[str, Any] | None:
             "phase_title": _s(ph.get("title"), 120) or f"Phase {i + 1}"}
 
 
+def _direction(rec: dict) -> dict:
+    from ..director import LESSONS, STRATEGIES
+    from ..skills import CATALOG
+
+    strategy = _s(rec.get("strategy"))
+    if strategy not in STRATEGIES:
+        return {}
+    skills, checks = rec.get("skills"), rec.get("checks")
+    return {"strategy": strategy,
+            "skills": [k for k in skills[:10] if _s(k) in CATALOG]
+            if isinstance(skills, list) else [],
+            "checks": [LESSONS[k].check for k in checks[:3] if _s(k) in LESSONS]
+            if isinstance(checks, list) else []}
+
+
 def _entry(folder: Path, rec: dict[str, Any], kind: str, n: int) -> dict[str, Any] | None:
     key = _key(_s(rec.get("run_dir"), 4000))
     if key is None:
         return None
     seen = _sum(folder / key["stage"] / key["name"], folder.parent)
-    out = {**key, "kind": kind, "n": n, "stop": _s(rec.get("stop_reason"), 40),
+    out = {**key, **_direction(rec), "kind": kind, "n": n, "stop": _s(rec.get("stop_reason"), 40),
            "turns": _n(rec.get("turns")), "cost": _n(rec.get("cost_usd")),
            "time": _s(rec.get("time"), 40), "seconds": seen["seconds"],
            "model": seen["model"], "maker": seen["maker"], "via": seen["via"]}
@@ -1273,6 +1288,9 @@ def _entry(folder: Path, rec: dict[str, Any], kind: str, n: int) -> dict[str, An
         failed = rec.get("unusable") or rec.get("skipped")
         if not failed and not isinstance(rec.get("blocking"), list):
             failed = "it was cut short"  # a review that said what it found always has the list
+        if checks := _dicts(rec.get("criteria")):
+            out["criteria"] = [{k: _s(item.get(k), 500) for k in
+                                ("criterion", "command", "observed")} for item in checks[:50]]
         visual = rec.get("visual")
         if isinstance(visual, dict):
             out["visual"] = [{"file": _s(k, 255), "observation": _s(v, 1000)}
@@ -1358,7 +1376,9 @@ def _project(base: Path, got: tuple[Path, dict[str, Any]], place: bool = True) -
                 if role == "builder" and view["end"] and _check(path, base) is None:
                     phase = "checking"
                 now = {**key, "role": role, "phase": phase}
-                agents.append({**now, "milestone": m["id"], "title": m["title"], "task": m["task"],
+                source = running or _dicts(rec.get("attempts"))[-1]
+                agents.append({**now, **_direction(source), "milestone": m["id"],
+                               "title": m["title"], "task": m["task"],
                                "index": i + 1, "counted": bool(checking),  # its cost is in spent
                                "cost_unknown": view["totals"]["cost_unknown"],
                                "attempt": len(builds) + (role == "builder" and not checking),

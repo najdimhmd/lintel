@@ -14,6 +14,31 @@ class Skill:
 
 
 CATALOG = {
+    "interface": Skill(
+        "interface", "Verify a coherent interface across screen sizes and input methods.",
+        "Trace the main user journey from entry through its outcome. Use real content and shared "
+        "type, spacing, colors and controls across routes. Check small screens first, including "
+        "long translations, empty, loading and error states. Inspect actual rendered views when "
+        "available and say which views you could not verify.", ""),
+    "creative-direction": Skill(
+        "creative-direction", "Develop a visual concept grounded in the audience and assets.",
+        "Identify the audience, decision and primary action. Inventory approved assets. Study "
+        "available references for hierarchy, pacing and interaction. If research is requested "
+        "and available, compare relevant competitors and record sources. Do not invent research, "
+        "claims or clients. Carry one distinctive visual idea through secondary pages. Prefer "
+        "authentic imagery, purposeful space and short mobile copy. Check awkward crops, repeated "
+        "decorations, placeholder art, inconsistent framing and abrupt section transitions.", ""),
+    "motion": Skill(
+        "motion", "Test interaction, continuity and reduced motion.",
+        "Give movement a purpose tied to the product or a user action. Check the resting state, "
+        "intermediate frames, interruption and completion. Preserve scrolling on touch devices, "
+        "keyboard control and a reduced-motion path. Test the interaction and timing beyond "
+        "still screenshots.", ""),
+    "data-integrity": Skill(
+        "data-integrity", "Preserve invariants across writes and migrations.",
+        "State which totals, units and relationships must remain true. Test repeated requests, "
+        "boundary values and rollback on failure with disposable data. Verify reconciliation "
+        "against a separately calculated expectation where applicable.", ""),
     "debugging": Skill(
         "debugging", "Investigate a failure before changing its implementation.",
         "Reproduce the reported failure with a focused check. Trace the failing data across "

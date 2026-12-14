@@ -77,6 +77,8 @@
  <label>Budget per run (USD equivalent)<input id="budget" type="number" min="0.01" step="0.01" placeholder="No monetary cap"></label><label>Tool approval<select id="approval"><option value="deny">Deny actions that need approval</option><option value="auto">Automatically approve guarded actions</option></select></label></div>
  <label>Local model endpoint<input id="endpoint" placeholder="http://localhost:11434/v1"></label><fieldset id="skills"><legend>Optional task guidance</legend></fieldset>
  <fieldset id="project-controls" hidden><legend>Next project message</legend>
+  <label>Reuse checks from a past project <select id="learn-from"><option value="">Current project only</option></select></label>
+  <p class="hint">Only general checks from resolved review findings carry over. Project text, code and images stay separate.</p>
   <label>Review limit per milestone <input id="review-rounds" type="number" min="1" step="1" value="2" required></label>
   <label><input type="checkbox" id="visual-review"> Send milestone preview screenshots to the reviewer and require visual findings</label>
   <label><input type="checkbox" id="clear-brief"> Replace the saved brief and reference images with this message</label>
