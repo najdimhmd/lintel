@@ -29,3 +29,6 @@ dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);bo
 .chat-prose :is(th,td) {padding:6px 12px;text-align:start;border:1px solid var(--line)}
 .chat-prose th {background:var(--panel)}
 .chat-prose hr {border:0;border-top:1px solid var(--line)}
+
+.message .message-meta {flex-wrap:wrap}
+.message .reuse-text + button {margin-inline-start:0}
