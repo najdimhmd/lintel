@@ -38,6 +38,8 @@
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',
     back: '<path d="M9 7 4 12l5 5"/><path d="M4 12h11a5 5 0 0 1 0 10h-2"/>',
     box: '<path d="m12 3 8 4.500v9L12 21l-8-4.500v-9Z"/><path d="m4 7.500 8 4.500 8-4.500M12 12v9"/>',
+    settings: '<path d="M9 4 10 2h4l1 2 2 1 2-.2 2 3.5-1.4 2v3.4l1.4 2-2 3.5-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.5 1.4-2v-3.4L3 8.3l2-3.5L7 5Z"/><circle cx="12" cy="12" r="3.5"/>',
+    duplicate: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4V3h12v2"/>',
     gear: '<circle cx="12" cy="12" r="3.200"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M5.300 18.700l2.100-2.100M16.600 7.400l2.100-2.100"/>',
     play: '<path d="M8 5v14l11-7Z" fill="currentColor"/>', pause: '<path d="M8 5v14M16 5v14"/>',
     prev: '<path d="M18 6 9 12l9 6Z" fill="currentColor"/><path d="M6 5v14"/>', next: '<path d="m6 6 9 6-9 6Z" fill="currentColor"/><path d="M18 5v14"/>',
@@ -177,7 +179,7 @@
   function nameOf(key) { return NAMES[hash(key) % NAMES.length]; }
   function tone(maker) { var m = (maker || "").toLowerCase(); return MAKERS.indexOf(m) >= 0 ? m : "other"; }
   function get(url) { return fetch(url, {cache: "no-store"}).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }); }
-  function still() { return matchMedia("(prefers-reduced-motion: reduce)").matches; }
+  function still() { return document.documentElement.dataset.motion === "false" || matchMedia("(prefers-reduced-motion: reduce)").matches; }
   // swap one of a family of classes ("mood-think" for "mood-type") without touching the others
   function set(el, family, value) {
     var keep = el.className.split(/\s+/).filter(function (c) { return c && c.indexOf(family + "-") !== 0; });
@@ -233,26 +235,10 @@
         event.preventDefault(); search.click();
       }
     });
-    var themes = h("details.theme-control");
-    var toggle = h("summary", {"aria-label":"Appearance", title:"Appearance"});
-    var menu = h("div.nav-appearance", {role:"group", "aria-label":"Appearance"}, h("strong", "Appearance"));
-    ["light", "dark", "system"].forEach(function (mode) {
-      var name = mode === "system" ? "Use system setting" : mode === "light" ? "Light" : "Dark";
-      add(menu, h("button.theme-choice", {type:"button", "data-theme-choice":mode},
-        icon(mode === "system" ? "display" : mode === "dark" ? "moon" : "sun"), name, icon("ok")));
-    });
-    themes.append(toggle, menu);
-    document.addEventListener("pointerdown", function (e) {
-      if (!themes.contains(e.target)) themes.open = false;
-    });
-    document.addEventListener("focusin", function (e) {
-      if (!themes.contains(e.target)) themes.open = false;
-    });
-    themes.addEventListener("keydown", function (e) {
-      if (e.key === "Escape") { themes.open = false; toggle.focus(); e.stopPropagation(); }
-    });
+    var settings = h("button", {id:"open-settings", type:"button", "aria-label":"Settings",
+      title:"Settings", "aria-haspopup":"dialog"}, icon("settings"));
     fill(header, h("a.app-logo", {href:"/workspace", "aria-label":"Lintel workspace"},
-      icon("lintel"), h("span", "Lintel")), nav, search, themes);
+      icon("lintel"), h("span", "Lintel")), nav, search, settings);
   }
   function findBuild() {
     var query = h("input", {type:"search", placeholder:"Search builds or folders", "aria-label":"Search builds"});
@@ -288,31 +274,6 @@
       filter();
     });
   }
-  function theme() {
-    var root = document.documentElement, system = matchMedia("(prefers-color-scheme: dark)");
-    var control = document.querySelector(".theme-control");
-    if (!control) return;
-    var toggle = control.querySelector("summary");
-    function apply(mode) {
-      root.dataset.preference = mode;
-      root.dataset.theme = mode === "system" ? (system.matches ? "dark" : "light") : mode;
-      fill(toggle, icon(mode === "system" ? "display" : mode === "light" ? "sun" : "moon"));
-      control.querySelectorAll("button").forEach(function (button) {
-        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === mode));
-      });
-    }
-    apply(root.dataset.preference || root.dataset.theme);
-    system.addEventListener("change", function () {
-      if (root.dataset.preference === "system") apply("system");
-    });
-    control.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-theme-choice]");
-      if (!button) return;
-      var mode = button.dataset.themeChoice;
-      document.cookie = "room=" + mode + "; path=/; max-age=31536000; samesite=lax";
-      apply(mode); control.open = false; toggle.focus();
-    });
-  }
   // the one dialog: a title, and whatever the caller built from text
   function show(eyebrow, title) {
     var d = document.getElementById("m-text");
@@ -340,5 +301,5 @@
   window.HW = {$: function (id) { return document.getElementById(id); }, icon: icon, h: h, add: add, fill: fill, money: money, span: span, ago: ago, clock: clock,
     count: count, thousands: thousands, nameOf: nameOf, tone: tone, get: get, still: still, set: set, buddy: buddy, art: art, makerBadge: makerBadge, pill: pill,
     projectName: projectName, readableName: readableName, statusPill: statusPill, confetti: confetti, SVG: SVG, show: show};
-  navigation(); theme(); dialogs();
+  navigation(); dialogs();
 })();

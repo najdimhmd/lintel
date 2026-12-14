@@ -28,7 +28,7 @@ def test_prompt_history(monkeypatch, tmp_path, site, demo):  # noqa: F811
 
 
 @in_a_browser
-def test_enter_sends_once_but_newlines_and_composition_do_not(monkeypatch, tmp_path, site):
+def test_enter_sends_once_but_newlines_and_composition_do_not(monkeypatch, tmp_path, site):  # noqa: F811
     seen = drive(monkeypatch, tmp_path / "keys", site, "/workspace", """
         const field = q("#prompt");
         const sent = [];
