@@ -175,7 +175,7 @@ class Studio:
                     text = ""
             return text
 
-    def listing(self) -> list[dict]:
+    def listing(self, terms: list[str] | None = None) -> list[dict]:
         with self.lock:
             result = []
             for path in self.root.glob("*/session.json"):
@@ -186,6 +186,20 @@ class Studio:
                     row = {k: state[k] for k in
                            ("id", "title", "workspace", "updated", "status")}
                     row["pinned"] = bool(state.get("pinned"))
+                    messages = state["messages"]
+                    if terms:
+                        bodies = (str(m.get("text", "")) for m in messages)
+                        text = "\n".join([state["title"], *bodies]).casefold()
+                        row["hits"] = [word for word in terms if word.casefold() in text]
+                    costs = [m.get("result") or {} for m in messages if m.get("role") == "user"]
+                    row["spend"] = sum(r.get("cost_usd") or 0 for r in costs)
+                    row["unpriced"] = any(
+                        r.get("cost_usd") is None or r.get("cost_complete") is False for r in costs)
+                    delivery_id = state.get("delivery_id") or next(
+                        (p for p in reversed(Path(state["workspace"]).parts)
+                         if re.fullmatch(r"ship-[\w-]+|batch-[0-9a-f]{12}", p)), None)
+                    if delivery_id:
+                        row["delivery_id"] = delivery_id
                     if state["status"] == "failed":
                         last = next((m for m in reversed(state["messages"])
                                      if m.get("role") == "user"), {})
@@ -538,6 +552,8 @@ class Studio:
             memory = self.memory(sid)
             for project, source, name in jobs:
                 child = self.create({"workspace": str(project), "title": name})
+                child["delivery_id"] = batch
+                self.save(child)
                 if memory:
                     self.memory(child["id"], {"previous": "", "text": memory})
                 request = {"request_id": uuid.uuid4().hex, "prompt": f"Build {name}",
@@ -713,6 +729,11 @@ class Studio:
                 with self.lock:
                     state = self.session(sid)
                     message = next(m for m in state["messages"] if m.get("id") == key)
+                    if message.get("shipping"):
+                        match = re.search(r"^Delivery: .*/(ship-[\w-]+)$",
+                                          self.console(sid, key), re.MULTILINE)
+                        if match:
+                            state["delivery_id"] = match[1]
                     stopped = state["status"] == "stopping"
                     status = "stopped" if stopped else "completed" if code == 0 else "failed"
                     if not stopped and message.get("project_id"):

@@ -6,6 +6,7 @@ import { Icon } from "@overbuilt/icons";
 import { recent, Projects } from "./Conversation";
 import { hue } from "./workspaces";
 import { ThreadMenu, type MenuAt } from "./ThreadMenu";
+import { ChatGroups, useChatGroups } from "./ChatGroups";
 import type { Session } from "@overbuilt/sdk";
 
 function age(seconds: number) {
@@ -170,14 +171,15 @@ export function Sidebar() {
   const menu = useRef<HTMLDivElement>(null),
     trigger = useRef<HTMLButtonElement>(null);
   const groups = new Map<string, Session[]>();
+  const model = useChatGroups();
   for (const session of sessions) {
-    if (session.snoozed_until) continue;
+    if (session.snoozed_until || model.groupOf(session)) continue;
     if (!groups.has(session.workspace)) groups.set(session.workspace, []);
     groups.get(session.workspace)!.push(session);
   }
   const paths = [
     ...new Set([
-      ...groups.keys(),
+      ...sessions.map(s=>s.workspace),
       ...projects.map((p) => p.workspace).filter(Boolean),
     ]),
   ];
@@ -283,6 +285,7 @@ export function Sidebar() {
           </Button>
         )}
         <nav id="sessions" aria-label="Conversations">
+          <ChatGroups model={model} root={selected} options={(session,x,y)=>setRowMenu({session,x,y})}/>
           {due.length > 0 && <details className="reminders">
             <summary>Reminders due ({due.length})</summary>
             {due.map(s => <button key={s.id} onClick={() => openThread?.(s.id)}>{s.title}</button>)}
@@ -315,7 +318,7 @@ export function Sidebar() {
               />
             ) : null,
           )}
-          {(!sessions.length || (selected && !groups.has(selected))) && (
+          {(!sessions.length || (selected && !sessions.some(s=>s.workspace===selected))) && (
             <p className="empty-conversations">
               Your conversations will appear here.
             </p>

@@ -1184,6 +1184,19 @@ html[data-desktop=mac]:root { --header-height:48px }
 .sidebar #sessions .reminders>div>button:first-child {display:block;flex:1;min-width:0;width:auto;white-space:normal}
 .sidebar #sessions .reminders>div>button:last-child {width:36px;min-width:36px;justify-content:center}
 .reminders small {display:block;color:var(--mut)}
+.chat-groups {font:13px/1.45 var(--sans);overflow-wrap:anywhere}
+.chat-groups summary {cursor:pointer;color:var(--dim);padding:7px}
+.chat-groups input:not([type=checkbox]) {width:100%;min-width:0;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px}
+.chat-groups .group-selection {overflow:auto;max-height:190px}
+.chat-groups .group-selection label {display:flex;gap:8px;align-items:center;margin:5px 0;padding:4px}
+.chat-groups .group-selection input[type=checkbox] {width:16px;height:16px;min-height:0;flex:none;margin:0}
+.chat-groups section>small {display:block;padding:8px;color:var(--mut)}
+.chat-group strong {color:var(--acc);font-size:12px}
+.chat-group :is(.group-tools,.group-row) {display:flex;align-items:center}
+.chat-group .group-tools {flex-wrap:wrap}
+.sidebar #sessions .chat-group :is(.group-tools,.group-row) button {width:auto;min-width:0;padding:5px;font-size:12px}
+.sidebar #sessions .chat-group .group-row button:first-child {flex:1;text-align:left;overflow-wrap:anywhere;white-space:normal}
+.sidebar #sessions .chat-group .group-tools button {color:var(--dim)}
 #thread-menu .menu-item {
   display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:7px;background:transparent;
   box-shadow:none;color:var(--ink);font:450 13px var(--sans);text-align:left;cursor:pointer

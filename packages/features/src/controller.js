@@ -114,7 +114,7 @@ export function startWorkspace() {
   })();
   function sidebar() {
     if (modal.open) redrawReviews();
-    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace,item.updated,item.pinned,item.snoozed_until,item.reminder_due]), projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
+    const signature = JSON.stringify([sid, sessions, projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
     recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))(),act});

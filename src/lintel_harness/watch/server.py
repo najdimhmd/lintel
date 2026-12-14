@@ -272,6 +272,9 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     self._json({"sessions": studio.listing(), "token": token,
                                 "skills": studio.skills(), "runtime": defaults(),
                                 "configuration": catalog.configuration()})
+                elif parts == ["api", "workspace", "search"]:
+                    terms = query.get("q", [""])[0][:300].split()[:16]
+                    self._json({s["id"]: s.get("hits", []) for s in studio.listing(terms)})
                 elif parts == ["api", "workspace", "deliveries"]:
                     from ..delivery_ops import folders, report
 

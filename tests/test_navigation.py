@@ -5,6 +5,38 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_group_search_and_archive_guard(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio, write_json
+
+    studio = Studio(demo)
+    for i, title in enumerate(("First", "Second"), 1):
+        row = studio.create({"workspace": str(tmp_path), "title": title})
+        row["delivery_id"] = "ship-test"
+        row["messages"] = [dict(id=str(i)*32, role="user", text="magnifier" if i == 1 else "other",
+                                result={"cost_usd": i / 10})]
+        if i == 1:
+            row["status"] = "detached"
+            write_json(studio.folder(row["id"]) / "question.json",
+                       dict(id="b"*32, kind="approve", whole=True, text="Ready?"))
+        studio.save(row)
+    studio.create({"workspace": str(tmp_path), "title": "Start"})
+    result = drive(monkeypatch, tmp_path / "groups", site, "/workspace", """
+      const query = q(".chat-groups input[type=search]");
+      const setter = Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype,"value").set;
+      setter.call(query, "ship-test magnifier");
+      query.dispatchEvent(new Event("input", {bubbles:true}));
+      out.match = await until(() => all(".group-row").length === 1 && flat(q(".group-row")).includes("First"));
+      button(".group-tools", /Archive/).click();
+      out.blocked = await until(() => flat(q(".chat-groups [role=alert]")).includes("Stop active"));
+      button(".chat-group", /ship-test/).click();
+      out.collapsed = await until(() => !q(".group-row"));
+      out.total = flat(q(".chat-group")).includes("$0.30");
+      out.alert = flat(q(".chat-group")).includes("1 awaiting approval");
+    """)
+    assert result == dict(match=True, blocked=True, collapsed=True, total=True, alert=True)
+
+
+@in_a_browser
 def test_saved_view_recovery_and_export(monkeypatch, tmp_path, site):  # noqa: F811
     result = drive(monkeypatch, tmp_path / "views", site, "/", """
       await until(() => all(".buildIndex .resultRow").length === 2);

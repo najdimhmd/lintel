@@ -224,6 +224,8 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # no
         endpoint.shutdown()
         endpoint.server_close()
     folder, = (tmp_path / "lintel" / "deliveries").iterdir()
+    if workspace:
+        assert state["delivery_id"] == folder.name
     assert code == 0, [p.read_text()[-1500:] for p in folder.glob("*.log")]
     for name in ("first", "second", "combined", "third"):
         assert (folder / f"integrated/{name}.txt").read_text().strip() == name
