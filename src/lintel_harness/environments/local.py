@@ -216,4 +216,5 @@ class LocalEnvironment(Environment):
         return shutil.which(name) is not None
 
     def describe(self) -> str:
-        return f"local ({platform.system()} {platform.release()})"
+        return (f"local ({platform.system()} {platform.release()}). Run directly on the host. "
+                "Prefer project-local dependencies. Use Docker only when explicitly requested.")

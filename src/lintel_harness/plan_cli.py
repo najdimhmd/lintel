@@ -198,8 +198,16 @@ def watch(studio, sid, auto):
         previous = shown = None
         while True:
             state = studio.session(sid)
-            if state["status"] != previous:
-                previous = state["status"]
+            current = state["status"]
+            if current == "running":
+                pid = next((m.get("project_id") for m in state["messages"]
+                            if m["id"] == state.get("current")), None)
+                if pid and data._asking(data._beat(studio.base / pid)):
+                    current = "Approval needed · " + url
+                else:
+                    current = studio.runtime_status(state) or current
+            if current != previous:
+                previous = current
                 print(previous, flush=True)
             if sid not in studio.workers:
                 last = state["messages"][-1]

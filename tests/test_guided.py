@@ -318,7 +318,7 @@ def test_docker_preflight_and_image_approval(planner, tmp_path, monkeypatch):
         start(planner, d)
     assert not Path(d["answers"]["folder"]).exists()
     script = tmp_path / "docker"
-    script.write_text("#!/bin/sh\ncase $1 in\ninfo) echo 27 ;;\nimage|ps) exit 0 ;;\n"
+    script.write_text("#!/bin/sh\ncase $1 in\ninfo) echo 27.0 ;;\nimage|ps) exit 0 ;;\n"
                       "*) echo unexpected; exit 2 ;;\nesac\n")
     script.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])

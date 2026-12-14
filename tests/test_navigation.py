@@ -150,6 +150,8 @@ def test_workspace_inspector_keeps_draft_and_reports_outages(monkeypatch, tmp_pa
 def test_composer_model_picker(monkeypatch, tmp_path, site):  # noqa: F811
     from lintel_harness.watch import catalog
 
+    monkeypatch.delenv("LINTEL_EXECUTION")
+    monkeypatch.delenv("LINTEL_ACCESS")
     monkeypatch.setattr(catalog, "configuration", lambda: {
         "provider": "claude-code", "enabled": ["claude-code"], "model": "test-model"})
     monkeypatch.setattr(catalog, "discover", lambda body: {
@@ -187,6 +189,7 @@ def test_composer_model_picker(monkeypatch, tmp_path, site):  # noqa: F811
         await new Promise(resolve => { f.onload = resolve; f.src = "/workspace"; });
         out.saved = await until(() => flat(q("#model-trigger")).includes("Sonnet 5.5Medium"));
         out.access = flat(q("#access-mode"));
+        out.runtime = flat(q(".compose-context>span"));
         q("#model-trigger").click();
         await until(() => q("#model-picker").matches(":popover-open"));
         q('[aria-label="Manage providers"]').click();
@@ -198,7 +201,7 @@ def test_composer_model_picker(monkeypatch, tmp_path, site):  # noqa: F811
           !q('.provider-rail [aria-label="Claude subscription"]'));
     """)
     assert seen == dict(hidden=True, focus=True, filtered=True, match=True, star=True, draft="keep me",
-                        stillOpen=True, closed=True, fits=True, saved=True, access="Restricted")
+                        stillOpen=True, closed=True, fits=True, saved=True, access="Ask first", runtime="Docker")
 
 
 @in_a_browser

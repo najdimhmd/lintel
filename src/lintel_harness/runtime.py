@@ -39,6 +39,8 @@ def probe():
                 "message": "Install Docker Desktop and open it, or choose Local."}
     try:
         version = docker("info", "--format", "{{.ServerVersion}}", timeout=4)
+        if not version.partition(".")[0].isdigit() or "." not in version:
+            raise DockerError("Docker is starting.")
     except DockerError:
         return {"status": "stopped", "message": "Docker is unreachable. Start Docker Desktop "
                 "or your Docker engine, or choose Local."}

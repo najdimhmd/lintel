@@ -50,8 +50,10 @@ def delivery(state):
                 f"git -C {shlex.quote(str(folder))} show --stat -1"}
     if docker:
         name = project_name(str(folder), state.get("image") or IMAGE)
-        command = (f'(docker start {name} && trap "docker stop {name}" EXIT && '
-                   f'docker port {name} 8080/tcp && docker exec {name} sh -c {shlex.quote(run)})')
+        command = (f'(test "$(docker inspect -f \'{{{{.State.Running}}}}\' {name})" = false && '
+                   f'docker start {name} && trap "docker stop {name}" EXIT && '
+                   f'echo "http://$(docker port {name} 8080/tcp)" && '
+                   f'docker exec {name} sh -c {shlex.quote(run)})')
         title = "Run in Docker · use the published port for web apps · Ctrl+C to stop"
     else:
         command = f"cd {shlex.quote(str(folder))} && {run}"

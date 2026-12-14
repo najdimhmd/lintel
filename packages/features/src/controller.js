@@ -169,7 +169,7 @@ export function startWorkspace() {
   }
   function renderSession(next) {
     state = next;
-    $("title").textContent = next.title;  $("workspace-path").textContent = next.workspace;
+    $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
     document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
     document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
@@ -178,6 +178,11 @@ export function startWorkspace() {
     if (!streamLost) $("run-status").textContent = next.status;
     if (next.error) notice(next.error);
     const running = next.messages.find(m=>m.id === next.current);
+    const listed = sessions.find(s => s.id === next.id);
+    if (listed && (!liveStatus(next.status) || !running?.project_id)) {
+      listed.status = next.asking ? "Approval needed" : next.status;
+      sidebar();
+    }
     if (next.asking) approval(next.asking, route("/answer"), running?.options?.execution);
     else if (modal.open && modal.dataset.key !== "docker" && (!running?.project_id || !liveStatus(next.status))) modal.close();
     if (next.status === "interrupted" || next.status === "detached") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
@@ -306,6 +311,11 @@ export function startWorkspace() {
     document.querySelector('[data-nav="logs"]').href = path;
     $("logs-link").href = path;
     projectSnapshot = project;
+    const session = sessions.find(s => s.id === sid);
+    if (session && state && !watchingId) {
+      session.status = project.asking ? "Approval needed" : state.status;
+      sidebar();
+    }
     if (project.asking) approval(project.asking, "/api/projects/" + encodeURIComponent(pid) + "/answer",
       state?.messages.find(m=>m.id === runKey)?.options?.execution);
     else if (modal.open && modal.dataset.key !== "docker") modal.close();
@@ -453,7 +463,11 @@ export function startWorkspace() {
   function drawWorker() {
     if (logs || streamLost) return;
     const project = projectSnapshot;
-    if (!project && state?.messages.find(m => m.id === runKey)?.project_id) return;
+    const message = state?.messages.find(m => m.id === runKey);
+    if (!project && message?.project_id) {
+      livePrompt(state.runtime_status || (liveStatus(state.status) ? "Opening project…" : ""));
+      return;
+    }
     const status = project?.status || state?.status || "Idle";
     const running = liveStatus(status);
     const agent = running && project?.agents?.[0];
@@ -464,8 +478,10 @@ export function startWorkspace() {
     const title = agent?.title || (project && HW.projectName(project));
     $("activity-title").textContent = title || action || (running ? "Working on your task" : state ? "Task overview" : "Ready when you are");
     const label = action || (running ? (agent?.doing?.state === "thinking" || phase === "thinking" ? "Waiting for the model" : "Waiting for the next event") : "No active tools");
-    if (!busy) livePrompt(project?.asking || state?.asking ? "Waiting for approval" :
-      state?.runtime_status || (running ? (current ? describe(current) : label) : ""));
+    const target = message?.options?.execution === "docker" ? "Docker" : "Local";
+    const progress = project?.asking || state?.asking ? "Waiting for approval" :
+      state?.runtime_status || (running ? (current ? describe(current) : label) : "");
+    if (!busy) livePrompt(progress && (message ? target + " · " + progress : progress));
     $("activity-label").textContent = current && !project ? current.name : label;
     $("activity-detail").textContent = current ? String(describe(current)).slice(0, 220)
       : agent?.doing?.state === "tool" ? "Last requested · " + describe(agent.doing)
@@ -547,7 +563,7 @@ export function startWorkspace() {
 
   }
   function saveOptions() {
-    const saved = {...options};
+    const saved = {...options, runtimeDefaults:runtime};
     for (const key of ["learn_from","review_rounds","clear_brief","visual_review"]) delete saved[key];
     try { localStorage.setItem("lintel.workspace.options", JSON.stringify(saved)); }
     catch { notice("Run options apply to this page only."); }
@@ -1041,7 +1057,8 @@ export function startWorkspace() {
   async function init() {
     const value = await api("/api/workspace"); token = value.token; sessions = value.sessions; skills = value.skills;
     runtime = value.runtime || runtime;
-    if (!options.execution) Object.assign(options, runtime);
+    if (!options.execution || savedOptions?.runtimeDefaults?.execution !== runtime.execution ||
+        savedOptions?.runtimeDefaults?.approval !== runtime.approval) Object.assign(options, runtime);
     if (value.configuration) {
       const {provider,model} = value.configuration;
       const savedProvider = savedOptions?.provider;

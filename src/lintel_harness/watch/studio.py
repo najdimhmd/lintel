@@ -480,6 +480,9 @@ class Studio:
                     status = "stopped" if stopped else "completed" if code == 0 else "failed"
                     if not stopped and message.get("project_id"):
                         status = result["stop_reason"]
+                    elif (not stopped and not result and code == 4
+                          and message["options"].get("execution") == "docker"):
+                        status = "paused"
                     receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
                                "turns", "tool_calls", "stop_reason") if k in result}
                     message.update(status=status, exit_code=code, result=receipt)

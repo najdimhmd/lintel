@@ -734,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         return a.fn(a)
     except (DockerError, runtime.RuntimeChoiceError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 2
+        return 4 if isinstance(exc, DockerError) else 2
 
 
 if __name__ == "__main__":

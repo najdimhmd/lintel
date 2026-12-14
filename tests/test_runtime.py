@@ -164,3 +164,24 @@ def test_real_docker_reuse_and_local_port(tmp_path):
         assert (tmp_path / "output").read_text().strip() == "test"
     finally:
         subprocess.run(["docker", "rm", "-f", name], check=False)
+
+
+def test_docker_is_not_ready_on_desktop_startup_error(monkeypatch):
+    monkeypatch.setattr(runtime.shutil, "which", lambda _: "/bin/docker")
+    monkeypatch.setattr(runtime, "docker", lambda *a, **kw: "request returned 500")
+    assert runtime.probe()["status"] == "stopped"
+
+
+def test_delivery_uses_same_container_or_direct_local_server(tmp_path):
+    from lintel_harness.delivery import delivery
+
+    (tmp_path / "index.html").write_text("test")
+    state = {"workspace": str(tmp_path), "image": runtime.IMAGE}
+    local = delivery(state)["command"]
+    assert "docker" not in local and "--bind 127.0.0.1" in local
+    container = delivery({**state, "execution": "docker"})["command"]
+    name = backend.project_name(str(tmp_path), runtime.IMAGE)
+    assert f"docker port {name} 8080/tcp" in container
+    assert "http://" in container and "--bind 0.0.0.0" in container
+    assert "docker stop" in container and "State.Running" in container
+    subprocess.run(["sh", "-n", "-c", container], check=True)

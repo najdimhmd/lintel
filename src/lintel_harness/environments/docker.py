@@ -128,7 +128,7 @@ class ProjectContainer(DockerEnvironment):
         if not image or image.startswith("-"):
             raise DockerError("Choose a Docker image.")
         self.network, self.image = True, image
-        self.name = project_name(folder, image)
+        self.name = self.project = project_name(folder, image)
         self.preview = f"/tmp/lintel-preview-{uuid.uuid4().hex}"
         self.lock = os.open(folder, os.O_RDONLY | os.O_CLOEXEC)
         try:
@@ -185,7 +185,7 @@ class ProjectContainer(DockerEnvironment):
         return self.preview
 
     def describe(self) -> str:
-        return (f"Docker Linux project {self.name} ({self.image}), root inside the container. "
+        return (f"Docker Linux project {self.project} ({self.image}), root inside the container. "
                 "Install missing runtimes and dependencies here using apt-get or package tools. "
                 "Tools persist across stages. Only /workspace is shared with the host. "
                 "For a user-facing web preview listen on 0.0.0.0:8080 inside the container.")
