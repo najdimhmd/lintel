@@ -416,3 +416,38 @@ def test_execution_change_is_scoped_to_the_draft_and_revision(planner):
     revised = change(planner, updated, "answer", key="budget", value="15")
     assert planner.request({"action": "get", "id": revised["id"]})["execution"] == "docker"
     assert "execution" not in planner.request({"action": "new"})
+
+
+def test_guided_resume_after_chat_needs_extra_review_and_keeps_branch(planner, monkeypatch):
+    studio = planner.studio
+    monkeypatch.setattr(studio, "start", lambda sid: None)
+    d = complete(planner, mode="Quick", kind="Automation", idea="Check numeric inputs",
+                 flow="Sum numbers", stack="Python · pytest")
+    sid = start(planner, d)["session"]
+    state = studio.session(sid)
+    first = state["messages"][0]
+    first["status"] = "paused"
+    studio.command(state, first)
+    state.update(status="completed", current="d" * 32, queue=[])
+    state["messages"].append({"role": "user", "status": "completed", "id": state["current"]})
+    studio.save(state)
+    project = studio.base / first["project_id"]
+    project.mkdir(parents=True)
+    limit = first["options"]["review_rounds"]
+    (project / "state.json").write_text(json.dumps({"milestones": {
+        "first": {"pending_review": "tree", "review_rounds": limit}}}))
+    control = studio.project_control(first["project_id"])
+    assert control == studio.listing()[0]["control"] and control["review"]
+    assert control["action"] == "resume"
+    body = {"request_id": "b" * 32, "run": first["id"]}
+    with pytest.raises(ValueError, match="additional independent review"):
+        studio.resume(sid, body)
+    body["extra_review"] = True
+    ws = Path(state["workspace"])
+    git(ws, "switch", "-c", "elsewhere")
+    with pytest.raises(ValueError, match="Switch back"):
+        studio.resume(sid, body)
+    git(ws, "switch", d["branch"])
+    last = studio.resume(sid, body)["messages"][-1]
+    assert last["guided"] and last["options"]["review_rounds"] == limit + 1
+    assert last["options"]["budget"] == first["options"]["budget"]

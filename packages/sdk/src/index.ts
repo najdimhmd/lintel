@@ -1,4 +1,15 @@
+export interface RunAction {
+  action: "pause" | "pausing" | "resume";
+  run: string;
+  session: string;
+  project: boolean;
+  review: boolean;
+  status: string;
+  queued: number;
+  budget?: number;
+}
 export interface Project {
+  control?: RunAction | null;
   id: string;
   name: string;
   workspace: string;
@@ -13,6 +24,7 @@ export interface Session {
   unpriced?: boolean;
   snoozed_until?: number;
   reminder_due?: number;
+  control?: RunAction | null;
   updated?: number;
   id: string;
   title: string;

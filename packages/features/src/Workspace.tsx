@@ -154,6 +154,8 @@ function elapsed(seconds: number) {
   const s = Math.max(0, Math.floor(seconds));
   return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s";
 }
+import { RunControl } from "./RunControl";
+
 function RunStatus() {
   const live = useRunLive();
   const current = chat.useValue();
@@ -165,7 +167,12 @@ function RunStatus() {
     const timer = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, [live]);
-  if (!live && !progress) return null;
+  const control = current?.control;
+  if (!live && !progress && !control) return null;
+  const resting = control?.action === "resume";
+  const status = resting ? (control.project ? "Project · " : "") + control.status[0].toUpperCase() + control.status.slice(1)
+    + (control.queued ? " · " + control.queued + " queued" : "") :
+    control?.action === "pausing" ? "Saving progress…" : "";
   const started = current?.messages.find((m) => m.role === "user" && ["running", "stopping"].includes(m.status))?.time;
   return (
     <div className="run-status-line" role="status">
@@ -173,9 +180,11 @@ function RunStatus() {
         <path d="M4 17l6-6-6-6M12 19h8" />
       </svg>
       <span className="run-what">
-        {progress || (label && !/^(No active tools|Workshop idle)$/.test(label) ? "Running · " + label : "Running")}
+        {status || progress || (label && !/^(No active tools|Workshop idle)$/.test(label) ? "Running · " + label : "Running")}
       </span>
-      {live && (
+      {control && current && <RunControl key={control.run + control.action} control={control}
+        token={current.token} refresh={current.refresh} />}
+      {live && !resting && (
         <>
           {started && <span className="run-time">{elapsed(Date.now() / 1000 - started)}</span>}
           <button
@@ -187,7 +196,7 @@ function RunStatus() {
           >
             Details
           </button>
-          <button type="button" onClick={() => document.getElementById("stop")?.click()}>
+          <button type="button" title="Stop and cancel queued messages" onClick={() => document.getElementById("stop")?.click()}>
             Stop
           </button>
         </>

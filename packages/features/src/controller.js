@@ -1,3 +1,4 @@
+import {changeRun} from "./RunControl"
 import {configure,setEndpoint,toggle,enabled,wasEnabled} from "./Providers"
 import {panel,offline,runConfig,runProgress,inspectorOpen} from './workspaceState'
 import {activity} from './Activity'
@@ -21,7 +22,7 @@ export function startWorkspace() {
   let streamEpoch = 0, lastActivity = Date.now(), lastPlace = "board", options;
   let watchingId, projectSnapshot, projectVersion = "", maker = "", streamLost = false, lastMood = "sleep";
   let completedCalls = [], trailVersion = "";
-  const liveStatus = status => ["running", "queued", "stopping"].includes(status);
+  const liveStatus = status => ["running", "queued", "pausing", "stopping"].includes(status);
   const defaults = {provider: "claude-code", model: "", approval: "interactive", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
   let savedOptions;
   try { savedOptions = JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}"); options = {...defaults, ...savedOptions}; } catch (_) { options = {...defaults}; }
@@ -103,7 +104,7 @@ export function startWorkspace() {
     else if (action === "snooze") await api(path + "update", {snoozed_until: value});
     else if (action === "pin") await api(path + "update", {pinned: value});
     else if (action === "stop") await api(path + "stop", {});
-    else if (action === "resume") await api(path + "resume", {});
+    else if (action === "control") await changeRun(value, token);
     else if (action === "delete") {
       await api(path + "delete", {});
       if (id === sid) { location.href = "/workspace"; return; }
@@ -284,12 +285,13 @@ export function startWorkspace() {
     document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
     document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
-    $("stop").hidden = !["running", "queued", "stopping"].includes(next.status);
+    $("stop").hidden = !["running", "queued", "pausing", "stopping"].includes(next.status);
     $("send-label").textContent = $("stop").hidden ? "Send" : "Queue";
     if (!streamLost) $("run-status").textContent = next.status;
     if (next.error) notice(next.error);
     const running = next.messages.find(m=>m.id === next.current);
     const listed = sessions.find(s => s.id === next.id);
+    if (listed) listed.control = next.control;
     if (listed && (!liveStatus(next.status) || !running?.project_id)) {
       listed.status = next.asking ? "Approval needed" : next.status;
       sidebar();
@@ -298,15 +300,17 @@ export function startWorkspace() {
     else if (modal.open && modal.dataset.key !== "docker" && (!running?.project_id || !liveStatus(next.status))) modal.close();
     if (next.status === "detached") notice("This run is active in another Workspace. You can answer pending approvals here.");
     if (next.status === "interrupted") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
-    if (next.queue.length && !["running", "queued", "stopping"].includes(next.status)) {
+    if (next.queue.length && !next.control && !liveStatus(next.status)) {
       notice("Queued messages are paused. Inspect the last run before resuming.");
       const resume = el("button", "Resume queue"); resume.onclick = handle(async () => { await api(route("/resume"), {}); notice(""); await refresh(); }); $("notice").append(" ", resume);
     }
-    const signature = JSON.stringify(next.messages);
+    const signature = JSON.stringify([next.messages, next.control]);
     if (signature !== version) {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
-      flushSync(()=>chat.publish({workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
+      flushSync(()=>chat.publish({control:next.control, token, refresh:async () => {
+        if (sid === next.id) { notice(""); await refresh(); }
+      },workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
         preview: async (run,action) => {
           if (sid !== next.id) return;
           if (action !== "show") await api(route("/app-preview"), {run,action});
@@ -605,7 +609,7 @@ export function startWorkspace() {
       livePrompt(state.runtime_status || (liveStatus(state.status) ? "Opening project…" : ""));
       return;
     }
-    const status = project?.status || state?.status || "Idle";
+    const status = state?.control ? state.status : project?.status || state?.status || "Idle";
     const running = liveStatus(status);
     const agent = running && project?.agents?.[0];
     const current = running && active.values().next().value;

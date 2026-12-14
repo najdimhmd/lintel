@@ -1,5 +1,5 @@
 import {builds as buildIndex} from './BuildIndex'
-// The control room: every build on one screen, and one build's whole run on one board. It reads three JSON routes and changes nothing.
+import {buildAction} from './RunControl'
 export function startRoom() {
   "use strict";
   // a table keyed by names that come from a build: it has no inherited entries, so "constructor" is just a name
@@ -1662,6 +1662,7 @@ export function startRoom() {
   function build() {
     ask("/api/projects/" + PID).then(function (p) {
       lost(!p);
+      buildAction.publish(p?.control || null);
       if (p && p.gone) {
         once($("here"), "gone", function () { fill($("here"), h("h1", "Not found")); });
         main.className = "home"; fill(main, h("p.empty", "There is no build with this name here. ", h("a.more", {href: "/"}, "All builds")));

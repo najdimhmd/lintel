@@ -98,7 +98,13 @@ def _whole(text: str) -> int | None:
 
 def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                  answers: bool = False,
-                 studio: Studio | None = None) -> type[BaseHTTPRequestHandler]:
+                 studio: Studio | None = None, demo: Path | None = None
+                 ) -> type[BaseHTTPRequestHandler]:
+    def source(pid: str) -> Path:
+        if demo and pid in {"tide-table-demo0002", "paper-planes-demo0001"}:
+            return demo
+        return base
+
     busy = threading.BoundedSemaphore(BUSY)
     live_reload = answers and os.getenv("LINTEL_LIVE_RELOAD") == "1"
     token = secrets.token_urlsafe(24)  # handed to the page itself; an answer must carry it
@@ -194,7 +200,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     or not isinstance(said.get("yes"), bool)):
                 self._send(400, b'{"error":"an answer is an id and yes"}', "application/json")
                 return
-            if data.answer(base, parts[2], said["id"], said["yes"]):
+            if data.answer(source(parts[2]), parts[2], said["id"], said["yes"]):
                 self._send(200, b'{"ok":true}', "application/json")
             else:
                 self._send(409, b'{"error":"that question is no longer asked"}',
@@ -237,10 +243,10 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = studio.remove(parts[2])
                 elif len(parts) == 4 and parts[3] == "stop":
                     result = studio.cancel(parts[2])
+                elif len(parts) == 4 and parts[3] == "pause":
+                    result = studio.pause(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "resume":
-                    with studio.lock:
-                        studio.start(parts[2])
-                        result = studio.session(parts[2])
+                    result = studio.resume(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "app-preview":
                     result = studio.preview_action(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "preview":
@@ -288,6 +294,7 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     self._json({"deliveries": deliveries})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
+                    session["control"] = studio.control(session)
                     session["memory"] = studio.memory(parts[2])
                     if session["messages"] and session["messages"][-1].get("delivery"):
                         last = session["messages"][-1]
@@ -376,7 +383,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 value = first if first is not None else studio.events(sid, key, after)
                 first = None
                 after = value["offset"]
-                running = value["status"] in ("queued", "running", "stopping") or value.get("more")
+                running = (value["status"] in ("queued", "running", "pausing", "stopping")
+                           or value.get("more"))
                 name = "activity" if running else "finish"
                 packet = f"id: {after}\nevent: {name}\ndata: {json.dumps(value)}\n\n"
                 self.wfile.write(packet.encode())
@@ -420,23 +428,33 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                 self._page("workspace.html", policy)
             elif parts[:2] == ["api", "projects"]:
                 if len(parts) == 2:
-                    self._json({"root": str(base), **data.listing(base),
+                    listing = data.listing(base)
+                    if demo:
+                        listing["projects"].extend(data.projects(demo))
+                    if answers and studio:
+                        for item in listing["projects"]:
+                            if control := studio.project_control(item["id"]):
+                                item["control"] = control
+                    self._json({"root": str(base), **listing,
                                 "token": token if answers else None})
                 elif len(parts) == 3:
-                    one = data.project(base, parts[2])
+                    one = data.project(source(parts[2]), parts[2])
+                    if (one is not None and answers and studio
+                            and (control := studio.project_control(parts[2]))):
+                        one["control"] = control
                     if one is not None and one.get("asking"):
                         one["token"] = token if answers else None  # the page may answer it
                     self._json(one)
                 elif len(parts) == 6 and parts[3] == "runs":
                     after, rev = (query.get(k, [""])[0] for k in ("after", "rev"))
-                    self._json(data.run(base, parts[2], parts[4], parts[5], _whole(after) or 0,
-                                        _whole(rev)))  # rev: the turns changed since are sent too
+                    self._json(data.run(source(parts[2]), parts[2], parts[4], parts[5],
+                                        _whole(after) or 0, _whole(rev)))
                 elif len(parts) == 6 and parts[3] == "events":
-                    self._json(data.raw_events(base, parts[2], parts[4], parts[5],
+                    self._json(data.raw_events(source(parts[2]), parts[2], parts[4], parts[5],
                                               _whole(query.get("after", [""])[0]) or 0,
                                               query.get("generation", [""])[0]))
                 elif len(parts) == 6 and parts[3] == "download":
-                    fd = data.event_fd(base, parts[2], parts[4], parts[5])
+                    fd = data.event_fd(source(parts[2]), parts[2], parts[4], parts[5])
                     if fd is None:
                         self._json(None)
                     else:
@@ -464,11 +482,13 @@ class WatchServer(ThreadingHTTPServer):
 
 
 def serve(base: Path, host: str = "127.0.0.1", port: int = 8787, dev: bool = False,
-          allowed: tuple[str, ...] = (), *, studio: Studio | None = None) -> ThreadingHTTPServer:
+          allowed: tuple[str, ...] = (), *, studio: Studio | None = None,
+          demo: Path | None = None) -> ThreadingHTTPServer:
     """A server ready to run; `port` 0 picks a free one."""
     names = tuple(a.strip().lower() for a in allowed if a.strip())
     studio = studio or Studio(base)
-    handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host), studio=studio)
+    handler = make_handler(base, dev=dev, allowed=names, answers=_loopback(host), studio=studio,
+                           demo=demo)
     server = WatchServer((host, port), handler)
     server.daemon_threads = True
     close = server.server_close

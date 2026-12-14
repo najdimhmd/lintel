@@ -1350,3 +1350,26 @@ input:not([dir]),textarea:not([dir]) {direction:ltr;text-align:start}
 .delivery-task code {margin-left:auto}
 
 dialog [data-form-error]:not([hidden]), .guide-warning { color: var(--bad); margin: 8px 14px; overflow-wrap: anywhere; }
+
+.build-result {display:flex;align-items:center;border-top:1px solid var(--line)}
+.build-result .resultRow {flex:1;min-width:0;border-top:none}
+.build-result .run-control {margin-inline-end:14px}
+.run-control {display:flex;flex-direction:column;gap:4px;flex:none;align-items:start}
+.run-control button,.workspace-page .run-status-line .run-control button {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:32px;padding:5px 12px;border:0;border-radius:20px;white-space:nowrap;
+  font:600 13px var(--sans);background:color-mix(in srgb,var(--acc) 12%,transparent);color:var(--acc)
+}
+.run-control button:hover,.workspace-page .run-status-line .run-control button:hover {
+  background:color-mix(in srgb,var(--acc) 21%,transparent);text-decoration:none
+}
+.run-control button svg {width:13px;height:13px;animation:none}
+.run-control [role=alert] {max-width:min(250px,45vw);font-size:13px;color:var(--bad);white-space:normal}
+.run-status-line .run-control {margin-inline-start:auto}
+@media(max-width:700px) {
+  .build-result {flex-wrap:wrap}
+  .build-result .resultRow {flex-basis:100%}
+  .build-result .run-control {margin:0 14px 12px}
+  .run-status-line {flex-wrap:wrap}
+  .run-status-line .run-what {flex:1 1 60px}
+}

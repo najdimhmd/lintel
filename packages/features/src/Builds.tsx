@@ -1,3 +1,4 @@
+import { BuildControl } from "./RunControl";
 import { BuildIndex } from "./BuildIndex";
 import { DeliveryHistory } from "./DeliveryHistory";
 import { Dialog } from "@overbuilt/ui";
@@ -7,6 +8,7 @@ export function Builds() {
       <header className="bar">
         <div className="here" id="here"></div>
         <div className="facts" id="facts"></div>
+        <BuildControl />
         <a className="tool" id="standalone-logs" href="/logs">
           Run logs
         </a>

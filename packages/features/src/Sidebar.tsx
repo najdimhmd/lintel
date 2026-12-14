@@ -22,6 +22,8 @@ function age(seconds: number) {
 const states: Record<string, string> = {
   running: "Working",
   queued: "Queued",
+  pausing: "Pausing",
+  stopped: "Stopped",
   stopping: "Stopping",
   failed: "Failed",
   waiting: "Waiting",

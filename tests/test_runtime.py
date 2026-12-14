@@ -159,10 +159,14 @@ def test_real_docker_reuse_and_local_port(tmp_path):
     folder = str(tmp_path)
     name = backend.project_name(folder, runtime.IMAGE)
     try:
+        original = None
         for step in range(2):
-            env = backend.ProjectContainer(runtime.IMAGE, folder, lambda *_: True)
+            env = backend.ProjectContainer(runtime.IMAGE, folder, lambda *_, i=step: not i)
             try:
-                if not step:
+                if step:
+                    assert env.container == original
+                else:
+                    original = env.container
                     assert env.exec_agent("touch /opt/tool && echo test > output").exit_code == 0
                 assert env.exec_agent("test -f /opt/tool && test -f output").exit_code == 0
                 assert backend.docker("port", name, "8080/tcp").startswith("127.0.0.1:")

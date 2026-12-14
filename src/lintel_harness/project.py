@@ -1652,6 +1652,9 @@ class Project:
                 return STOPPED
             if not continuing:
                 self._save_brief()
+                if self.request_id:
+                    self.state["workspace_run"]["prepared"] = True
+                    self._save()
             with self._beating():
                 try:
                     return self._run()
