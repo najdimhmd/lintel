@@ -107,6 +107,57 @@ def test_review_feedback_is_pinned(monkeypatch, tmp_path):
     assert "Add tests" in brief and "Fix empty results" in brief
 
 
+@pytest.mark.parametrize("failed", ["task-right", "fix-2"])
+def test_resume_reuses_passed_builds_and_merges(repo, tmp_path, monkeypatch, failed):  # noqa: F811
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    plan = tmp_path / "delivery.json"
+    plan.write_text(json.dumps([milestone("base"), milestone("left", "base"),
+                                milestone("right", "base")]))
+    calls = []
+
+    def build(self, task, tree, label, model):
+        calls.append(label)
+        row = dict(provider=self.a.provider, model=model, level=task["complexity"],
+                   label=label, cost=0)
+        if label == failed and calls.count(label) == 1:
+            (tree / "unfinished").write_text("preserve me")
+            return dict(row, ok=False)
+        (tree / label).write_text(label)
+        git(tree, "add", label)
+        git(tree, "commit", "-qm", label)
+        return dict(row, ok=True, commit=git(tree, "rev-parse", "HEAD").strip())
+
+    monkeypatch.setattr(Delivery, "build", build)
+    options = ["--execute", "--yes", "--max-cost", "1", "--check",
+               "test ! -f task-left || test ! -f task-right || test -f fix-2"]
+    args = ["ship", "-w", str(repo)]
+    assert main([*args, "--plan", str(plan), *options]) == 1
+    deliveries = tmp_path / "harness/deliveries"
+    first, = deliveries.iterdir()
+    resume = [*args, "--resume", str(first)]
+    assert main(resume) == 0
+    assert main([*resume, *options[:-1], "true"]) == 1
+    git(repo, "config", "test.changed", "yes")
+    assert main([*resume, *options]) == 1
+    git(repo, "config", "--remove-section", "test")
+    checkpoint = first / "progress.json"
+    saved = checkpoint.read_text()
+    checkpoint.write_text(json.dumps({**json.loads(saved), "verified_waves": 99}))
+    assert main([*resume, *options]) == 1
+    checkpoint.write_text(saved)
+    assert main([*resume, *options]) == 0
+    second, = set(deliveries.iterdir()) - {first}
+    tree = second / "integrated"
+    for label in ("task-base", "task-left", "task-right", "fix-2"):
+        assert calls.count(label) == (2 if label == failed else 1)
+        assert (tree / label).read_text() == label
+    assert git(tree, "rev-list", "--count", "--merges", "HEAD").strip() == "3"
+    assert not (tree / "unfinished").exists()
+    assert next(first.glob("*/unfinished")).read_text() == "preserve me"
+    assert main([*args, "--resume", str(second), *options]) == 1
+    assert not git(repo, "status", "--porcelain")
+
+
 @pytest.mark.parametrize("workspace", [False, True])
 def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # noqa: F811
     """Exercise the real planner, subprocess builders, reviews and Git integration offline."""
