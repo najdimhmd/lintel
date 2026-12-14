@@ -29,9 +29,10 @@ def test_header_on_each_surface(monkeypatch, tmp_path, site, path, section):  # 
         if (q("#switch-query")) {
           out.search = q("#switch-dialog").open && d().activeElement.id === "switch-query";
         } else {
-          const input = q("#m-text input");
+          const input = q('[aria-label="Search builds"]');
           await until(() => q(".nav-matches a"));
-          input.value = "paper"; input.dispatchEvent(new Event("input"));
+          input.value = "paper"; input.dispatchEvent(new Event("input", {bubbles:true}));
+          await until(() => all(".nav-matches a").length === 1);
           out.search = all(".nav-matches a").length === 1 && flat(q(".nav-matches")).includes("Paper");
         }
     """)
@@ -43,7 +44,7 @@ def test_header_on_each_surface(monkeypatch, tmp_path, site, path, section):  # 
 def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
     seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
         out.footer = !q(".sidebar footer,.local-dot") && !!q("#connection");
-        const input = (el, value) => { el.value = value; el.dispatchEvent(new Event("input")); };
+        const input = (el, value) => { el.value = value; el.dispatchEvent(new Event("input", {bubbles:true})); };
         q("#prompt").value = "keep my draft";
         q("#open-settings").click();
         q("[data-theme-choice=dark]").click();
@@ -51,14 +52,17 @@ def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
         const bg = () => d().documentElement.style.getPropertyValue("--bg");
         out.dark = bg().includes("0.19168");
         q("[data-theme-choice=light]").click();
+        await sleep(50);
         out.light = !bg() && q('.light.pick[aria-pressed=true]').ariaLabel === "Lintel light";
         q('.pick[aria-label="Patina light"]').click();
+        await sleep(50);
         out.square = all(".pick").every(b => {
           const css = f.contentWindow.getComputedStyle(b);
           return b.offsetHeight === b.offsetWidth && css.borderWidth === "0px" &&
             css.boxShadow === "none" && css.outlineStyle === "none";
         });
         input(q(".settings-search input"), "Enter to send");
+        await until(() => q("[data-pref=enter]"));
         q("[data-pref=enter]").click();
         q("#settings-close").click();
         out.draft = q("#prompt").value;
@@ -70,12 +74,15 @@ def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
           q(".light.pick[aria-pressed=true]").ariaLabel === "Patina light" &&
           !f.contentWindow.Lintel.values.enter;
         q('[aria-label="Duplicate Amethyst"]').click();
+        await sleep(50);
         q("#theme-editor input").value = "Violet";
         q("#theme-editor button[type=submit]").click();
+        await sleep(50);
         out.created = q(".light.pick[aria-pressed=true]").ariaLabel;
         out.safe = !f.contentWindow.Lintel.valid({name:"bad",dark:"url(x)",light:"#ffffff"});
         f.contentWindow.confirm = () => true;
         q('[aria-label="Restore device defaults"]').click();
+        await sleep(50);
         out.reset = !bg() && f.contentWindow.Lintel.values.enter &&
           !!q('.pick[aria-label="Violet light"]');
     """)

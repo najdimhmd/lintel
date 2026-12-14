@@ -30,7 +30,7 @@ from test_watch import (  # noqa: F401
 from lintel_harness.project import ALIVE, FAILED
 from lintel_harness.watch import data, server
 
-JS = ("ui.js", "room.js")
+FEATURES = Path(__file__).resolve().parents[1] / "packages" / "features" / "src"
 TIDE = "tide-table-demo0002"
 
 
@@ -749,8 +749,10 @@ def test_a_card_left_open_goes_on_showing_what_is_true_now(site, demo, monkeypat
 # ---------------------------------------------------------------- what the page is made of
 
 def test_the_page_puts_run_text_on_screen_as_text_never_as_markup():
-    for name in (*JS, "theme.js", "settings.js"):
-        text = (server.STATIC / name).read_text()
+    for source in [*FEATURES.glob("*.js*"), *FEATURES.glob("*.tsx"), server.STATIC / "theme.js"]:
+        name = source.name
+        text = source.read_text()
+        assert "dangerouslySetInnerHTML" not in text
         for line in text.splitlines():
             if "innerHTML" in line:  # only the page's own drawings, kept in two tables
                 assert re.search(r"innerHTML = (ICON\[name\] \|\| \"\"|ART\.buddy|ART\[name\] \|\| \"\");", line), line
@@ -766,10 +768,10 @@ def test_the_page_puts_run_text_on_screen_as_text_never_as_markup():
         assert all(s.startswith('"/') for s in re.findall(r"\bhref: (.{3})", text)), name
         for table in re.findall(r"var (?:ICON|ART) = \{(.*?)\n  \};", text, re.S):
             assert not re.search(r"['\"] \+ (?!\n?\s*')", table), "a drawing built from a variable"
-    assert "innerHTML" not in (server.STATIC / "room.js").read_text()
+    assert "innerHTML" not in (FEATURES / "room.js").read_text()
     page = (server.STATIC / "index.html").read_text()
     assert "<script>" not in page and "onclick" not in page and "style=" not in page
-    assert re.findall(r'<script src="([^"]+)"', page) == ["/theme.js", "/ui.js", "/settings.js", "/room.js"]
+    assert re.findall(r'<script src="([^"]+)"', page) == ["/theme.js", "/app.js"]
     assert re.findall(r'<link rel="stylesheet" href="([^"]+)"', page) == ["/room.css", "/buddy.css", "/app.css", "/settings.css"]
 
 
@@ -782,8 +784,8 @@ def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
             with urllib.request.urlopen(site + path, timeout=5) as r:
                 assert r.status == 200 and len(r.read()) > 200, path
     assert sorted(p.name for p in server.STATIC.iterdir()) == [
-        "app.css", "buddy.css", "index.html", "room.css", "room.js", "settings.css", "settings.js", "theme.js", "ui.js",
-        "workspace.css", "workspace.html", "workspace.js"]
+        "app.css", "app.js", "buddy.css", "index.html", "lintel.svg", "room.css", "settings.css",
+        "theme.js", "workspace.css", "workspace.html"]
     for old in ("/watch.js", "/stage.js", "/watch.css", "/stage.css"):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(site + old, timeout=5)
@@ -792,7 +794,7 @@ def test_every_file_the_page_asks_for_is_served_and_nothing_else(site):
 def test_every_class_the_script_gives_a_part_has_a_style():
     css = "".join((server.STATIC / n).read_text() for n in ("room.css", "buddy.css", "app.css"))
     styled = set(re.findall(r"\.([a-zA-Z][\w-]*)", re.sub(r"\{[^{}]*\}", "{}", css)))
-    script = (server.STATIC / "room.js").read_text()
+    script = (FEATURES / "room.js").read_text()
     named = set()
     for sel in re.findall(r'\bh\("([a-z0-9]+(?:\.[\w-]+)+)["\s]', script):
         named.update(sel.split(".")[1:])
@@ -1470,7 +1472,7 @@ def test_nothing_a_build_wrote_becomes_markup_a_style_or_a_link(site, demo, monk
         }
       }
       const scripts = all("script").map(s => s.getAttribute("src"));
-      if (scripts.join(",") !== "/theme.js,/ui.js,/settings.js,/room.js") found.push("scripts: " + scripts);
+      if (scripts.join(",") !== "/theme.js,/app.js") found.push("scripts: " + scripts);
       return found;
     };
     out.bad = []; out.text = "";

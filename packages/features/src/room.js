@@ -1,5 +1,6 @@
+import {builds as buildIndex} from './BuildIndex'
 // The control room: every build on one screen, and one build's whole run on one board. It reads three JSON routes and changes nothing.
-(function () {
+export function startRoom() {
   "use strict";
   // a table keyed by names that come from a build: it has no inherited entries, so "constructor" is just a name
   function dict(from) { var d = Object.create(null); Object.keys(from || {}).forEach(function (k) { d[k] = from[k]; }); return d; }
@@ -651,48 +652,6 @@
     }
     return restText(p);
   }
-  function buildIndex() {
-    var input = h("input", {type: "search", placeholder: "Find a build or folder", "aria-label": "Find a build or folder"});
-    var filters = h("div.filters", {role:"group", "aria-label":"Filter builds"});
-    var rows = h("div.results"), empty = h("p.noHits", "No matching builds.");
-    var mode = "All", choices = {All:function () {return true;}, Attention:function (p) {return priority(p) < 2;},
-      Running:function (p) {return p.status === "running";}, Paused:function (p) {return p.status === "stopped" || p.status === "waiting";}};
-    var buttons = Object.keys(choices).map(function (key) {
-      var button = h("button", {type:"button", on:{click:function () { mode = key; update(); }}}, key, h("b"));
-      add(filters, button); return button;
-    });
-    function update() {
-      var query = input.value.trim().toLowerCase();
-      var found = HOME.list.filter(function (p) { return [p.name, p.workspace, p.branch, p.id].join(" ").toLowerCase().indexOf(query) >= 0; });
-      Object.keys(choices).forEach(function (key, i) {
-        buttons[i].setAttribute("aria-pressed", String(mode === key));
-        fill(buttons[i].lastChild, String(found.filter(choices[key]).length));
-      });
-      var list = found.filter(choices[mode]).sort(function (a,b) { return priority(a) - priority(b); });
-      empty.hidden = !!list.length;
-      var items = list.map(function (p) { return [p.id, p.name, p.status, !!p.asking, p.passed, p.milestones, buildReason(p).slice(0,300), cash(spentOf(p),vagueOf(p))]; });
-      once(rows, JSON.stringify(items), function () { keep(rows, function () {
-        fill(rows, list.map(function (p,i) {
-          var msg = items[i][6];
-          var action = p.asking ? "Answer question" : p.status === "yours" ? "Review build" :
-            p.status === "failed" ? "Inspect failure" : "";
-          return h("a.resultRow", {"data-attention":action ? p.status : "", href:"/p/" + p.id, "data-f":"result:" + p.id, title:p.workspace + " · " + p.branch},
-            p.asking ? W.pill("warn", "question") : W.statusPill(p.status), h("b", W.readableName(p.name)),
-            h("span.reason", {title:msg}, msg),
-            h("span.count", p.passed + " / " + p.milestones + " passed"), h("span.cost", items[i][7]),
-            h("span.openBuild", action, icon("disclose")));
-        }));
-      }); });
-    }
-    input.addEventListener("input", update);
-    input.addEventListener("keydown", function (e) { if (e.key === "Enter" && rows.firstChild) rows.firstChild.click(); });
-    document.addEventListener("keydown", function (e) {
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || $("m-text").open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-      e.preventDefault(); input.focus(); input.select();
-    });
-    HOME.updateIndex = update;
-    return h("section.buildIndex", {"aria-label":"Build overview"}, h("div.indexTools", filters, input), rows, empty);
-  }
   function drawHome(list) {
     list = list.slice().sort(function (a, b) { return (b.updated || 0) - (a.updated || 0); });
     HOME.list = list;
@@ -701,10 +660,12 @@
     once($("here"), "home", function () { fill($("here"), h("h1", "Builds")); });
     fill($("facts"), fact("builds", list.length), fact("working", working), fact("spent", cash(spent, vague, "n/a")));
     if (!HOME.body) {
-      HOME.band = h("section.nowband", {"aria-label": "Working now"}); HOME.body = h("div.projects"); HOME.roads = h("div.roads");
-      main.className = "home"; fill(main, h("div.wall", buildIndex(), HOME.band, HOME.roads, HOME.body));
+      HOME.band = main.querySelector(".nowband");
+      HOME.body = main.querySelector(".projects");
+      HOME.roads = main.querySelector(".roads");
     }
-    HOME.updateIndex();
+    buildIndex.publish(list.map(p=>({...p, priority:priority(p), reason:buildReason(p).slice(0,300),
+      cost:cash(spentOf(p),vagueOf(p))})));
     once(HOME.band, JSON.stringify(list.map(function (p) { return [p.id, p.status, p.passed, p.now && nowText(p.now), p.now && moodOf(p.now.doing, p.now.role), p.status === "running" ? Math.round(spentOf(p) * 10) : restText(p), vagueOf(p)]; })),
       function () { keep(HOME.band, function () { fill(HOME.band, nowBand(list)); }); });
     var sig = JSON.stringify([HOME.metric, list.map(function (p) {
@@ -778,7 +739,7 @@
   var TOKEN = null, ANSWERED = dict(), ASKED = null, WAITS = null;
   function waits(list) {
     var them = list.filter(function (p) { return p.asking && !ANSWERED[p.asking.id]; });
-    document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Harness";
+    document.title = (them.length ? "● Waiting for you · " : "") + "Builds · Lintel";
     if (!WAITS) { WAITS = h("div.asking", {hidden: true}); HOME.band.parentNode.insertBefore(WAITS, HOME.band.parentNode.firstChild); }
     once(WAITS, JSON.stringify(them.map(function (p) { return p.id; })), function () {
       fill(WAITS, them.map(function (p) { return h("a.ask", {href: "/p/" + encodeURIComponent(p.id), "data-f": "ask:" + p.id}, icon("bell"), h("span", p.name + " waits for your answer"), h("b", "Answer")); }));
@@ -1732,4 +1693,4 @@
   }
 
   if (PID) { build(); builds(); } else home();
-})();
+}

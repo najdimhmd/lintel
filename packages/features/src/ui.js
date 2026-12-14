@@ -1,5 +1,6 @@
+import {ICON} from '@overbuilt/icons'
 // What the control room is built from: text put on the page as text, the icons, the buddy, the theme and the one dialog.
-(function () {
+
   "use strict";
   // a script error is written on the page itself, so a test that only reads the page can see it
   window.addEventListener("error", function (e) {
@@ -12,44 +13,7 @@
   });
 
   var SVG = "http://www.w3.org/2000/svg";
-  var ICON = {
-    find: '<circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/>',
-    display: '<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>',
-    panels: '<rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M9 4v16"/>',
-    layers: '<path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/>',
-    pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
-    lintel: '<g stroke="none"><path fill="currentColor" d="M2 5 12 1l10 4-10 4z"/><path fill="currentColor" d="M2 7.5 10.8 11v11L2 18.5z"/><path fill="currentColor" opacity=".62" d="M13.2 11 22 7.5v5.2l-8.8 3.6z"/><path fill="currentColor" opacity=".94" d="M13.2 18.5 22 15v3.5L13.2 22z"/></g>',
-    disclose: '<path d="m9 5 7 7-7 7" stroke-width="2.5"/>',
-    home: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-    flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
-    bot: '<rect x="4" y="8" width="16" height="11" rx="4"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><path d="M9 13h.01M15 13h.01"/>',
-    bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7Z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
-    ok: '<path d="m5 12 5 5 9-10"/>', no: '<path d="M6 6l12 12M18 6 6 18"/>', to: '<path d="m9 6 6 6-6 6"/>',
-    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
-    dot: '<circle cx="12" cy="12" r="8"/>', ring: '<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/>',
-    half: '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor"/>',
-    task: '<rect x="5" y="4" width="14" height="17" rx="2.5"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6M9 18h3"/>',
-    build: '<path d="M4 20 14 10"/><path d="m12 5 7 7-2.5 2.5-7-7Z"/><path d="m14 3 7 7"/>',
-    check: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.400a2 2 0 0 0 1.8-3L14 9V3"/><path d="M8 15h8"/>',
-    save: '<path d="M5 4h11l3 3v13H5Z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
-    you: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.400 3.600-7 8-7s8 2.600 8 7"/>',
-    shield: '<path d="M12 3 5 6v6c0 4.500 3 7.500 7 9 4-1.500 7-4.500 7-9V6Z"/>',
-    moon: '<path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500Z"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',
-    back: '<path d="M9 7 4 12l5 5"/><path d="M4 12h11a5 5 0 0 1 0 10h-2"/>',
-    box: '<path d="m12 3 8 4.500v9L12 21l-8-4.500v-9Z"/><path d="m4 7.500 8 4.500 8-4.500M12 12v9"/>',
-    settings: '<path d="M9 4 10 2h4l1 2 2 1 2-.2 2 3.5-1.4 2v3.4l1.4 2-2 3.5-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.5 1.4-2v-3.4L3 8.3l2-3.5L7 5Z"/><circle cx="12" cy="12" r="3.5"/>',
-    duplicate: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M5 16H4V3h12v2"/>',
-    gear: '<circle cx="12" cy="12" r="3.200"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M5.300 18.700l2.100-2.100M16.600 7.400l2.100-2.100"/>',
-    play: '<path d="M8 5v14l11-7Z" fill="currentColor"/>', pause: '<path d="M8 5v14M16 5v14"/>',
-    prev: '<path d="M18 6 9 12l9 6Z" fill="currentColor"/><path d="M6 5v14"/>', next: '<path d="m6 6 9 6-9 6Z" fill="currentColor"/><path d="M18 5v14"/>',
-    down: '<path d="m6 9 6 6 6-6"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-    file: '<path d="M7 3h7l4 4v14H7Z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>', edit: '<path d="m4 20 1-5L16 4l4 4L9 19Z"/><path d="m14 6 4 4"/>',
-    term: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/>', list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
-    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.500 3 14 0 18M12 3c-3 3.500-3 14 0 18"/>',
-    live: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M6.500 6.500a8 8 0 0 0 0 11M17.500 6.500a8 8 0 0 1 0 11"/>',
-    alert: '<path d="M12 4 3 20h18Z"/><path d="M12 10v4M12 17h.01"/>', zzz: '<path d="M5 7h7l-7 9h7M15 5h5l-5 6h5"/>'
-  };
+
   // the buddy: one drawing, shown differently by the classes on its wrapper
   var ART = {
     buddy: '<svg viewBox="0 0 120 120">' +
@@ -148,11 +112,11 @@
     return el;
   }
   function fill(el) { el.textContent = ""; for (var i = 1; i < arguments.length; i++) add(el, arguments[i]); return el; }
-  function readableName(value) {
+  export function readableName(value) {
     var text = String(value || "").replace(/[-_]+/g, " ").trim();
     return text ? text[0].toUpperCase() + text.slice(1) : "Untitled project";
   }
-  function projectName(project) {
+  export function projectName(project) {
     var folder = String(project.workspace || "").split("/").filter(Boolean).pop();
     var name = project.name || "";
     return readableName(folder && (name === folder || name.startsWith(folder + "-")) ? folder : name);
@@ -205,75 +169,10 @@
     return h("span.maker.m-" + tone(maker), h("i", (maker || "?").slice(0, 1)), maker || "Model", model ? h("span.mono", model) : null);
   }
   function pill(kind, text) { return h("span.pill." + kind, text); }
-  var STATUS = {passed: ["ok", "done"], running: ["live", "working"], failed: ["bad", "failed"], stopped: ["warn", "stopped"], pending: ["dim", "to do"],
+  export var STATUS = {passed: ["ok", "done"], running: ["live", "working"], failed: ["bad", "failed"], stopped: ["warn", "stopped"], pending: ["dim", "to do"],
     done: ["ok", "finished"], idle: ["dim", "not started"], waiting: ["warn", "asleep"], yours: ["warn", "your turn"],
     partial: ["info", "in progress"], ready: ["info", "written"], planned: ["dim", "not written yet"]};
   function statusPill(s) { var x = STATUS[s] || ["info", s]; return pill(x[0], x[1]); }
-  function navigation() {
-    var header = document.getElementById("app-header");
-    if (!header) return;
-    var path = location.pathname, params = new URLSearchParams(location.search);
-    var project = path.startsWith("/p/") ? decodeURIComponent(path.slice(3)) : params.get("project");
-    var session = params.get("session"), suffix = session ? "?session=" + encodeURIComponent(session) : "";
-    var logPath = "/logs" + (project ? "?project=" + encodeURIComponent(project) : suffix);
-    var nav = h("nav.app-nav", {"aria-label": "Main navigation"});
-    [["Workspace", "/workspace" + suffix, "panels", path === "/workspace"],
-      ["Builds", "/", "layers", path === "/" || path.startsWith("/p/")],
-      ["Logs", logPath, "pulse", path === "/logs"]].forEach(function (item) {
-      var link = h("a", {"aria-current": item[3] ? "page" : null}, icon(item[2]), item[0]);
-      link.href = item[1]; link.dataset.nav = item[0].toLowerCase(); add(nav, link);
-    });
-    var quick = document.getElementById("jump");
-    var label = quick ? "Quick switch" : "Find build";
-    var search = h("button.nav-search", {type:"button", "aria-label":label, "aria-haspopup":"dialog",
-      "aria-keyshortcuts":"Control+k Meta+k", on:{click:function () {
-        if (quick) quick.click(); else findBuild();
-      }}}, icon("find"), h("span", label), h("kbd", /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"));
-    if (!quick) document.addEventListener("keydown", function (event) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" &&
-          !event.isComposing && !document.querySelector("dialog[open]")) {
-        event.preventDefault(); search.click();
-      }
-    });
-    var settings = h("button", {id:"open-settings", type:"button", "aria-label":"Settings",
-      title:"Settings", "aria-haspopup":"dialog"}, icon("settings"));
-    fill(header, h("a.app-logo", {href:"/workspace", "aria-label":"Lintel workspace"},
-      icon("lintel"), h("span", "Lintel")), nav, search, settings);
-  }
-  function findBuild() {
-    var query = h("input", {type:"search", placeholder:"Search builds or folders", "aria-label":"Search builds"});
-    var results = h("div.nav-matches", h("p", "Loading builds…"));
-    var dialog = show("Quick switch", "Find a build", query, results);
-    query.focus();
-    query.addEventListener("keydown", function (event) {
-      var first = results.querySelector("a");
-      if (first && event.key === "Enter") { event.preventDefault(); first.click(); }
-      if (first && event.key === "ArrowDown") { event.preventDefault(); first.focus(); }
-    });
-    results.addEventListener("keydown", function (event) {
-      if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
-      event.preventDefault();
-      var next = event.key === "ArrowDown" ? event.target.nextElementSibling : event.target.previousElementSibling;
-      (next || query).focus();
-    });
-    get("/api/projects").then(function (data) {
-      if (!dialog.open || !query.isConnected) return;
-      if (!data) { fill(results, "Builds unavailable. Try again."); return; }
-      function filter() {
-        var term = query.value.trim().toLowerCase();
-        var found = data.projects.filter(function (p) {
-          return [projectName(p), p.workspace, p.branch, p.id].join(" ").toLowerCase().includes(term);
-        });
-        fill(results, found.length ? found.map(function (p) {
-          var link = h("a", h("span", projectName(p)), statusPill(p.status));
-          link.href = "/p/" + encodeURIComponent(p.id);
-          return link;
-        }) : "No matching builds.");
-      }
-      query.addEventListener("input", filter);
-      filter();
-    });
-  }
   // the one dialog: a title, and whatever the caller built from text
   function show(eyebrow, title) {
     var d = document.getElementById("m-text");
@@ -283,12 +182,6 @@
     if (!d.open && d.showModal) d.showModal();
     body.scrollTop = 0;
     return d;
-  }
-  function dialogs() {
-    Array.prototype.forEach.call(document.querySelectorAll("dialog"), function (d) {
-      // "close" comes later (in Chromium with the next frame); "shut" says at once that the page closed it
-      d.addEventListener("click", function (e) { if (e.target === d || (e.target.closest && e.target.closest("[data-close]"))) { d.close(); d.dispatchEvent(new Event("shut")); } });
-    });
   }
   function confetti() {
     if (still()) return;
@@ -301,5 +194,3 @@
   window.HW = {$: function (id) { return document.getElementById(id); }, icon: icon, h: h, add: add, fill: fill, money: money, span: span, ago: ago, clock: clock,
     count: count, thousands: thousands, nameOf: nameOf, tone: tone, get: get, still: still, set: set, buddy: buddy, art: art, makerBadge: makerBadge, pill: pill,
     projectName: projectName, readableName: readableName, statusPill: statusPill, confetti: confetti, SVG: SVG, show: show};
-  navigation(); dialogs();
-})();

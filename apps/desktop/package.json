@@ -1,0 +1,9 @@
+{
+  "name": "@harness/desktop",
+  "productName": "Lintel",
+  "version": "0.3.2",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {"start": "electron ."},
+  "devDependencies": {"electron": "45.7.0", "@electron/packager": "20.3.1"}
+}

@@ -27,8 +27,8 @@ from .studio import Studio, local_url
 STATIC = Path(__file__).resolve().parent / "static"
 KIT = shipped("kit")
 PAGES = {f"/{name}": STATIC / name
-         for name in ("ui.js", "room.js", "room.css", "buddy.css", "app.css", "settings.css",
-                      "settings.js", "theme.js", "workspace.js", "workspace.css")}
+         for name in ("app.js", "room.css", "buddy.css", "app.css", "settings.css",
+                      "theme.js", "workspace.css", "lintel.svg")}
 KIT_FILE = re.compile(
     r"^/kit/((?:fonts/)?[A-Za-z0-9][A-Za-z0-9._-]*\.(?:css|js|svg|woff2|woff|ttf))$")
 LOCAL = ("127.0.0.1", "localhost", "[::1]")

@@ -615,7 +615,7 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .nav-matches {display:grid;gap:4px;margin-block-start:12px}
 .nav-matches a {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-radius:9px;color:var(--ink);overflow-wrap:anywhere}
 .nav-matches a:hover,.nav-matches a:focus-visible {background:var(--panel2)}
-#m-text input[type=search] {width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:12px;border-radius:9px;font-size:16px}
+.sheet input[type=search] {width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:12px;border-radius:9px;font-size:16px}
 @media(min-width:601px) {
   .workspace-page #jump {display:none}
 }
@@ -633,4 +633,31 @@ button:disabled {cursor:not-allowed;opacity:.5}
   .app-logo span,.app-logo:after,.app-nav svg {display:none}
   .app-nav {flex:1;justify-content:space-evenly;gap:0}
   .app-nav a {min-width:44px;font-size:13px;padding-inline:3px}
+}
+#root {display:contents}
+
+/* The traffic lights are 14px tall and sit 17px from the top of the window. */
+html[data-desktop=mac]:root { --header-height:48px }
+[data-desktop=mac] #app-header {
+  -webkit-app-region:drag;
+  padding-inline:94px 12px;
+  gap:14px;
+  background:var(--bg);
+  user-select:none;
+}
+[data-desktop=mac] #app-header :is(a,button) {-webkit-app-region:no-drag}
+[data-desktop=mac] .app-logo {font-size:16px;gap:5px}
+[data-desktop=mac] .app-logo svg {width:23px;height:23px}
+[data-desktop=mac] .app-logo:after {transform:none;height:16px;margin-inline:12px 0}
+[data-desktop=mac] .app-nav {align-items:center;gap:3px}
+[data-desktop=mac] .app-nav a {height:30px;padding-inline:11px;gap:7px;font-size:13px;border-radius:8px}
+[data-desktop=mac] .app-nav a:hover {background:var(--panel)}
+[data-desktop=mac] .app-nav a[aria-current=page] {background:color-mix(in srgb,var(--acc) 13%,transparent);color:var(--acc)}
+[data-desktop=mac] .app-nav a[aria-current=page]:after {display:none}
+[data-desktop=mac] #app-header .nav-search {height:30px;min-height:30px;font-size:12px}
+[data-desktop=mac] #app-header #open-settings {width:30px;height:30px;min-height:30px}
+[data-desktop=mac] #open-settings svg {width:17px;height:17px}
+@media(max-width:740px) {
+  [data-desktop=mac] .app-logo span {display:none}
+  [data-desktop=mac] #app-header {gap:8px}
 }

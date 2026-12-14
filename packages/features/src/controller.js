@@ -1,10 +1,15 @@
-(function () {
+import {activity} from './Activity'
+import {Harness} from '@overbuilt/sdk'
+import {flushSync} from 'react-dom'
+import {recent,chat} from './Conversation'
+export function startWorkspace() {
   "use strict";
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
   const prefs = window.Lintel.values;
   const params = new URLSearchParams(location.search);
   const logs = location.pathname === "/logs";
+  if (logs) document.title = "Logs · Lintel";
   let projectId = logs ? params.get("project") : null, projectGeneration = "", polling = false;
   let sid = params.get("session"), state, token, sessions = [], projects = [], skills = [], draft = [], requestId, stream;
   let runKey, offset = 0, events = [], identities = new Set(), active = new Map(), phase = "idle";
@@ -19,12 +24,8 @@
   const uid = () => crypto.randomUUID().replaceAll("-", "");
   function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
   function connected(ok, text) { $("connection").dataset.connected = String(ok); $("connection").textContent = text; }
-  async function api(path, body) {
-    const result = await fetch(path, body === undefined ? {cache: "no-store", signal: AbortSignal.timeout?.(15000)} : {method: "POST", headers: {"Content-Type": "application/json", "X-Watch-Token": token}, body: JSON.stringify(body)});
-    const value = await result.json();
-    if (!result.ok) throw new Error(value.error || "Request failed (" + result.status + ")");
-    return value;
-  }
+  const client = new Harness();
+  const api = (path,body) => client.request(path,body,token);
   const route = suffix => "/api/workspace/" + sid + (suffix || "");
   function handle(fn) { return async event => { try { await fn(event); } catch (error) { notice(error.message); } }; }
   async function copy(text) { await navigator.clipboard.writeText(text); notice("Copied to clipboard."); }
@@ -77,37 +78,7 @@
     const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace]), projects.map(item => [item.id, item.name, item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
-    $("sessions").replaceChildren(...sessions.map(item => {
-      const button = el("button", item.title); button.setAttribute("aria-current", String(item.id === sid));
-      button.append(el("small", item.status + " · " + item.workspace.split("/").filter(Boolean).pop()));
-      button.onclick = handle(() => choose(item.id)); return button;
-    }));
-    if (!sessions.length) $("sessions").append(el("p", "No conversations yet", "empty-conversations"));
-    $("project-shortcuts").replaceChildren(...projects.slice(0, prefs.recent).map(item => {
-      const link = el("a"); link.href = (logs ? "/logs?project=" : "/p/") + encodeURIComponent(item.id);
-      if (item.id === projectId) link.setAttribute("aria-current", "page");
-      link.dataset.running = String(item.status === "running");
-      link.title = "Build: " + item.name;
-      const state = item.asking ? "question" : item.status;
-      const labels = {question: "Answer needed", yours: "Review needed", running: "Running",
-        failed: "Failed", stopped: "Stopped", waiting: "Waiting", passed: "Passed"};
-      link.dataset.state = state;
-      const meta = el("small", null, "build-meta");
-      meta.append(el("strong", labels[state] || state));
-      if (item.milestones) {
-        meta.append(el("span", item.passed + " / " + item.milestones));
-      }
-      link.append(el("span", HW.projectName(item)), meta);
-      if (item.milestones) {
-        const progress = el("progress");
-        progress.max = item.milestones;
-        progress.value = item.passed;
-        progress.setAttribute("aria-label", HW.projectName(item) + " milestones passed");
-        link.append(progress);
-      }
-      return link;
-    }));
-    if (!projects.length) $("project-shortcuts").append(el("p", "No project builds yet", "empty-conversations"));
+    recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))()});
   }
   async function refreshProjects() {
     projectsUpdated = Date.now();
@@ -136,29 +107,6 @@
     $("changes-output").textContent = "Select Changes to inspect this conversation.";
     await refresh(); sidebar();
   }
-  const proseTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "s",
-    "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td"]);
-  function messageBody(message) {
-    const plain = () => el("div", message.text, "message-text");
-    if (!prefs.markdown || !message.formatted) return plain();
-    const body = el("div", null, "message-text chat-prose");
-    let parent = body;
-    for (const [kind, value, start] of message.formatted) {
-      if (kind === "open" && proseTags.has(value)) {
-        const child = el(value);
-        if (value === "ol" && start != null) child.start = start;
-        parent.append(child); parent = child;
-      } else if (kind === "close" && parent !== body) parent = parent.parentNode;
-      else if (kind === "text") parent.append(value);
-      else if (kind === "code") parent.append(el("code", value));
-      else if (kind === "block") {
-        const pre = el("pre"); pre.append(el("code", value)); parent.append(pre);
-      } else if (kind === "break") parent.append(el("br"));
-      else if (kind === "rule") parent.append(el("hr"));
-      else return plain();
-    }
-    return parent === body ? body : plain();
-  }
   function renderSession(next) {
     state = next;
     $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
@@ -178,35 +126,7 @@
     if (signature !== version) {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
-      $("messages").replaceChildren(...next.messages.map(message => {
-        const box = el("article", null, "message " + message.role), meta = el("div", null, "message-meta");
-        const button = el("button", "Copy"); button.onclick = handle(() => copy(message.text));
-        meta.append(el("strong", message.role === "user" ? "You" : "Assistant"), el("span", message.status), button);
-        box.append(meta, messageBody(message));
-        if (!logs && message.text) {
-          const mine = message.role === "user";
-          const reuse = el("button", mine ? "Reuse prompt" : "Quote reply", "reuse-text");
-          reuse.onclick = () => {
-            const input = $("prompt");
-            const text = mine ? message.text : message.text.replace(/^/gm, "> ") + "\n\n";
-            input.value += (input.value ? "\n\n" : "") + text;
-            input.dispatchEvent(new Event("input", {bubbles: true}));
-            input.focus(); input.setSelectionRange(input.value.length, input.value.length);
-          };
-          meta.insertBefore(reuse, button);
-        }
-        if (message.project_id) {
-          const link = el("a", "Open milestone workshop ↗", "file");
-          link.href = "/p/" + encodeURIComponent(message.project_id);
-          box.append(link);
-        }
-        for (const file of message.attachments || []) {
-          const link = el("a", file.name, "file"); link.href = route("/attachments/" + encodeURIComponent(file.file)); link.target = "_blank"; link.rel = "noopener";
-          if (file.type.startsWith("image/")) { const image = el("img"); image.src = link.href; image.alt = file.name; link.prepend(image); } box.append(link);
-        }
-        return box;
-      }));
-      if (!next.messages.length) $("messages").append(el("div", "Describe what you want to build. Your agent will work in this folder.", "welcome"));
+      flushSync(()=>chat.publish({messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))()}));
       if (nearBottom || next.messages.length < 3) $("messages").scrollTop = $("messages").scrollHeight;
       const old = $("log-run").value;
       $("log-run").replaceChildren(...next.messages.filter(m => m.role === "user").map(m => { const option = el("option", new Date(m.time * 1000).toLocaleTimeString() + " · " + m.text.slice(0, 65)); option.value = m.id; return option; }));
@@ -257,7 +177,7 @@
     $("watching").hidden = true; $("progress-strip").hidden = true; $("feed-title").textContent = "Activity"; $("follow").hidden = false;
     lastActivity = Date.now(); completedCalls = []; drawTrail();
     streamEpoch++; if (stream) stream.close(); stream = null; runKey = null; offset = 0; events = []; identities = new Set(); active.clear(); phase = "idle"; visible = 150;
-    $("activity").replaceChildren(); $("full-log").replaceChildren(); $("project-link").hidden = true;
+    activity.publish({rows:[]}); $("project-link").hidden = true;
   }
   function startStream() {
     if (!sid || !runKey) return;
@@ -312,8 +232,7 @@
     if (epoch !== streamEpoch || (watchingId || state?.messages.find(m => m.id === runKey)?.project_id) !== pid) return;
     $("log-download").hidden = true;
     if (logs) {
-      const link = el("a", "Open project logs ↗"); link.href = "/logs?project=" + encodeURIComponent(pid);
-      $("full-log").replaceChildren(el("p", "This project has separate builder and reviewer runs."), link);
+      activity.publish({project:pid});
       return;
     }
     const path = "/logs?project=" + encodeURIComponent(pid);
@@ -338,12 +257,7 @@
     if (signature !== projectVersion) {
       projectVersion = signature;
       $("feed-title").textContent = "Milestones"; $("follow").hidden = true;
-      $("activity").replaceChildren(...stones.map(stone => {
-        const row = el("div", null, "event milestone");
-        const label = stone.status === "running" ? stone.stage : stone.status;
-        row.append(el("span", stone.title || stone.id), el("small", label));
-        row.dataset.status = stone.status; return row;
-      }));
+      activity.publish({stones});
     }
     active.clear();
     const agent = project.agents?.[0];
@@ -482,36 +396,21 @@
       : running ? "Last update " + Math.max(0, Math.floor((Date.now() - lastActivity) / 1000)) + "s ago"
       : last ? "Last event · " + last.type.replaceAll("_", " ") : "Tool activity will appear here.";
   }
-  function eventNode(record) {
-    const node = el("details", null, "event" + (record.is_error || /error|failed/.test(record.type) ? " error" : ""));
-    if (record.id) node.dataset.eventId = record.id;
-    const summary = el("summary"), time = record.time ? new Date(record.time * 1000).toLocaleTimeString() : "+" + Number(record.t || 0).toFixed(1) + "s";
-    summary.append(el("time", time), el("span", record.type.replaceAll("_", " "), "kind"), el("span", String(describe(record)).slice(0, 180), "description"));
-    node.append(summary);
-    node.addEventListener("toggle", () => {
-      if (node.open && !node.querySelector("pre")) node.append(el("pre", JSON.stringify(record, null, 2)));
-    });
-    return node;
-  }
+  // Keys follow each recorded occurrence even when two events have identical text.
+  const eventKeys = new WeakMap();
+  let nextEventKey = 0;
   function filtered() {
     const query = logs && $("log-filter").value.toLowerCase();
     return query ? events.filter(e => JSON.stringify(e).toLowerCase().includes(query)) : events;
   }
-  let eventRows = new WeakMap();
   function drawEvents() {
     const target = logs ? $("full-log") : $("activity");
-    const list = filtered(), nextRows = new WeakMap();
+    const list = filtered();
     const rows = list.slice(logs ? -visible : -100).map(record => {
-      const node = eventRows.get(record) || eventNode(record);
-      nextRows.set(record, node);
-      return node;
+      if (!eventKeys.has(record)) eventKeys.set(record, ++nextEventKey);
+      return {record, key:eventKeys.get(record), description:String(describe(record)).slice(0,180)};
     });
-    eventRows = nextRows;
-    const keep = new Set(rows);
-    for (const child of Array.from(target.children)) if (!keep.has(child)) child.remove();
-    rows.forEach((row, i) => {
-      if (target.children[i] !== row) target.insertBefore(row, target.children[i] || null);
-    });
+    flushSync(()=>activity.publish({rows}));
     if (!logs && follow) target.scrollTop = target.scrollHeight;
     if (logs) {
       $("more-logs").hidden = list.length <= visible;
@@ -838,7 +737,6 @@
     guideRun(guideHome);
   };
   $("new-session").onclick = () => $("new-dialog").showModal(); $("welcome-new").onclick = $("new-session").onclick;
-  document.querySelectorAll("[data-close]").forEach(button => { button.onclick = () => button.closest("dialog").close(); });
   $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });
   $("options-button").onclick = () => { optionsForm(); $("options-dialog").showModal(); document.querySelector(".option-body").scrollTop = 0; };
   $("options-form").onsubmit = handle(async event => {
@@ -942,7 +840,7 @@
     await restoreDraft(); sidebar(); await refresh();
   }
   init().catch(error => { connected(false, "Could not connect"); notice(error.message); }).then(() => {
-    refreshProjects().catch(() => { $("project-shortcuts").replaceChildren(el("p", "Build list unavailable", "empty-conversations")); })
+    refreshProjects().catch(() => { recent.publish({sessions,projects:[],sid,failed:true,choose:id=>handle(()=>choose(id))()}); })
       .finally(() => { document.documentElement.dataset.ready = logs ? "logs" : "workspace"; });
   });
   let lastList = 0;
@@ -972,4 +870,4 @@
   }
   document.addEventListener("visibilitychange", schedule);
   pollTimer = setTimeout(schedule, 1000);
-})();
+}

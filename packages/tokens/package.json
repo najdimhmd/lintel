@@ -1,0 +1,7 @@
+{
+  "name": "@overbuilt/tokens",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.js",
+  "dependencies": {}
+}
