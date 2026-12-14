@@ -1,97 +1,101 @@
+import { ModelPicker } from "./ModelPicker";
+import { useState } from "react";
+import { panel, offline, runConfig } from "./workspaceState";
 import { Activity } from "./Activity";
-import { Messages, Sessions, Projects } from "./Conversation";
-import { Dialog } from "@overbuilt/ui";
-function Sidebar() {
-  return (
-    <aside className="sidebar">
-      <div className="sidebar-heading">
-        <h2>Workspace</h2>
-        <p>Your conversations and builds</p>
-      </div>
-      <button id="new-project" className="primary">
-        ＋ New project
-      </button>
-      <button id="new-session">＋ New conversation</button>
-      <button id="jump">
-        <span>Quick switch</span>
-        <kbd>⌘ K</kbd>
-      </button>
-      <button id="browse-work" aria-expanded="false" aria-controls="work-list">
-        Recent work
-      </button>
-      <div id="work-list">
-        <section className="sidebar-section">
-          <h3>Conversations</h3>
-          <nav id="sessions" aria-label="Conversations">
-            <Sessions />
-          </nav>
-        </section>
-        <section className="sidebar-section sidebar-builds">
-          <div className="sidebar-section-heading">
-            <h3>Project builds</h3>
-            <a href="/" className="view-all">
-              View all
-            </a>
-          </div>
-          <nav id="project-shortcuts" aria-label="Recent project builds">
-            <Projects />
-          </nav>
-        </section>
-      </div>
-    </aside>
-  );
-}
+import { chat, Messages } from "./Conversation";
+import { Icon } from "@overbuilt/icons";
+import { Button, Dialog } from "@overbuilt/ui";
+import { Sidebar } from "./Sidebar";
 function Composer() {
+  const config = runConfig.useValue();
+  const folder = chat.useValue()?.workspace;
   return (
-    <form id="composer">
-      <div id="run-summary" aria-live="polite"></div>
-      <div id="attachment-list" aria-label="Attached files"></div>
-      <label className="sr-only" htmlFor="prompt">
-        Your message
-      </label>
-      <textarea
-        id="prompt"
-        aria-describedby="composer-hint"
-        rows={3}
-        placeholder="What would you like to build? Paste an image or drop a reference here."
-      ></textarea>
-      <div className="composer-tools">
-        <button type="button" id="attach" aria-label="Attach files">
-          ＋ Attach
-        </button>
-        <button type="button" id="options-button">
-          Run options
-        </button>
-        <span className="spacer"></span>
-        <button type="button" id="stop" hidden>
-          Stop
-        </button>
-        <button type="submit" className="primary" id="send">
-          Send ↑
-        </button>
+    <div className="compose-stack">
+      <form id="composer">
+        <div id="attachment-list" aria-label="Attached files" />
+        <label className="sr-only" htmlFor="prompt">
+          Your message
+        </label>
+        <textarea
+          id="prompt"
+          aria-describedby="composer-hint"
+          rows={2}
+          placeholder="Ask anything, paste an image or attach files…"
+        />
+        <div className="composer-tools">
+          <Button id="attach" aria-label="Attach files" title="Attach files">
+            <Icon name="clip" />
+          </Button>
+          <span className="spacer" />
+          <ModelPicker />
+          <Button
+            id="options-button"
+            aria-label="Run options"
+            title="Run options"
+          >
+            <Icon name="sliders" />
+          </Button>
+          <Button id="stop" hidden>
+            Stop
+          </Button>
+          <Button type="submit" className="primary" id="send" disabled>
+            <span id="send-label" className="sr-only">
+              Send
+            </span>
+            <Icon name="up" />
+          </Button>
+        </div>
+        <input
+          type="file"
+          id="files"
+          multiple
+          hidden
+          accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.ts,.toml,.yaml,.yml"
+        />
+        <p className="sr-only" id="composer-hint" />
+      </form>
+      <div className="compose-context">
+        <span>
+          <Icon name="display" />
+          Local
+        </span>
+        <Button
+          id="welcome-new"
+          title={
+            folder
+              ? "Start a conversation in another folder"
+              : "Choose a workspace"
+          }
+        >
+          <Icon name="folder" />
+          <span>
+            {folder?.split("/").filter(Boolean).pop() ||
+              folder ||
+              "Choose workspace"}
+          </span>
+        </Button>
+        <Button
+          id="access-mode"
+          title={config.summary}
+          onClick={() => document.getElementById("options-button")?.click()}
+        >
+          <Icon name="shield" />
+          {config.access}
+        </Button>
       </div>
-      <input
-        type="file"
-        id="files"
-        multiple
-        hidden
-        accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.ts,.toml,.yaml,.yml"
-      />
-      <p className="composer-hint" id="composer-hint">
-        Enter to send · Shift+Enter for a new line · ↑ to recall
-      </p>
-    </form>
+      {config.details && (
+        <div className="compose-details">{config.details}</div>
+      )}
+    </div>
   );
 }
-function Workshop() {
+function Workshop({ hidden }: { hidden: boolean }) {
   return (
-    <div id="workshop-panel">
+    <div id="workshop-panel" hidden={hidden}>
       <p id="watching" hidden></p>
       <div className="panel-heading">
         <div>
-          <p id="role-label" className="eyebrow">
-            WORKSHOP
-          </p>
+          <p id="role-label" className="eyebrow" hidden />
           <h2 id="activity-title">Ready when you are</h2>
         </div>
         <span id="run-status">Idle</span>
@@ -356,9 +360,9 @@ function Workshop() {
     </div>
   );
 }
-function Preview() {
+function Preview({ hidden }: { hidden: boolean }) {
   return (
-    <div id="preview-panel" hidden>
+    <div id="preview-panel" hidden={hidden}>
       <div className="panel-heading">
         <h2>Live preview</h2>
         <span id="preview-status">No address selected</span>
@@ -525,7 +529,7 @@ function RunOptions() {
             </label>
             <label>
               Model
-              <input id="model" defaultValue="claude-opus-5-5" required />
+              <input id="model" required />
             </label>
             <label>
               Budget per run (USD equivalent)
@@ -594,84 +598,126 @@ function Planner() {
     </Dialog>
   );
 }
+
+function WorkspaceHeader() {
+  const error = offline.useValue();
+  return (
+    <>
+      <header className="topbar">
+        <div className="session-title">
+          <h1 id="title">New conversation</h1>
+          <p id="workspace-path"></p>
+        </div>
+        <span id="spend" />
+        <a id="logs-link" href="/logs" aria-label="Run logs" title="Run logs">
+          <Icon name="pulse" />
+          Logs
+        </a>
+        <PanelToggle />
+      </header>
+      {error && (
+        <div className="offline-warning" role="status">
+          {error}
+        </div>
+      )}
+      <div id="notice" role="status" hidden />
+    </>
+  );
+}
+
+function PanelToggle() {
+  const [collapsed, setCollapsed] = useState(false);
+  const label = collapsed ? "Show activity panel" : "Hide activity panel";
+  return (
+    <Button
+      id="toggle-panel"
+      title={label}
+      aria-label={label}
+      aria-controls="inspector"
+      aria-expanded={!collapsed}
+      onClick={() => {
+        setCollapsed(!collapsed);
+      }}
+    >
+      <Icon name="panels" />
+    </Button>
+  );
+}
+
+function Inspector() {
+  const view = panel.useValue();
+  const views = [
+    ["workspace", "Workshop", "layers"],
+    ["preview", "Preview", "display"],
+    ["changes", "Changes", "changes"],
+  ] as const;
+  return (
+    <section
+      id="inspector"
+      className="right-pane"
+      aria-label="Project activity"
+    >
+      <nav className="tabs" aria-label="Project views">
+        {views.map(([id, name, icon]) => (
+          <Button
+            key={id}
+            data-view={id}
+            aria-pressed={view === id}
+            aria-controls={
+              id === "workspace" ? "workshop-panel" : id + "-panel"
+            }
+          >
+            <Icon name={icon} />
+            {name}
+          </Button>
+        ))}
+      </nav>
+      <Workshop hidden={view !== "workspace"} />
+      <Preview hidden={view !== "preview"} />
+      <div id="changes-panel" hidden={view !== "changes"}>
+        <div className="panel-heading">
+          <h2>Working tree changes</h2>
+          <button id="changes-refresh">Refresh</button>
+        </div>
+        <p className="hint">
+          Current uncommitted changes in this conversation’s workspace.
+        </p>
+        <pre id="changes-output">Choose a conversation first.</pre>
+      </div>
+    </section>
+  );
+}
+
+function Conversation() {
+  return (
+    <section className="conversation" aria-label="Conversation">
+      <div id="messages">
+        <Messages>
+          <div className="welcome">
+            <h2>What should we build?</h2>
+            <Button
+              id="welcome-plan"
+              onClick={() => document.getElementById("add-project")?.click()}
+            >
+              or start with a project plan
+            </Button>
+          </div>
+        </Messages>
+      </div>
+      <Composer />
+    </section>
+  );
+}
 export function Workspace() {
   return (
     <>
       <div className="shell">
         <Sidebar />
-
         <main className="main">
-          <header className="topbar">
-            <div>
-              <h1 id="title">New conversation</h1>
-              <p id="workspace-path">Choose a folder before sending.</p>
-            </div>
-            <span id="connection" role="status">
-              Connecting
-            </span>
-          </header>
-          <nav className="tabs" aria-label="Workspace views">
-            <button data-view="workspace" aria-pressed="true">
-              Workspace
-            </button>
-            <button data-view="preview" aria-pressed="false">
-              Preview
-            </button>
-            <button data-view="changes" aria-pressed="false">
-              Changes
-            </button>
-            <a id="logs-link" href="/logs">
-              Logs
-            </a>
-            <span className="spacer"></span>
-            <span id="spend">No usage yet</span>
-          </nav>
-          <div id="notice" role="status" hidden></div>
+          <WorkspaceHeader />
           <div className="working-area">
-            <section className="conversation" aria-label="Conversation">
-              <div id="messages">
-                <Messages>
-                  <div className="welcome">
-                    <svg
-                      className="compose-symbol"
-                      viewBox="0 0 48 48"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      strokeWidth="3"
-                      aria-hidden="true"
-                    >
-                      <path d="M26 10H13Q6 10 6 17V35Q6 42 13 42H31Q38 42 38 35V22" />
-                      <path d="m18 30 2-7L37 6q5-5 7 2l-18 20zM35 9l5 5" />
-                    </svg>
-                    <h2>What are you building?</h2>
-                    <p>
-                      Turn an idea into a plan, or jump straight into a task.
-                    </p>
-                    <button className="primary" id="welcome-plan">
-                      Plan a project
-                    </button>{" "}
-                    <button id="welcome-new">Choose a workspace</button>
-                  </div>
-                </Messages>
-              </div>
-              <Composer />
-            </section>
-            <section className="right-pane" aria-label="Project activity">
-              <Workshop />
-              <Preview />
-              <div id="changes-panel" hidden>
-                <div className="panel-heading">
-                  <h2>Working tree changes</h2>
-                  <button id="changes-refresh">Refresh</button>
-                </div>
-                <p className="hint">
-                  Current uncommitted changes in this conversation’s workspace.
-                </p>
-                <pre id="changes-output">Choose a conversation first.</pre>
-              </div>
-            </section>
+            <Conversation />
+            <Inspector />
           </div>
           <Logs />
         </main>

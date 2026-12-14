@@ -7,6 +7,9 @@ from . import data, server
 
 
 def main() -> None:
+    from ..cli import load_env_file
+
+    load_env_file()
     # A stable origin preserves IndexedDB drafts and device preferences across launches.
     try:
         http = server.serve(data.root(), port=18787)

@@ -1,3 +1,4 @@
+import { Providers } from "./Providers";
 const groups = [
   [
     "General",
@@ -101,6 +102,7 @@ const sections = {
   Appearance: "half",
   Chat: "edit",
   Workspace: "layers",
+  Providers: "sliders",
 };
 function Action({ label, icon, text, ...props }) {
   return (
@@ -198,7 +200,12 @@ export function Settings() {
     [error, report] = useState("");
   const [, update] = useState(0);
   useEffect(() => {
-    function open() {
+    function open(event) {
+      if (event?.detail === "Providers") {
+        select("Providers");
+        filter("");
+        pane.current.scrollTop = 0;
+      }
       if (document.querySelector("dialog[open]")) return;
       dialog.current.showModal();
       search.current.focus();
@@ -284,6 +291,10 @@ export function Settings() {
   const term = query.trim().toLowerCase();
   const matches = (tab, text) =>
     term ? (tab + " " + text).toLowerCase().includes(term) : section === tab;
+  const connections = matches(
+    "Providers",
+    "models Claude OpenAI Anthropic OpenRouter local",
+  );
   const schemes = matches("Appearance", "Color scheme System Light Dark");
   const gallery = matches(
     "Appearance",
@@ -374,6 +385,7 @@ export function Settings() {
           <div role="status">{note}</div>
           <div ref={pane} className="settings-scroll">
             <div className="settings-content">
+              {connections && <Providers />}
               {schemes && (
                 <>
                   <h2>Color scheme</h2>
@@ -515,7 +527,7 @@ export function Settings() {
                   </div>
                 </Fragment>
               ))}
-              {!schemes && !gallery && !visible.length && (
+              {!connections && !schemes && !gallery && !visible.length && (
                 <p>No matching settings.</p>
               )}
             </div>

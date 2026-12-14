@@ -8,6 +8,7 @@ export interface Project {
   passed: number;
 }
 export interface Session {
+  updated?: number;
   id: string;
   title: string;
   workspace: string;

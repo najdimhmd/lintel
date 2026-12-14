@@ -129,3 +129,19 @@ linear-gradient(135deg,var(--sample-panel),color-mix(in srgb,var(--sample-acc) 2
     & .composer-hint {margin-top:5px}
   }
 }
+#settings .connections {display:grid;grid-template-columns:minmax(215px,32%) minmax(0,1fr);overflow:hidden}
+.connections>div {border-right:1px solid var(--edge)}
+.connections>div>div {display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--edge)}
+.connections [data-selected=true] {background:var(--panel2)}
+#settings .connections button {background:none;border:0;box-shadow:none;text-align:left;padding:0;flex:1}
+.connections small {color:var(--mut);font-size:12px}
+.connections span small {display:block;margin-top:3px}
+.connections b {font:600 11px var(--mono);color:var(--tint);width:22px}
+#settings .connections [role=switch] {flex:0 0 31px;background:var(--line2);min-height:18px;border-radius:20px;padding:2px}
+#settings .connections [role=switch][aria-checked=true] {background:var(--tint);justify-content:flex-end}
+.connections [role=switch]::before {content:"";background:white;border-radius:50%;width:14px;height:14px}
+.connections section {padding:18px;overflow-wrap:anywhere;color:var(--mut)}
+.connections section strong,.connections h3 {font:550 15px var(--sans);color:var(--ink)}
+.connections h3 {margin:22px 0 7px;font-size:14px}
+.connections code {font:12px/2 var(--mono)}
+@media(max-width:780px){#settings .connections {grid-template-columns:1fr}}

@@ -11,7 +11,9 @@ export function live<T>(initial: T) {
     };
   }
   return {
+    current: () => value,
     publish(next: T) {
+      if (Object.is(value, next)) return;
       value = next;
       listeners.forEach((fn) => fn());
     },

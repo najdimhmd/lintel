@@ -12,25 +12,6 @@ export const recent = live<{
   choose: (id: string) => void;
   failed?: boolean;
 }>({ sessions: [], projects: [], choose: () => {} });
-export function Sessions() {
-  const { sessions, sid, choose } = recent.useValue();
-  return sessions.length ? (
-    sessions.map((s) => (
-      <Button
-        key={s.id}
-        aria-current={s.id === sid}
-        onClick={() => choose(s.id)}
-      >
-        {s.title}
-        <small>
-          {s.status} · {s.workspace.split("/").filter(Boolean).pop()}
-        </small>
-      </Button>
-    ))
-  ) : (
-    <p className="empty-conversations">No conversations yet</p>
-  );
-}
 const labels: Record<string, string> = {
   question: "Answer needed",
   yours: "Review needed",
@@ -40,8 +21,11 @@ const labels: Record<string, string> = {
   waiting: "Waiting",
   passed: "Passed",
 };
-export function Projects() {
-  const { projects, projectId, failed } = recent.useValue();
+export function Projects({ workspace }: { workspace: string }) {
+  const { projects: all, projectId, failed } = recent.useValue();
+  const projects = workspace
+    ? all.filter((p) => p.workspace === workspace)
+    : all;
   return projects.length ? (
     projects.map((p) => {
       const state = p.asking ? "question" : p.status;
@@ -128,6 +112,7 @@ function Prose({ message, markdown }: { message: Message; markdown: boolean }) {
   );
 }
 export const chat = live<{
+  workspace: string;
   messages: Message[];
   markdown: boolean;
   sid: string;
@@ -140,7 +125,12 @@ export function Messages({ children }: { children: ReactNode }) {
   if (!messages.length)
     return (
       <div className="welcome">
-        Describe what you want to build. Your agent will work in this folder.
+        <h2>
+          What should we build in{" "}
+          {current.workspace.split("/").filter(Boolean).pop() ||
+            current.workspace}
+          ?
+        </h2>
       </div>
     );
   return messages.map((m, i) => {

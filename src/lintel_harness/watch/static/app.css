@@ -210,10 +210,6 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .workspace-page .welcome {padding:20px 0}
 .workspace-page #composer {background:linear-gradient(135deg,color-mix(in srgb,var(--panel) 93%,var(--acc)),var(--panel) 54%);transition:border-color .18s,box-shadow .18s}
 .workspace-page #composer:focus-within {border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 9%,transparent)}
-#run-summary {display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px;font:12px/1.5 var(--sans);color:var(--mut);margin-bottom:10px;overflow-wrap:anywhere;max-height:64px;overflow:auto}
-#run-summary span:first-child {font-weight:600;color:var(--acc)}
-#run-summary span:nth-child(2) {font-family:var(--mono);font-size:11px}
-#run-summary span:nth-child(n+3) {color:var(--warm)}
 #attachment-list {max-height:110px;overflow:auto}
 .workspace-page #messages {padding-block-end:8px}
 .workspace-page #workshop-panel {min-width:0}
@@ -469,7 +465,7 @@ button:disabled {cursor:not-allowed;opacity:.5}
 }
 
 /* Shared controls and grouped surfaces */
-.workspace-page .sidebar {background:linear-gradient(170deg,color-mix(in srgb,var(--tint) 7%,var(--panel)),var(--bg2) 62%)}
+.workspace-page .sidebar {background:var(--bg2)}
 .workspace-page .sidebar nav a[data-running=true],.workspace-page .sidebar nav a[aria-current=page] {background:color-mix(in srgb,var(--acc) 13%,transparent);border-color:transparent;border-radius:13px;color:var(--acc)}
 .workspace-page .sidebar nav button[aria-current=true] {background:var(--selection);box-shadow:var(--press-shadow)}
 .workspace-page .sidebar h2,.workspace-page .panel-heading h2 {letter-spacing:-.025em;font-weight:680}
@@ -480,7 +476,7 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .workspace-page .main {background:var(--bg)}
 .workspace-page .topbar h1,.builds-page .bar .here h1 {font-size:21px;letter-spacing:-.025em;font-weight:680}
 .workspace-page .tabs {border-bottom:0;gap:3px}
-.workspace-page .tabs button:not(.station):not(.theme-choice),.workspace-page .tabs a {min-height:40px;border-radius:24px;line-height:1.4;font-weight:550}
+.workspace-page .tabs button:not(.station):not(.theme-choice),.workspace-page .tabs a {min-height:34px;border-radius:8px;line-height:1.4;font-weight:550}
 .workspace-page .tabs button[aria-pressed=true] {color:var(--acc);background:color-mix(in srgb,var(--acc) 13%,transparent);border-color:transparent}
 .workspace-page .welcome {text-align:center;color:var(--ink);margin:auto}
 .workspace-page .welcome p {margin-inline:auto}
@@ -489,8 +485,35 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .workspace-page .message.user .message-text {border-radius:20px 20px 6px 20px;background:color-mix(in srgb,var(--acc) 11%,var(--panel))}
 .workspace-page #composer {background:var(--panel);border-radius:24px;box-shadow:var(--raised-shadow)}
 .workspace-page #prompt {background:transparent;font-size:15px;padding-inline:0}
-.workspace-page .composer-tools button:not(.station):not(.theme-choice),.workspace-page #welcome-new,.workspace-page .dialog-actions button:not(.station):not(.theme-choice) {border-radius:24px;padding-inline:16px}
-.workspace-page .composer-tools button:not(.primary) {background:var(--panel2);border-color:transparent;color:var(--ink)}
+.workspace-page .dialog-actions button:not(.station):not(.theme-choice) {border-radius:24px;padding-inline:16px}
+/* Workspace actions use the same geometry in the sidebar, welcome view and composer. */
+.workspace-page :is(#new-project,#new-session,.welcome-actions button,.composer-tools button,.tabs button,.tabs a) {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  min-height:var(--control-height);padding:7px 12px;border-radius:9px;
+  font-size:13px;line-height:1.4;white-space:nowrap;
+}
+.workspace-page :is(#new-project,#new-session,.welcome-actions,.composer-tools,.tabs) svg {
+  width:16px;height:16px;flex:none;stroke-width:1.85;
+}
+.workspace-page .welcome h2 {font-size:clamp(22px,1.9vw,28px);margin:4px 0 8px}
+.workspace-page .welcome p:not(.eyebrow) {margin-bottom:20px}
+.workspace-page .compose-symbol {height:46px;width:46px;border-radius:13px}
+.workspace-page .tabs a {margin:0;text-decoration:none}
+.workspace-page .tabs :is(button,a) {padding:6px 11px}
+.workspace-page .composer-tools {gap:4px;padding-top:9px}
+.workspace-page .composer-tools button:not(.primary) {background:transparent;border-color:transparent;color:var(--mut);padding-inline:8px}
+.workspace-page .composer-tools #stop {color:var(--bad);border-color:currentColor}
+.workspace-page #composer:focus-within {border-color:var(--acc)}
+.workspace-page #new-project {background:var(--bg2);border:1px solid var(--line2)}
+.workspace-page #new-project:hover {background:var(--panel2)}
+@media(min-width:901px) {
+  .workspace-page .sidebar :is(#new-project,#new-session) {justify-content:flex-start;padding-inline:14px;gap:10px}
+}
+@media(max-width:600px) {
+  .workspace-page .tabs svg {display:none}
+  .workspace-page .tabs :is(button,a) {padding-inline:6px;font-size:12px;min-height:40px}
+  .workspace-page .composer-tools :is(#attach,#options-button) {min-width:40px;min-height:40px}
+}
 .workspace-page .composer-tools #send {margin-inline-start:auto}
 .workspace-page #scene {border-radius:19px}
 #run-status[data-live=true] {color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,transparent);border-color:transparent}
@@ -660,4 +683,223 @@ html[data-desktop=mac]:root { --header-height:48px }
 @media(max-width:740px) {
   [data-desktop=mac] .app-logo span {display:none}
   [data-desktop=mac] #app-header {gap:8px}
+}
+
+/* Conversation and project inspector */
+.workspace-page .main .topbar {
+  display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);
+  padding:10px 20px;min-height:56px;flex:none;
+}
+.session-title {min-width:0;flex:1}
+.workspace-page .session-title #title {font-size:16px;font-weight:600}
+.session-title #workspace-path {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+.session-title #workspace-path:empty,#spend:empty,.logs-mode :is(#toggle-panel,#logs-link) {display:none}
+.workspace-page .topbar :is(#logs-link,#toggle-panel) {
+  display:inline-flex;align-items:center;gap:6px;font-size:13px;text-decoration:none;
+  background:transparent;color:var(--mut);border:0;min-height:32px;padding:6px 8px;border-radius:7px
+}
+.workspace-page .topbar :is(#logs-link,#toggle-panel):hover {background:var(--panel2);color:var(--ink)}
+.workspace-page .topbar svg {width:17px;height:17px}
+.workspace-page.logs-mode .topbar :is(#logs-link,#toggle-panel) {display:none}
+.offline-warning {color:var(--warm);padding:8px 20px;font-size:13px}
+.workspace-page .main .working-area {margin:0;gap:0}
+.workspace-page .working-area .conversation {background:var(--bg);border:0;border-radius:0}
+.workspace-page .conversation:has(.welcome) {justify-content:center}
+.workspace-page .conversation #messages:has(.welcome) {
+  flex:none;min-height:0;max-height:none;padding:0;overflow:visible;
+}
+.workspace-page .conversation .welcome {padding:12px 0 22px}
+.welcome>svg {width:42px;height:42px;color:var(--acc);margin-bottom:8px}
+.workspace-page .welcome p:not(.eyebrow) {max-width:440px;text-wrap:balance;font-size:14px}
+.workspace-page #inspector {
+  background:var(--bg2);border-radius:0;border:0;border-left:1px solid var(--line);
+  padding:0 18px 18px;min-width:0
+}
+.workspace-page #inspector .tabs {
+  position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
+  flex-wrap:nowrap;gap:3px;background:var(--bg2);padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:16px
+}
+.workspace-page #inspector .tabs button {flex:1;min-width:0;min-height:32px;padding:6px 5px;font-size:12px;gap:5px}
+.workspace-page #inspector .panel-heading h2 {font-size:16px}
+.workspace-page #inspector #scene {height:auto;aspect-ratio:1.5;min-height:245px;max-height:400px;border-radius:13px;--unit:clamp(51px,4.7vw,76px)}
+#inspector #activity:empty::before {content:"Recorded events will appear here.";display:block;font-size:13px;color:var(--mut);padding:12px 0}
+#inspector .activity-heading:has(+ #activity:empty) #follow {display:none}
+#inspector #workshop-panel:has(#activity:empty):has(#role-label[hidden]):has(#project-link[hidden]) .activity-caption {display:none}
+#inspector #workshop-panel:has(#activity:empty) .activity-heading {margin-top:20px}
+@media(min-width:1000px) {
+  .workspace-page .main .working-area {grid-template-columns:minmax(0,1fr) clamp(380px,36vw,680px)}
+  .workspace-page .main:has(#toggle-panel[aria-expanded=false]) .working-area {grid-template-columns:minmax(0,1fr)}
+  .workspace-page .main:has(#toggle-panel[aria-expanded=false]) #inspector {display:none}
+  .workspace-page .working-area .conversation {padding:18px clamp(18px,2.2vw,42px)}
+  .workspace-page .conversation #messages:not(:has(.welcome)) {width:100%;max-width:min(840px,var(--chat-width,100%));margin-inline:auto}
+  .workspace-page .sidebar #work-list {gap:24px;margin-top:12px}
+}
+@media(max-width:999px) {
+  .workspace-page .topbar #toggle-panel {display:none}
+  .workspace-page:not(.logs-mode) .main .working-area {display:block;min-height:0}
+  .workspace-page #inspector {border-left:0;border-top:1px solid var(--line)}
+  .workspace-page #inspector .tabs {top:var(--header-height)}
+  .workspace-page #inspector #scene {margin-inline:auto}
+}
+@media(max-width:600px) {
+  .workspace-page .sidebar {grid-template-columns:1fr 1fr}
+  .workspace-page .sidebar #browse-work {grid-column:1/-1;min-height:36px}
+  .workspace-page .sidebar :is(#new-session,#new-project) {padding-inline:4px;font-size:12px;gap:4px}
+  .workspace-page .main .topbar {padding:8px 12px;gap:6px}
+  .workspace-page #inspector {padding-inline:12px}
+  .workspace-page .topbar #spend {order:3;flex-basis:100%}
+  .workspace-page .conversation .welcome {padding-block:12px}
+}
+@media(max-width:365px) {
+  .workspace-page .sidebar :is(#new-session,#new-project) svg {display:none}
+}
+
+/* Keep the editable surface and the workspace context aligned. */
+.workspace-page .conversation .welcome {padding:0 0 18px;overflow-wrap:anywhere}
+.workspace-page .conversation .welcome h2 {font-size:clamp(24px,2.1vw,30px);font-weight:500;letter-spacing:-.035em;margin:0 0 8px}
+.workspace-page .welcome #welcome-plan {
+  background:transparent;border:0;box-shadow:none;color:var(--mut);font-size:14px;padding:2px 8px;min-height:24px
+}
+.workspace-page .welcome #welcome-plan:hover {color:var(--ink);text-decoration:underline}
+.compose-stack {width:100%;max-width:min(736px,var(--chat-width,100%));margin:0 auto;flex:none;min-width:0}
+.workspace-page .compose-stack #composer {
+  display:block;margin:0;max-width:none;border-radius:16px;border:1px solid var(--line);
+  padding:12px 8px 8px;background:var(--panel);box-shadow:0 1px 3px #0000000c
+}
+.workspace-page .compose-stack #composer:focus-within {border-color:var(--line2);box-shadow:0 0 0 2px color-mix(in srgb,var(--acc) 14%,transparent)}
+.workspace-page #composer #prompt {
+  display:block;width:100%;background:none;border:0;outline:none;box-shadow:none;padding:6px 8px;
+  font-size:14px;line-height:1.55;height:54px;min-height:54px;max-height:220px;resize:none;overflow-y:auto
+}
+#composer #attachment-list:empty {display:none}
+.workspace-page #composer .composer-tools {border:0;padding:0;margin:4px 0 0;gap:6px;flex-wrap:nowrap}
+.workspace-page #composer .composer-tools :is(#attach,#send,#options-button) {
+  min-height:32px;height:32px;min-width:32px;padding:0;gap:6px;margin:0;background:none;border:0;box-shadow:none
+}
+.workspace-page #composer .composer-tools #options-button {
+  padding:0 6px;min-width:0;color:var(--ink);font-size:14px;flex-shrink:1
+}
+#options-button span,.compose-context button span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#options-button svg:last-child {width:13px;color:var(--mut)}
+.workspace-page #composer .composer-tools :is(#options-button,#attach):hover {background:var(--panel2)}
+.workspace-page #composer .composer-tools #send {background:var(--ink);color:var(--bg);border-radius:50%;flex:none}
+.workspace-page #composer .composer-tools #send:disabled {background:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--mut);opacity:1}
+#composer #send svg {width:18px;height:18px;stroke-width:2.6}
+#composer #attach svg {width:18px;height:18px}
+.compose-context,.compose-details {padding:8px 14px 0;font-size:12px;color:var(--mut)}
+.compose-context {display:flex;align-items:center;gap:12px}
+.workspace-page .compose-context :is(button,#access-mode,#welcome-new),.compose-context>span {
+  display:flex;align-items:center;gap:6px;min-height:24px;border:0;background:none;
+  box-shadow:none;padding:0;font-size:12px;font-weight:400;color:inherit;white-space:nowrap
+}
+.compose-context>span:after {content:"";height:14px;width:1px;background:var(--line);margin-left:6px}
+.compose-context svg {width:14px;height:14px;flex:none}
+.compose-context #welcome-new {min-width:0}
+.compose-context #access-mode {margin-left:auto}
+.workspace-page .compose-context button:hover {color:var(--ink);text-decoration:underline}
+.compose-details {padding-top:2px;overflow-wrap:anywhere}
+@media(max-width:600px){
+  .compose-context>span {display:none}
+  .compose-context {padding-inline:4px;gap:6px}
+  .workspace-page #composer #prompt {font-size:16px}
+}
+
+/* Native popover escapes the scrollable conversation without changing focus on the draft. */
+.workspace-page #composer #model-trigger {
+  display:flex;align-items:center;min-width:0;gap:5px;min-height:32px;padding:4px 7px;
+  font-size:14px;color:var(--ink);background:transparent;border:0
+}
+.workspace-page #composer #model-trigger:is(:hover,[aria-expanded=true]) {background:var(--panel2)}
+.model-short,.model-row .pick-model span:nth-child(2),.reasoning small {
+  min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+}
+.effort-short,.reasoning small {color:var(--mut);font-weight:400}
+#composer #model-trigger svg {width:13px;color:var(--mut)}
+.provider-mark {
+  display:inline-grid;place-items:center;width:20px;height:20px;flex:none;
+  background:var(--panel2);border:1px solid var(--line);border-radius:7px;
+  font:650 10px/1 var(--sans);color:var(--acc)
+}
+.provider-mark:is([data-provider=claude-code],[data-provider=anthropic]) {color:var(--warm)}
+#model-picker {
+  position:fixed;inset:auto;margin:0;width:min(556px,calc(100vw - 16px));height:min(394px,calc(100dvh - 16px));
+  padding:0;overflow:hidden;background:var(--panel);color:var(--ink);font:14px/1.4 var(--sans);
+  border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 48px #0002,0 3px 9px #0001
+}
+#model-picker:popover-open {display:flex;flex-direction:column}
+#model-picker button {
+  display:flex;align-items:center;gap:7px;color:inherit;background:transparent;
+  border:0;box-shadow:none;padding:6px 8px;min-height:32px;border-radius:6px;
+  text-align:left;font:inherit;min-width:0;cursor:pointer
+}
+#model-picker svg {width:16px;height:16px;flex:none}
+#model-picker button:hover,#model-picker .model-row:hover {background:var(--panel2)}
+#model-picker .model-row[data-selected=true],#model-picker .provider-rail button[aria-pressed=true] {background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.model-body {display:grid;grid-template-columns:46px minmax(0,1fr) 188px;flex:1;min-height:0}
+.provider-rail,.model-list,.reasoning {padding:6px 10px;min-width:0;overflow:auto;scrollbar-width:thin}
+.provider-rail {display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px;border-right:1px solid var(--line)}
+#model-picker .provider-rail button {justify-content:center;width:34px;height:34px;position:relative}
+#model-picker .provider-rail button:first-child {margin-bottom:7px}
+#model-picker .provider-rail button:first-child svg {fill:currentColor}
+#model-picker .provider-rail button:last-child {margin-top:auto}
+#model-picker .provider-rail button[aria-pressed=true]:after {content:"";position:absolute;right:-4px;background:var(--acc);width:3px;height:22px;border-radius:3px}
+.model-list {display:flex;flex-direction:column;overflow:hidden;padding:6px 8px}
+.model-results {min-height:0;overflow:auto;scrollbar-width:thin}
+#model-picker .picker-search,.reasoning header {
+  display:flex;gap:6px;align-items:center;flex:none;height:36px;color:var(--mut);
+  font-size:14px;font-weight:400;border-bottom:1px solid var(--line);margin:0 2px 10px
+}
+#model-picker .picker-search:focus-within {border-color:var(--acc)}
+#model-picker .picker-search input {width:100%;min-width:0;min-height:0;border:0;outline:0;box-shadow:none;padding:4px 0;background:none;font:inherit;color:var(--ink)}
+.model-row {display:flex;align-items:center;gap:2px;border-radius:6px;margin-bottom:2px;padding-right:5px}
+#model-picker .pick-model {flex:1;padding-inline:6px 0}
+#model-picker .star-model {color:var(--mut);padding:3px;min-height:26px}
+#model-picker .star-model svg {width:14px}
+#model-picker .star-model[aria-pressed=true] svg {color:var(--warm);fill:currentColor}
+#model-picker kbd {background:color-mix(in srgb,var(--ink) 7%,transparent);color:var(--mut);font:11px var(--sans);padding:2px 5px;border-radius:4px}
+.reasoning {border-left:1px solid var(--line)}
+.reasoning header,.reasoning button,.picker-footer {justify-content:space-between}
+.reasoning button {width:100%}
+#model-picker p {color:var(--mut);font-size:13px;padding:6px}
+#model-picker .picker-footer {display:flex;align-items:center;padding:6px 10px;border-top:1px solid var(--line);font-size:13px;color:var(--mut)}
+@media(max-width:555px) {
+  .model-body {grid-template-columns:42px minmax(0,1fr);grid-template-rows:1fr auto}
+  .provider-rail {grid-row:span 2}
+  .reasoning {grid-column:2;display:flex;flex-wrap:wrap;border:0;border-top:1px solid var(--line);padding:5px}
+  .reasoning header {width:100%;height:24px;border:0;margin:0 4px}
+  #model-picker .reasoning button {width:auto;font-size:12px;padding:5px}
+  #model-picker kbd,.effort-short {display:none}
+}
+
+/* Project navigation */
+.workspace-page .sidebar {padding:12px 10px;gap:12px;min-width:0}
+@media(min-width:1100px){.workspace-page .shell {grid-template-columns:clamp(236px,19vw,275px) minmax(0,1fr)}}
+.side-actions {display:flex;align-items:center;gap:3px;grid-column:1/-1}
+.workspace-page .sidebar .side-actions :is(button,#jump,#new-session),#folder-filter button,.sidebar .clear-filter {
+  display:flex;align-items:center;justify-content:center;gap:8px;background:transparent;box-shadow:none;color:var(--mut);border:0;border-radius:7px;padding:7px;margin:0;min-height:32px;font:500 14px var(--sans)
+}
+.workspace-page .sidebar .side-actions #jump {flex:1;justify-content:flex-start}
+.side-actions kbd {display:none}
+.workspace-page .sidebar .side-actions button svg,#folder-filter svg {display:block;width:17px;height:17px;flex:none}
+.workspace-page .sidebar .side-actions :is(button,#jump,#new-session):is(:hover,[aria-pressed=true]),#folder-filter button:is(:hover,[aria-pressed=true]) {background:var(--panel2);color:var(--ink)}
+.workspace-page .sidebar #work-list {margin:0;gap:16px;overflow:auto;min-height:0;flex:1}
+.sidebar #sessions {flex:none;overflow:visible;flex-direction:column;max-height:none;gap:8px}
+.sidebar #sessions button {display:flex;align-items:center;gap:9px;padding:7px;flex-wrap:wrap;font-size:14px;flex:none;background:transparent;border:0;color:var(--ink);box-shadow:none}
+.sidebar #sessions button:is(:hover,[aria-current=true]) {background:var(--panel2)}
+.sidebar #sessions .thread-link {padding-inline-start:34px;row-gap:4px;font-size:13px}
+.sidebar #sessions .group-toggle {font-weight:550}
+.group-toggle b {display:grid;place-items:center;background:color-mix(in srgb,var(--acc) 14%,transparent);color:var(--acc);font:600 10px var(--mono);width:18px;height:18px;border-radius:5px}
+.group-toggle svg,.thread-link svg {width:13px;height:13px;color:var(--mut)}
+.thread-link time {font-size:12px;color:var(--mut)}
+#sessions .thread-link small {flex-basis:100%;margin:0}
+.thread-link svg {vertical-align:middle;margin-right:4px}
+.project-group button span,#folder-filter button span {flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.sidebar .sidebar-builds {margin-top:auto;flex:none}
+#folder-filter {position:fixed;inset:auto;margin:0;padding:5px;width:min(286px,calc(100vw - 16px));max-height:min(360px,65dvh);overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);box-shadow:0 14px 36px #0002;border-radius:10px}
+#folder-filter button,#folder-filter label {display:flex;align-items:center;text-align:left;justify-content:flex-start;gap:9px;width:100%;color:inherit}
+#folder-filter label {padding:6px 8px;border-bottom:1px solid var(--acc);margin-bottom:5px;color:var(--mut)}
+#folder-filter input {border:0;background:transparent;width:100%;padding:4px;box-shadow:none;outline:none}
+@media(max-width:600px){
+ .workspace-page .sidebar .side-actions #new-session svg {display:block}
+ .workspace-page .sidebar #work-list {max-height:45dvh}
 }

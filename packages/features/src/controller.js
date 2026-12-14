@@ -1,3 +1,5 @@
+import {configure,setEndpoint,toggle,enabled,wasEnabled} from "./Providers"
+import {panel,offline,runConfig} from './workspaceState'
 import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
@@ -13,17 +15,17 @@ export function startWorkspace() {
   let projectId = logs ? params.get("project") : null, projectGeneration = "", polling = false;
   let sid = params.get("session"), state, token, sessions = [], projects = [], skills = [], draft = [], requestId, stream;
   let runKey, offset = 0, events = [], identities = new Set(), active = new Map(), phase = "idle";
-  let visible = 150, follow = true, busy = false, version = "", selectedView = "workspace", attached = 0;
+  let visible = 150, follow = true, busy = false, version = "", attached = 0;
   let projectsUpdated = 0, sidebarVersion = "";
   let streamEpoch = 0, lastActivity = Date.now(), lastPlace = "board", options;
   let watchingId, projectSnapshot, projectVersion = "", maker = "", streamLost = false, lastMood = "sleep";
   let completedCalls = [], trailVersion = "";
   const liveStatus = status => ["running", "queued", "stopping"].includes(status);
-  const defaults = {provider: "claude-code", model: "claude-opus-5-5", approval: "deny", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
-  try { options = {...defaults, ...JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}")}; } catch (_) { options = {...defaults}; }
+  const defaults = {provider: "claude-code", model: "", approval: "deny", mode: "task", budget: null, skills: [], plan: "", base_url: ""};
+  let savedOptions;
+  try { savedOptions = JSON.parse(localStorage.getItem("lintel.workspace.options") || "{}"); options = {...defaults, ...savedOptions}; } catch (_) { options = {...defaults}; }
   const uid = () => crypto.randomUUID().replaceAll("-", "");
   function notice(text) { $("notice").hidden = !text; $("notice").textContent = text || ""; }
-  function connected(ok, text) { $("connection").dataset.connected = String(ok); $("connection").textContent = text; }
   const client = new Harness();
   const api = (path,body) => client.request(path,body,token);
   const route = suffix => "/api/workspace/" + sid + (suffix || "");
@@ -48,8 +50,14 @@ export function startWorkspace() {
   }
   async function saveDraft() { await draftStore({text: $("prompt").value, attachments: draft, requestId}); }
   async function restoreDraft() {
-    try { const value = await draftStore(); $("prompt").value = value?.text || ""; draft = value?.attachments || []; requestId = value?.requestId || uid(); }
-    catch (_) { draft = []; requestId = uid(); }
+    const session = sid, input = $("prompt"), before = input.value, request = requestId;
+    const saved = await draftStore().catch(() => null);
+    // A late IndexedDB read must not replace typing or a newer session.
+    if (sid !== session || request !== requestId || input.value !== before) return;
+    input.value = saved?.text || "";
+    syncPrompt();
+    draft = saved?.attachments || [];
+    requestId = saved?.requestId || uid();
     drawAttachments();
   }
   function drawAttachments() {
@@ -75,7 +83,7 @@ export function startWorkspace() {
     } finally { attached--; drawAttachments(); await saveDraft(); }
   }
   function sidebar() {
-    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace]), projects.map(item => [item.id, item.name, item.status, !!item.asking, item.passed, item.milestones])]);
+    const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace,item.updated]), projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
     recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))()});
@@ -103,7 +111,7 @@ export function startWorkspace() {
       await saveDraft();
       await draftStore({}, "new");
     } else await restoreDraft();
-    if (selectedView !== "workspace") setView("workspace");
+    if (panel.current() !== "workspace") setView("workspace");
     $("changes-output").textContent = "Select Changes to inspect this conversation.";
     await refresh(); sidebar();
   }
@@ -114,7 +122,7 @@ export function startWorkspace() {
     document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
     $("logs-link").href = "/logs?session=" + sid; $("back-workspace").href = "/workspace?session=" + sid;
     $("stop").hidden = !["running", "queued", "stopping"].includes(next.status);
-    $("send").textContent = $("stop").hidden ? "Send ↑" : "Queue ↑";
+    $("send-label").textContent = $("stop").hidden ? "Send" : "Queue";
     if (!streamLost) $("run-status").textContent = next.status;
     if (next.error) notice(next.error);
     if (next.status === "interrupted" || next.status === "detached") notice("The server restarted during a run. An earlier process may still be working; inspect its console before starting another run.");
@@ -126,7 +134,7 @@ export function startWorkspace() {
     if (signature !== version) {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
-      flushSync(()=>chat.publish({messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))()}));
+      flushSync(()=>chat.publish({workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))()}));
       if (nearBottom || next.messages.length < 3) $("messages").scrollTop = $("messages").scrollHeight;
       const old = $("log-run").value;
       $("log-run").replaceChildren(...next.messages.filter(m => m.role === "user").map(m => { const option = el("option", new Date(m.time * 1000).toLocaleTimeString() + " · " + m.text.slice(0, 65)); option.value = m.id; return option; }));
@@ -136,7 +144,7 @@ export function startWorkspace() {
     const known = userRuns.filter(m => m.result?.cost_usd != null);
     const total = known.reduce((sum, m) => sum + m.result.cost_usd, 0);
     const missing = userRuns.some(m => !["queued", "running", "cancelled"].includes(m.status) && (!m.result || m.result.cost_complete === false || m.result.cost_usd == null));
-    $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "No recorded cost yet";
+    $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "";
     $("spend").title = "API-equivalent estimate. Subscription cost is not an invoice. Running work may not be included yet.";
     if (document.activeElement !== $("preview-url")) $("preview-url").value = next.preview || "";
     if (!logs && (next.preview || "") !== ($("preview-frame").getAttribute("src") || "")) {
@@ -162,8 +170,6 @@ export function startWorkspace() {
       const pid = next.messages.find(m => m.id === runKey)?.project_id;
       if (pid) await projectView(pid);
     } else if (watchingId) await projectView(watchingId);
-    if (streamLost) return;
-    connected(true, stream ? "Connected · live events" : "Connected · local");
   }
   function logState(key, message) {
     $("log-empty").hidden = !!key;
@@ -189,7 +195,7 @@ export function startWorkspace() {
     function consume(event) {
       if (epoch !== streamEpoch) return;
       streamLost = false;
-      connected(true, "Connected · live events");
+      offline.publish(null);
       const packet = JSON.parse(event.data); offset = packet.offset;
       if (packet.project_id) {
         stream.close(); stream = null; refresh().catch(() => disconnected()); return;
@@ -293,7 +299,7 @@ export function startWorkspace() {
     }
     const key = $("log-run").value;
     logState(key, "No agent run has been recorded yet.");
-    if (!key) { resetRun(); connected(true, "Connected · local"); return; }
+    if (!key) { resetRun(); return; }
     if (key !== runKey) { resetRun(); runKey = key; projectGeneration = ""; }
     const encoded = key.split("/").map(encodeURIComponent).join("/");
     const packet = await api(base + "/events/" + encoded + "?after=" + offset + "&generation=" + encodeURIComponent(projectGeneration));
@@ -305,7 +311,6 @@ export function startWorkspace() {
     $("log-download").href = base + "/download/" + encoded; $("log-download").hidden = false;
     $("console").textContent = "Builder and reviewer output is recorded in the selected run above. Done-check output is available in the milestone workshop.";
     if (packet.reset || packet.events.length) drawEvents();
-    connected(true, "Connected · recorded events");
   }
   function station(record) {
     if (record.place) return record.place;
@@ -340,7 +345,7 @@ export function startWorkspace() {
   function moveWorker(place, mood) {
     lastPlace = place; lastMood = mood;
     const target = document.querySelector('.station[data-place="' + place + '"]');
-    if (!target || selectedView !== "workspace" || logs) return;
+    if (!target || panel.current() !== "workspace" || logs) return;
     const worker = $("worker");
     const x = target.offsetLeft + target.offsetWidth * (target.dataset.place === "window" ? .36 : .64) - worker.offsetWidth / 2;
     const y = target.offsetTop + target.offsetHeight * .94 - worker.offsetHeight;
@@ -355,6 +360,7 @@ export function startWorkspace() {
     const role = agent?.role === "reviewer" ? "reviewer" : "builder";
     const buddy = $("worker").firstChild;
     HW.set(buddy, "r", role); HW.set(buddy, "b", HW.tone(agent?.start?.maker || maker));
+    $("role-label").hidden = !running;
     $("role-label").textContent = running ? [role, agent?.strategy, ...(agent?.skills || [])].filter(Boolean).join(" / ") : "Workshop";
     $("run-status").textContent = status; $("run-status").dataset.live = String(running);
     $("parallel").textContent = running && active.size > 1 ? active.size + " tools" : "";
@@ -369,7 +375,7 @@ export function startWorkspace() {
     moveWorker(running ? location : "board", mood);
   }
   function disconnected() {
-    connected(false, "Disconnected · reconnecting");
+    offline.publish("Connection lost. Retrying…");
     showActivity("Offline");
     $("activity-title").textContent = "Waiting for a connection";
     $("activity-label").textContent = "Activity paused";
@@ -429,20 +435,50 @@ export function startWorkspace() {
     if (sid === id) $("changes-output").textContent = result.text;
   }
   function setView(name) {
-    selectedView = name; for (const view of ["workspace", "preview", "changes"]) $(view === "workspace" ? "workshop-panel" : view + "-panel").hidden = view !== name;
-    document.querySelectorAll("[data-view]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === name)));
+    flushSync(() => panel.publish(name));
     if (name === "changes") changes().catch(error => notice(error.message));
     if (name === "workspace") drawWorker();
   }
   function runSummary() {
     const project = options.mode === "project";
-    const parts = [project ? "Next project" : "Next task", options.model, options.budget ? "$" + options.budget + " limit" : "No budget limit"];
+    const parts = [project ? "Project" : "Task", options.model, options.budget ? "$" + options.budget + " limit" : "No budget limit"];
     if (project && options.plan) parts.push(options.plan);
     if (options.visual_review) parts.push("Visual review");
     if (options.learn_from) parts.push("Reuse checks");
     if (options.clear_brief) parts.push("Replace brief");
     if (options.approval === "auto") parts.push("Auto-approval");
-    $("run-summary").replaceChildren(...parts.map(part => el("span", part)));
+    const model = String(options.model || "Choose model").replace(/^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)$/i,
+      (_, family, major, minor) => family[0].toUpperCase() + family.slice(1) + " " + major + "." + minor);
+    runConfig.publish({model, provider:options.provider,id:options.model,effort:options.effort||"high",
+      select: (provider, model, effort) => {
+        if (provider !== options.provider) options.base_url = "";
+        Object.assign(options, {provider,model,effort});
+        requestId = uid();
+        saveOptions();
+        runSummary();
+        saveDraft().catch(()=>notice("Draft storage unavailable."));
+      },
+      advanced: provider => {
+        optionsForm();
+        if (provider && provider !== options.provider) {
+          $("provider").value = provider;
+          $("model").value = "";
+          $("endpoint").value = "";
+          $("provider").onchange();
+        }
+        $("options-dialog").showModal();
+        document.querySelector(".option-body").scrollTop = 0;
+      },
+      summary: parts.join(" · "),
+      details: parts.filter((_, i) => i === 0 ? project : i === 2 ? !!options.budget : i > 2).join(" · "),
+      access: options.approval === "auto" ? "Auto-approval" : "Restricted"});
+
+  }
+  function saveOptions() {
+    const saved = {...options};
+    for (const key of ["learn_from","review_rounds","clear_brief","visual_review"]) delete saved[key];
+    try { localStorage.setItem("lintel.workspace.options", JSON.stringify(saved)); }
+    catch { notice("Run options apply to this page only."); }
   }
   function resetProjectOptions() {
     delete options.visual_review;
@@ -732,37 +768,55 @@ export function startWorkspace() {
       }, "primary"));
     }
   }
-  $("new-project").onclick = $("welcome-plan").onclick = () => {
+  $("add-project").onclick = () => {
     if (!wizard.open) wizard.showModal();
     guideRun(guideHome);
   };
-  $("new-session").onclick = () => $("new-dialog").showModal(); $("welcome-new").onclick = $("new-session").onclick;
+  $("new-session").onclick = () => {
+    $("new-path").value = $("new-session").dataset.workspace || "";
+    $("new-dialog").showModal();
+  }; $("welcome-new").onclick = $("new-session").onclick;
   $("new-form").onsubmit = handle(async event => { event.preventDefault(); const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value}); $("new-dialog").close(); sessions.unshift(next); await choose(next.id, true); });
-  $("options-button").onclick = () => { optionsForm(); $("options-dialog").showModal(); document.querySelector(".option-body").scrollTop = 0; };
+  $("options-button").onclick = () => runConfig.current().advanced();
   $("options-form").onsubmit = handle(async event => {
-    event.preventDefault(); options = {provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
-    localStorage.setItem("lintel.workspace.options", JSON.stringify(options));
+    event.preventDefault();
+    const effort = options.provider === $("provider").value && options.model === $("model").value ? options.effort : "high";
+    options = {effort,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
+    saveOptions();
     if (options.mode === "project") {
       options.learn_from = $("learn-from").value;
       options.review_rounds = Number($("review-rounds").value);
       options.visual_review = $("visual-review").checked;
       options.clear_brief = $("clear-brief").checked;
     }
+    if (options.provider === "local") setEndpoint(options.base_url);
+    toggle(options.provider,true);
     runSummary(); requestId = uid(); await saveDraft(); $("options-dialog").close();
   });
+  function syncPrompt() {
+    const input = $("prompt");
+    $("send").disabled = busy || !input.value.trim();
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 220) + "px";
+  }
   $("composer").onsubmit = handle(async event => {
     event.preventDefault(); if (busy || attached) return;
     if (!sid) { $("new-dialog").showModal(); return; }
     if (!$("prompt").value.trim()) return;
+    if (!options.model || !enabled.current().includes(options.provider)) {
+      notice("Choose a model from an enabled provider before sending.");
+      $("model-trigger").click();
+      return;
+    }
     busy = true; $("send").disabled = true;
     try {
       await saveDraft(); const currentSid = sid;
       await api(route("/messages"), {request_id: requestId, prompt: $("prompt").value, attachments: draft, options});
       resetProjectOptions();
       if (currentSid === sid) { $("prompt").value = ""; draft = []; requestId = uid(); drawAttachments(); await saveDraft(); notice(""); await refresh(); }
-    } finally { busy = false; $("send").disabled = false; }
+    } finally { busy = false; syncPrompt(); }
   });
-  $("prompt").oninput = handle(async () => { requestId = uid(); await saveDraft(); });
+  $("prompt").oninput = handle(async () => { syncPrompt(); requestId = uid(); await saveDraft(); });
   let historyIndex = -1;
   $("prompt").addEventListener("input", () => { historyIndex = -1; });
   $("prompt").addEventListener("keydown", event => {
@@ -836,10 +890,24 @@ export function startWorkspace() {
   }
   async function init() {
     const value = await api("/api/workspace"); token = value.token; sessions = value.sessions; skills = value.skills;
+    if (value.configuration) {
+      const {provider,model} = value.configuration;
+      const savedProvider = savedOptions?.provider;
+      const available = value.configuration.enabled.includes(savedProvider) ||
+        wasEnabled(savedProvider) || ["scripted","local"].includes(savedProvider);
+      if (!savedOptions?.model || !available) {
+        options.base_url = "";
+        options.provider = provider;
+        options.model = model;
+      }
+      configure(value,options);
+      runSummary();
+    }
     if (!sid && sessions.length && !projectId) sid = sessions[0].id;
-    await restoreDraft(); sidebar(); await refresh();
+    if (!$("prompt").value && !draft.length) await restoreDraft();
+    sidebar(); await refresh();
   }
-  init().catch(error => { connected(false, "Could not connect"); notice(error.message); }).then(() => {
+  init().catch(() => { offline.publish("Could not connect. Retrying…"); }).then(() => {
     refreshProjects().catch(() => { recent.publish({sessions,projects:[],sid,failed:true,choose:id=>handle(()=>choose(id))()}); })
       .finally(() => { document.documentElement.dataset.ready = logs ? "logs" : "workspace"; });
   });
@@ -851,8 +919,13 @@ export function startWorkspace() {
     try {
       await refresh();
       if (Date.now() - lastList > 3000) {
+        const list = await api("/api/workspace");
         lastList = Date.now();
-        const list = await api("/api/workspace"); sessions = list.sessions; token = list.token; sidebar();
+        sessions = list.sessions; token = list.token; skills = list.skills; sidebar();
+      }
+      if (!streamLost && offline.current()) {
+        offline.publish(null);
+        if (!sid && !watchingId && !projectId && $("run-status").textContent === "Offline") drawWorker();
       }
       if (Date.now() - projectsUpdated > (wasRunning || watchingId ? 5000 : 15000) || wasRunning !== liveStatus(state?.status)) refreshProjects().catch(() => {});
       const message = state?.messages.find(m => m.id === runKey);

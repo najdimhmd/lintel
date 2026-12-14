@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from ..config import shipped
 from . import data
 from .chat import format_message
+from . import catalog
 from .studio import Studio, local_url
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -209,6 +210,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     raise ValueError("expected a JSON object")
                 if len(parts) == 2:
                     result = studio.create(body)
+                elif parts == ["api", "workspace", "models"]:
+                    result = catalog.discover(body)
                 elif parts == ["api", "workspace", "wizard"]:
                     from ..planner import Planner
 
@@ -243,7 +246,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
             try:
                 if len(parts) == 2:
                     self._json({"sessions": studio.listing(), "token": token,
-                                "skills": studio.skills()})
+                                "skills": studio.skills(),
+                                "configuration": catalog.configuration()})
                 elif len(parts) == 3:
                     session = studio.session(parts[2])
                     if query.get("format") == ["markdown"]:

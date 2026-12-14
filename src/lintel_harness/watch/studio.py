@@ -156,6 +156,10 @@ class Studio:
         model = str(body.get("model") or "claude-opus-5-5").strip()
         if provider not in PROVIDERS or not model or len(model) > 160 or model.startswith("-"):
             raise ValueError("choose a supported provider and a model")
+        effort = body.get("effort", "high")
+        if not isinstance(effort, str) or effort not in {
+                "low", "medium", "high", "xhigh", "max", "none"}:
+            raise ValueError("choose a supported reasoning effort")
         approval = body.get("approval", "deny")
         if approval not in {"auto", "deny"}:
             raise ValueError("choose auto or deny approval for a task")
@@ -191,7 +195,8 @@ class Studio:
             raise ValueError("review rounds must be a positive whole number")
         return {"visual_review": body.get("visual_review", False), "review_rounds": rounds,
                 "clear_brief": body.get("clear_brief", False), "learn_from": source,
-                "provider": provider, "model": model, "approval": approval, "budget": budget,
+                "provider": provider, "model": model, "effort": effort, "approval": approval,
+                "budget": budget,
                 "skills": skills, "mode": mode, "plan": str(body.get("plan") or ""),
                 "base_url": endpoint}
 
@@ -311,7 +316,7 @@ class Studio:
         mode = "run" if options["mode"] == "task" else "project"
         args = [sys.executable, "-m", module, mode, "-w", state["workspace"],
                 "--provider", options["provider"], "--model", options["model"],
-                "--approval", options["approval"]]
+                "--effort", options.get("effort", "high"), "--approval", options["approval"]]
         task = folder / (message["id"] + ".txt")
         prompt = message["text"]
         if options["mode"] == "project":

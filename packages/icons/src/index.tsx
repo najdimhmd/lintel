@@ -1,4 +1,13 @@
 export const ICON = {
+  star: '<path d="m12 2 3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  folder:
+    '<path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/>',
+  clip: '<path d="m20 11-8.6 8.6a6 6 0 0 1-8.5-8.5l8.6-8.5a4 4 0 0 1 5.7 5.7l-8.6 8.5a2 2 0 0 1-2.8-2.8L14 6"/>',
+  sliders:
+    '<path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+  up: '<path d="M12 20V4m-7 7 7-7 7 7"/>',
+  changes: '<path d="M4 7h10M9 2v10m1 5h10"/>',
   find: '<circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/>',
   display:
     '<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>',

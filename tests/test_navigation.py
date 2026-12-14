@@ -43,7 +43,7 @@ def test_header_on_each_surface(monkeypatch, tmp_path, site, path, section):  # 
 @in_a_browser
 def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
     seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
-        out.footer = !q(".sidebar footer,.local-dot") && !!q("#connection");
+        out.footer = !q(".sidebar footer,.side-tools,.local-dot,#connection,.offline-warning");
         const input = (el, value) => { el.value = value; el.dispatchEvent(new Event("input", {bubbles:true})); };
         q("#prompt").value = "keep my draft";
         q("#open-settings").click();
@@ -88,3 +88,148 @@ def test_device_settings(monkeypatch, tmp_path, site):  # noqa: F811
     """)
     assert seen == dict(footer=True, dark=True, light=True, draft="keep my draft",
                         newline=True, saved=True, created="Violet light", square=True, safe=True, reset=True)
+
+
+@in_a_browser
+def test_workspace_action_layout_and_dialogs(monkeypatch, tmp_path, site):  # noqa: F811
+    seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
+        out.overflow = [];
+        for (const width of [1440, 1100, 768, 390, 320]) {
+          f.width = width;
+          await sleep(150);
+          for (const el of all(".side-actions button,#new-session,#welcome-new,#access-mode,#welcome-plan,.composer-tools button:not([hidden]),.tabs a,.tabs button")) {
+            const rect = el.getBoundingClientRect();
+            if (!rect.width || rect.left < 0 || rect.right > width || el.scrollWidth > el.clientWidth + 1)
+              out.overflow.push([width, el.id || el.dataset.view, rect.left, rect.right]);
+          }
+        }
+        out.dialogs = [];
+        for (const selector of ["#welcome-new", "#new-session", "#options-button"]) {
+          q(selector).click();
+          out.dialogs.push(q("dialog[open]").id);
+          q("dialog[open] [data-close]").click();
+        }
+        const prompt = q("#prompt"), send = q("#send");
+        out.idle = q("#stop").hidden && send.type === "submit" && send.disabled;
+        prompt.value = "Test draft";
+        prompt.dispatchEvent(new Event("input", {bubbles:true}));
+        out.active = !send.disabled;
+        q("#access-mode").click();
+        out.access = q("#options-dialog").open && prompt.value === "Test draft";
+    """)
+    assert seen == dict(overflow=[], dialogs=["new-dialog", "new-dialog", "options-dialog"],
+                        idle=True, active=True, access=True)
+
+
+@in_a_browser
+def test_workspace_inspector_keeps_draft_and_reports_outages(monkeypatch, tmp_path, site):  # noqa: F811
+    seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
+        q("#prompt").value = "draft";
+        const pane = q("#inspector");
+        out.views = [];
+        for (const view of ["preview", "changes", "workspace"]) {
+          q('[data-view="' + view + '"]').click();
+          out.views.push(pane.querySelector(':scope > div:not([hidden])').id);
+        }
+        q("#toggle-panel").click();
+        out.collapsed = await until(() => !pane.offsetWidth);
+        q("#toggle-panel").click();
+        out.reopened = await until(() => pane.offsetWidth > 0);
+        out.draft = q("#prompt").value;
+        let down = true;
+        tamper(url => down && url === "/api/workspace" ? {status:503} : null);
+        out.warned = await until(() => q(".offline-warning"));
+        down = false;
+        out.recovered = await until(() => !q(".offline-warning") && !q("#connection"));
+    """)
+    assert seen == dict(views=["preview-panel", "changes-panel", "workshop-panel"],
+                        collapsed=True, reopened=True, draft="draft", warned=True, recovered=True)
+
+
+@in_a_browser
+def test_composer_model_picker(monkeypatch, tmp_path, site):  # noqa: F811
+    from lintel_harness.watch import catalog
+
+    monkeypatch.setattr(catalog, "configuration", lambda: {
+        "provider": "claude-code", "enabled": ["claude-code"], "model": "test-model"})
+    monkeypatch.setattr(catalog, "discover", lambda body: {
+        "models": {"test-model": [], "claude-sonnet-5-5": ["medium"]}})
+    seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
+        const picker = q("#model-picker"), open = () => picker.matches(":popover-open");
+        const trigger = q("#model-trigger");
+        q("#prompt").value = "keep me";
+        trigger.click();
+        out.focus = await until(() => open() && d().activeElement === q(".picker-search input"));
+        out.filtered = await until(() => all(".pick-model").length === 2 &&
+            !q('.provider-rail [aria-label="OpenAI API"]') && flat(q(".pick-model")).includes("test-model"));
+        const search = q(".picker-search input");
+        const setter = Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype, "value").set;
+        setter.call(search, "sonnet 5.5");
+        search.dispatchEvent(new Event("input", {bubbles:true}));
+        out.match = await until(() => all(".pick-model").length === 1);
+        q(".pick-model").click();
+        await until(() => flat(trigger).includes("Sonnet"));
+        button(".reasoning", /Medium/).click();
+        q(".star-model").click();
+        await until(() => flat(trigger).includes("Medium"));
+        q('.provider-rail [aria-label="Favorites"]').click();
+        out.star = await until(() => q('.star-model[aria-pressed=true]'));
+        out.draft = q("#prompt").value;
+        out.stillOpen = open();
+        search.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape",bubbles:true}));
+        out.closed = !open();
+        f.width = 320;
+        await sleep(100);
+        trigger.click();
+        await until(() => open() && d().activeElement === search);
+        const bounds = picker.getBoundingClientRect();
+        out.fits = bounds.left >= 0 && bounds.right <= 320 && bounds.top >= 0;
+        await new Promise(resolve => { f.onload = resolve; f.src = "/workspace"; });
+        out.saved = await until(() => flat(q("#model-trigger")).includes("Sonnet 5.5Medium"));
+        out.access = flat(q("#access-mode"));
+        q("#model-trigger").click();
+        await until(() => q("#model-picker").matches(":popover-open"));
+        q('[aria-label="Manage providers"]').click();
+        await until(() => q(".connections [role=switch]"));
+        q(".connections [role=switch]").click();
+        q("#settings-close").click();
+        q("#model-trigger").click();
+        out.hidden = await until(() => !q(".pick-model") &&
+          !q('.provider-rail [aria-label="Claude subscription"]'));
+    """)
+    assert seen == dict(hidden=True, focus=True, filtered=True, match=True, star=True, draft="keep me",
+                        stillOpen=True, closed=True, fits=True, saved=True, access="Restricted")
+
+
+@in_a_browser
+def test_workspace_folders(monkeypatch, tmp_path, site):  # noqa: F811
+    import json
+
+    folders = [tmp_path / "alpha", tmp_path / "beta"]
+    for folder in folders:
+        folder.mkdir()
+    seen = drive(monkeypatch, tmp_path / "drive", site, "/workspace", """
+        const paths = PATHS;
+        for (const path of [paths[0],paths[0],paths[1]]) {
+          q("#new-session").click();
+          q("#new-path").value = path;
+          q("#new-form").requestSubmit();
+          await until(() => !q("#new-dialog").open);
+        }
+        out.grouped = await until(() => all(".group-toggle").length === 2 &&
+          all(".thread-link").length === 3);
+        q('[aria-label="Filter projects"]').click();
+        await until(() => d().activeElement === q("#folder-filter input"));
+        const input = q("#folder-filter input");
+        Object.getOwnPropertyDescriptor(f.contentWindow.HTMLInputElement.prototype,
+          "value").set.call(input, "alpha");
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        await until(() => all("#folder-filter button[title]").length === 1);
+        q("#folder-filter button[title]").click();
+        out.filtered = await until(() => all(".thread-link").length === 2);
+        q(".group-toggle").click();
+        out.collapsed = await until(() => !q(".thread-link"));
+        q("#new-session").click();
+        out.folder = q("#new-path").value === paths[0];
+    """.replace("PATHS", json.dumps(list(map(str, folders)))))
+    assert seen == dict(grouped=True, filtered=True, collapsed=True, folder=True)

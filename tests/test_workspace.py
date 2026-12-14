@@ -261,3 +261,15 @@ def test_tool_starts_correct_station_without_starting_queued_calls(tmp_path):
     first, second = view["turns"][0]["calls"]
     assert "seconds" not in first and second["seconds"] == 2
     assert not view["active_calls"]
+
+
+def test_workspace_passes_selected_effort_to_cli(tmp_path):
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(tmp_path)})
+    options = studio.options({"effort": "medium"})
+    args, _ = studio.command(state, {"id": uuid.uuid4().hex, "options": options,
+                                     "text": "test", "attachments": []})
+    assert args[args.index("--effort") + 1] == "medium"
+    assert studio.options({})["effort"] == "high"
+    with pytest.raises(ValueError, match="effort"):
+        studio.options({"effort": "--invalid"})
