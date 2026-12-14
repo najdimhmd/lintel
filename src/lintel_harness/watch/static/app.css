@@ -1274,6 +1274,9 @@ input:not([dir]),textarea:not([dir]) {direction:ltr;text-align:start}
 .runtime-sheet pre,.delivery pre {font:13px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;background:var(--panel2);padding:14px;border-radius:12px}
 .runtime-actions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:20px}
 .runtime-actions button {border-radius:18px}
+.workspace-page .runtime-sheet .review-options label {display:flex;align-items:center;gap:10px;min-height:36px;margin:0;color:var(--ink);font:14px/1.4 var(--sans);cursor:pointer}
+.workspace-page .runtime-sheet .review-options input[type=checkbox] {width:18px;height:18px;min-height:0;margin:0;flex:none;accent-color:var(--acc)}
+.runtime-sheet .runtime-actions button {max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .guide-summary label {display:grid;gap:6px;margin-top:12px}
 .runtime-state a,.runtime-state[data-ready=true] {color:var(--acc)}
 @media (prefers-reduced-motion:reduce) {

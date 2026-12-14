@@ -97,7 +97,7 @@ def task_approval(folder: Path):
         answer = folder / f"answer-{key}.json"
         text = f"Approve {kind}?\n{detail}"
         safe = redact(text)
-        write_json(question, {"id": key, "kind": "approve", "text": safe[:16000],
+        write_json(question, {"id": key, "kind": "approve", "text": safe[:16000], "t": time.time(),
                               "whole": text == safe and len(text) <= 16000})
         print("Waiting for approval in Workspace.", flush=True)
         try:
@@ -186,13 +186,23 @@ class Studio:
                     row = {k: state[k] for k in
                            ("id", "title", "workspace", "updated", "status")}
                     row["pinned"] = bool(state.get("pinned"))
+                    if state["status"] == "failed":
+                        last = next((m for m in reversed(state["messages"])
+                                     if m.get("role") == "user"), {})
+                        row["failed_delivery"] = bool(last.get("shipping"))
                     if state["status"] in {"running", "detached"}:
                         from .data import _asking, _beat
 
                         pid = next((m.get("project_id") for m in state["messages"]
                                     if m["id"] == state.get("current")), None)
-                        if self.question(state) or (pid and _asking(_beat(self.base / pid))):
+                        question = self.question(state)
+                        if not question and pid:
+                            beat = _beat(self.base / pid)
+                            if _asking(beat):
+                                question = beat["asking"]
+                        if question:
                             row["status"] = "Approval needed"
+                            row["asked_at"] = question.get("t", row["updated"])
                     result.append(row)
             return sorted(result, key=lambda s: s["updated"], reverse=True)
 

@@ -5,6 +5,98 @@ from test_watch_page import drive
 
 
 @in_a_browser
+@pytest.mark.parametrize("dirty", [True, False])
+def test_approval_auto_navigation(monkeypatch, tmp_path, site, demo, dirty):  # noqa: F811
+    from lintel_harness.watch.studio import Studio, write_json
+
+    studio = Studio(demo)
+    for n, title in enumerate(["First", "Muted", "Last"], 1):
+        row = studio.create({"workspace": str(tmp_path), "title": title})
+        row["status"] = "detached"
+        studio.save(row)
+        write_json(studio.folder(row["id"]) / "question.json",
+                   dict(id=str(n) * 32, t=n, text=title, kind="approve", whole=True))
+    failed = studio.create({"workspace": str(tmp_path), "title": "Shipping error"})
+    failed.update(status="failed", messages=[dict(role="user", shipping={"check": "true"})])
+    studio.save(failed)
+    start = studio.create({"workspace": str(tmp_path), "title": "Finished"})
+    start["status"] = "completed"
+    studio.save(start)
+    result = drive(monkeypatch, tmp_path / "auto", site, "/workspace?session=" + start["id"],
+                   "const dirty = " + str(dirty).lower() + ";" + """
+      const at = title => until(() => flat(q(".runtime-sheet[open] pre")) === title);
+      q("#jump").click();
+      const list = flat(q("#switch-results"));
+      out.priority = list.indexOf("Shipping error") < list.indexOf("Finished");
+      button("#switch-results", /^Muted/).click();
+      await at("Muted");
+      const toggles = all(".runtime-sheet input");
+      toggles.slice(0,2).forEach(t => t.click());
+      button(".runtime-sheet", /Previous .*First/).click();
+      await at("First");
+      if (dirty) {
+        q("#prompt").value = "Still editing";
+        q("#prompt").dispatchEvent(new Event("input"));
+      }
+      button(".runtime-sheet", /Decline/).click();
+      if (dirty) {
+        await until(() => !q(".runtime-sheet[open]"));
+        await sleep(500);
+        out.ok = q("#prompt").value === "Still editing" && flat(q("#title")) === "First";
+      } else {
+        out.skip = await at("Last");
+        button(".runtime-sheet", /Undo navigation/).click();
+        out.ok = await at("First");
+      }
+    """)
+    assert result["priority"] and result["ok"]
+    if not dirty:
+        assert result["skip"]
+    assert len(list(studio.root.glob("*/answer-*.json"))) == 1
+
+
+@in_a_browser
+@pytest.mark.parametrize("width", [390, 1024])
+def test_review_queue(monkeypatch, tmp_path, site, demo, width):  # noqa: F811
+    from lintel_harness.watch.studio import Studio, write_json
+
+    studio = Studio(demo)
+    other = tmp_path / "other"
+    other.mkdir()
+    for n, title in enumerate(["Alpha", "Beta", "Gamma"], 1):
+        row = studio.create({"workspace": str(other if n == 1 else tmp_path), "title": title})
+        row["status"] = "detached"
+        studio.save(row)
+        write_json(studio.folder(row["id"]) / "question.json",
+                   dict(id=str(n) * 32, t=n, text=title, kind="approve", whole=True))
+    start = studio.create({"workspace": str(tmp_path), "title": "Start"})
+    result = drive(monkeypatch, tmp_path / "review", site, "/workspace?session=" + start["id"],
+                   f"f.width={width};" + """
+      q("#jump").click();
+      const find = text => all("#switch-results button").find(b => flat(b).includes(text));
+      out.local = !!find("Project approval (2) · Beta");
+      find("Oldest approval (3) · Alpha").click();
+      const at = async title => until(() => flat(q(".runtime-sheet[open] pre")) === title);
+      out.first = await at("Alpha");
+      out.overflow = d().documentElement.scrollWidth - d().documentElement.clientWidth;
+      button(".runtime-sheet", /Next .*Beta/).click();
+      out.next = await at("Beta");
+      const local = all(".review-options input").at(-1);
+      local.click();
+      out.scoped = !button(".runtime-sheet", /Previous .*Alpha/) &&
+        !!button(".runtime-sheet", /Next .*Gamma/);
+      local.click();
+      button(".runtime-sheet", /Previous .*Alpha/).click();
+      out.back = await at("Alpha");
+      button(".runtime-sheet", /Decline/).click();
+      out.closed = await until(() => !q(".runtime-sheet[open]"));
+    """)
+    assert result == dict(local=True, first=True, overflow=0, next=True, back=True, closed=True,
+                          scoped=True)
+    assert len(list(studio.root.glob("*/answer-*.json"))) == 1
+
+
+@in_a_browser
 def test_delivery_command_requires_explicit_local_consent(monkeypatch, tmp_path,
                                                          site, demo):  # noqa: F811
     from lintel_harness.watch.studio import Studio

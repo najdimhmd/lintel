@@ -112,6 +112,7 @@ export function startWorkspace() {
     if (id === sid) await refresh();
   })();
   function sidebar() {
+    if (modal.open) redrawReviews();
     const signature = JSON.stringify([sid, sessions.map(item => [item.id, item.title, item.status, item.workspace,item.updated,item.pinned]), projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
     if (signature === sidebarVersion) return;
     sidebarVersion = signature;
@@ -155,8 +156,49 @@ export function startWorkspace() {
     modal.replaceChildren(heading);
     modal.showModal();
   }
+  const reviewPrefs = key => {
+    try { return localStorage.getItem("lintel.review." + key); } catch { return null; }
+  };
+  function rememberReview(key, value) {
+    try { localStorage.setItem("lintel.review." + key, value); } catch { notice("Review preferences unavailable."); }
+  }
+  let undoReview = null;
+  function reviewQueue(local = false) {
+    return sessions.filter(s => s.status === "Approval needed" &&
+      (!local || s.workspace === state?.workspace))
+      .sort((a,b) => (a.asked_at ?? a.updated) - (b.asked_at ?? b.updated) || a.id.localeCompare(b.id));
+  }
+  async function openReview(id, automatic = false) {
+    const from = sid;
+    const latest = await api("/api/workspace");
+    if (sid !== from) return;
+    sessions = latest.sessions;
+    sidebar();
+    if (automatic && ($("prompt").value || draft.length || attached || modal.open)) return;
+    if (!reviewQueue().some(s => s.id === id)) {
+      notice("That request is no longer waiting.");
+      return;
+    }
+    modal.close();
+    delete modal.dataset.key;
+    await choose(id);
+    undoReview = automatic ? from : null;
+    redrawReviews();
+  }
+  function reviewCommands() {
+    const queue = reviewQueue();
+    const resume = queue.find(item => item.id === reviewPrefs("cursor"));
+    const cursor = resume ? [["resume-review", `Resume reviews · ${resume.title}`, () => openReview(resume.id)]] : [];
+    if (!queue.length) return [];
+    const local = reviewQueue(true);
+    const jump = (id, label, items) => [id, `${label} (${items.length}) · ${items[0].title}`,
+      () => openReview(items[0].id)];
+    return [...cursor, jump("oldest", "Oldest approval", queue),
+      ...(local.length ? [jump("local-review", "Project approval", local)] : [])];
+  }
   function approval(q, endpoint, target) {
     if (!q || modal.dataset.key === q.id) return;
+    rememberReview("cursor", sid);
     sheet(q.id, q.kind === "approve" ? "Approve this action?" : "Review checkpoint");
     const area = el("pre", q.text);
     const error = el("p");
@@ -168,18 +210,69 @@ export function startWorkspace() {
       const b = el("button", yes ? "Allow once" : "Decline", yes ? "primary" : "");
       b.disabled = yes && !q.whole;
       b.onclick = async () => {
-        b.disabled = true;
+        const from = sid;
+        for (const control of modal.querySelectorAll("button")) control.disabled = true;
         try {
           await api(endpoint,{id:q.id, yes});
-          if (modal.dataset.key === q.id) modal.close();
+          if (modal.dataset.key !== q.id || sid !== from) return;
+          modal.close();
           await refresh();
-        } catch (e) { error.textContent = e.message; b.disabled = yes && !q.whole; }
+          if (reviewPrefs("auto") === "yes" && from === sid) {
+            const next = reviewQueue(reviewPrefs("local") === "yes").find(s => s.id !== from && reviewPrefs("mute."+s.id) !== "yes");
+            if (next) await openReview(next.id, true);
+          }
+        } catch (e) {
+          if (!modal.open) return notice(e.message);
+          error.textContent = e.message;
+          for (const control of modal.querySelectorAll("button")) control.disabled = false;
+          actions.lastElementChild.disabled = !q.whole;
+        }
       };
       actions.append(b);
     }
-    modal.append(actions);
+    const navigation = el("div", null, "runtime-actions");
+    const controls = el("div", null, "review-options");
+    for (const [key, label] of [["auto", "Auto-advance"], ["mute."+sid, "Skip this chat on auto-advance"], ["local", "Only this repository"]]) {
+      const option = el("label");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = reviewPrefs(key) === "yes";
+      input.onchange = () => {
+        rememberReview(key, input.checked ? "yes" : "no");
+        drawQueue();
+      };
+      option.append(input, " " + label);
+      controls.append(option);
+    }
+    function drawQueue() {
+      if (navigation.contains(document.activeElement)) return;
+      const queue = reviewQueue(reviewPrefs("local") === "yes");
+      const index = queue.findIndex(s => s.id === sid);
+      navigation.replaceChildren();
+      if (undoReview) {
+        const undo = el("button", "Undo navigation");
+        undo.onclick = handle(async () => {
+          const previous = undoReview;
+          undoReview = null;
+          modal.close();
+          await choose(previous);
+        });
+        navigation.append(undo);
+      }
+      if (index < 0 || queue.length < 2) return;
+      for (const [label, delta] of [["Previous", -1], ["Next", 1]]) {
+        const item = queue[(index + delta + queue.length) % queue.length];
+        const button = el("button", `${label}${delta > 0 ? ` (${queue.length - 1} more)` : ""} · ${item.title}`);
+        button.onclick = handle(() => openReview(item.id));
+        navigation.append(button);
+      }
+    }
+    drawQueue();
+    redrawReviews = drawQueue;
+    modal.append(controls, navigation, actions);
     modal.oncancel = event => event.preventDefault();
   }
+  let redrawReviews = () => {};
   function renderSession(next) {
     if (state?.id !== next.id || !next.preview) pinMode(false);
     $("preview-pin").disabled = !next.preview;
@@ -712,6 +805,7 @@ export function startWorkspace() {
   let picker;
   function commands() {
     return [
+      ...reviewCommands(),
       ["ship","Deliver from a brief",() => {
         if (!sid || state?.id !== sid) return openPicker("ship");
         $("ship-form").reset();
@@ -779,7 +873,8 @@ export function startWorkspace() {
       });
       rows.push(row);
     }
-    for (const item of [...sessions, ...projects]) {
+    const ordered = [...sessions].sort((a,b) => Number(!!b.failed_delivery) - Number(!!a.failed_delivery));
+    for (const item of [...ordered, ...projects]) {
       const conversation = item.title != null;
       const title = conversation ? item.title : HW.projectName(item);
       const type = conversation ? "Conversation" : "Project";
