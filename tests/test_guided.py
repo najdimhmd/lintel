@@ -133,6 +133,10 @@ def test_dirty_repo_and_exploration_cannot_start(planner, tmp_path):
     file = ws / "work.txt"
     file.write_text("keep")
     d = complete(planner, folder=str(ws), path=guided.PATHS[1], kind="API")
+    assert "Uncommitted" in d["folder_issue"]
+    file.unlink()
+    assert "folder_issue" not in planner.request({"action": "get", "id": d["id"]})
+    file.write_text("keep")
     with pytest.raises(ValueError, match="Uncommitted"):
         start(planner, d)
     assert git(ws, "branch", "--show-current").stdout.strip() == "main"
@@ -392,3 +396,11 @@ def test_terminal_selects_two_types(monkeypatch, planner):
     cli.main(["plan"])
     d = planner.request({"action": "get", "id": planner.listing()[0]["id"]})
     assert d["answers"]["kind"] == "Website, API"
+
+def test_rewording_keeps_answers_and_removing_a_type_drops_its_example(planner):
+    d = complete(planner, kind=["API", "Website"], flow=guided.TYPES["Website"][2])
+    updated = change(planner, d, "answer", key="idea", value="A revised booking service")
+    assert updated["answers"] == {**d["answers"], "idea": "A revised booking service"}
+    revised = change(planner, updated, "answer", key="kind", value="API")
+    assert revised["next"] == "flow"
+    assert d["answers"]["flow"] in revised["removed"]["flow"]

@@ -86,7 +86,7 @@ def test_invalid_launch_never_creates_worktrees(tmp_path, repo, monkeypatch):  #
     for flags in (["--model", "unknown"], ["--tier", "one=economy"], ["--check-timeout", "0"],
                   ["--pause-after", "1"], ["--publish", "--draft", "--merge"]):
         assert main([*args, *flags]) == 1
-    assert not (tmp_path / "harness/deliveries").exists()
+    assert not (tmp_path / "lintel" / "deliveries").exists()
 
 
 def test_draft_receipt(tmp_path, monkeypatch):

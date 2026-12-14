@@ -132,7 +132,7 @@ def test_resume_reuses_passed_builds_and_merges(repo, tmp_path, monkeypatch, fai
                "test ! -f task-left || test ! -f task-right || test -f fix-2"]
     args = ["ship", "-w", str(repo)]
     assert main([*args, "--plan", str(plan), *options]) == 1
-    deliveries = tmp_path / "harness/deliveries"
+    deliveries = tmp_path / "lintel" / "deliveries"
     first, = deliveries.iterdir()
     resume = [*args, "--resume", str(first)]
     assert main(resume) == 0
@@ -223,7 +223,7 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # no
         studio.close()
         endpoint.shutdown()
         endpoint.server_close()
-    folder, = (tmp_path / "harness/deliveries").iterdir()
+    folder, = (tmp_path / "lintel" / "deliveries").iterdir()
     assert code == 0, [p.read_text()[-1500:] for p in folder.glob("*.log")]
     for name in ("first", "second", "combined", "third"):
         assert (folder / f"integrated/{name}.txt").read_text().strip() == name

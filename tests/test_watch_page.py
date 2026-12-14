@@ -1896,3 +1896,24 @@ def test_log_filter_keeps_the_open_record_and_real_repeats(monkeypatch, tmp_path
         out.command = JSON.parse(first.querySelector("pre").textContent).arguments.command;
     """)
     assert seen == {"ids": ["one", "two"], "kept": True, "command": "pytest -q"}
+
+
+@in_a_browser
+def test_parallel_command_survives_folder_error_and_retry(site, monkeypatch, tmp_path):
+    out = drive(monkeypatch, tmp_path / "drive", site, "/workspace", r"""
+    q("#jump").click();
+    button("#switch-results", /Start parallel builds/).click();
+    await until(() => q("#new-dialog").open);
+    const path = VALID_PATH;
+    q("#new-path").value = path + "/no-such-folder";
+    q("#new-form").requestSubmit();
+    out.visible = await until(() => q("#new-dialog").open && q("#new-error").offsetHeight > 0 &&
+      flat(q("#new-error")).includes("existing workspace"));
+    q("#new-path").value = path;
+    q("#new-form").requestSubmit();
+    q("#new-form").requestSubmit();
+    out.ready = await until(() => q("#options-dialog").open && q("#parallel-tools").open);
+    out.project = q("#mode").value;
+    out.clear = q("#new-error").hidden;
+""".replace("VALID_PATH", json.dumps(str(tmp_path))))
+    assert out == {"visible": True, "ready": True, "project": "project", "clear": True}

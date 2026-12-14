@@ -31,7 +31,19 @@ export function startWorkspace() {
   const client = new Harness();
   const api = (path,body) => client.request(path,body,token);
   const route = suffix => "/api/workspace/" + sid + (suffix || "");
-  function handle(fn) { return async event => { try { await fn(event); } catch (error) { notice(error.message); } }; }
+  function handle(fn) {
+    return async event => {
+      const dialog = event?.target?.closest?.("dialog");
+      const box = dialog?.querySelector("[data-form-error]");
+      if (box) box.hidden = true;
+      try { await fn(event); }
+      catch (error) {
+        if (!box || !dialog.open) return notice(error.message);
+        box.textContent = error.message;
+        box.hidden = false;
+      }
+    };
+  }
   async function copy(text) { await navigator.clipboard.writeText(text); notice("Copied to clipboard."); }
   const db = new Promise((resolve, reject) => {
     const opening = indexedDB.open("lintel-workspace", 1);
@@ -660,6 +672,7 @@ export function startWorkspace() {
     $("approval").value = $("execution").value === runtime.execution ? runtime.approval : "interactive";
   };
   function optionsForm() {
+    $("options-error").hidden = true;
     $("parallel-tools").hidden = !sid;
     $("parallel-tools").open = false;
     $("parallel-plan").value = "";
@@ -696,12 +709,12 @@ export function startWorkspace() {
     button.dataset.caption = button.querySelector("small").textContent;
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
   });
-  let deliverAfterCreate = false;
+  let afterCreate = "";
   function commands() {
     return [
       ["ship","Deliver from a brief",() => {
         if (!sid || state?.id !== sid) {
-          deliverAfterCreate = true;
+          afterCreate = "ship";
           return $("new-session").click();
         }
         $("ship-form").reset();
@@ -716,7 +729,10 @@ export function startWorkspace() {
       ["new","New conversation",() => $("new-session").click()],
       ["plan","Plan and launch a build",() => $("add-project").click()],
       ["parallel","Start parallel builds",() => {
-        if (!sid) return $("new-session").click();
+        if (!sid || state?.id !== sid) {
+          afterCreate = "parallel";
+          return $("new-session").click();
+        }
         $("options-button").click();
         $("mode").value = "project";
         $("mode").onchange();
@@ -817,7 +833,7 @@ export function startWorkspace() {
   window.addEventListener("preferences", preferences);
   const wizard = $("project-guide");
   const guideBody = $("guide-body"), guideActions = $("guide-actions");
-  let planDraft, pending = false;
+  let planDraft, draftTarget, pending = false;
   function guideButton(title, fn, cls) {
     const b = el("button", title, cls);
     b.type = "button";
@@ -899,6 +915,7 @@ export function startWorkspace() {
     }
   }
   async function guideLoad(id) {
+    draftTarget = "";
     planDraft = await guideApi(id ? "get" : "new", {id});
     guideQuestion();
   }
@@ -969,7 +986,7 @@ export function startWorkspace() {
       input.placeholder = q.custom ? "Or write your own…" : q.optional ? "Optional" : "Type your answer…";
       input.value = q.choices.includes(old) ? "" : old;
       if (!single) input.rows = q.custom ? 2 : 4;
-      const next = guideButton("Continue", () => save(input.value || (q.custom ? old : "")), "primary");
+      const next = guideButton("Continue", () => save(input.value || (q.choices.includes(old) ? old : "")), "primary");
       input.onkeydown = event => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); next.click(); }
       };
@@ -990,6 +1007,10 @@ export function startWorkspace() {
     const summary = el("section", null, "guide-summary");
     summary.append(el("strong", d.answers.idea), el("p", d.answers.folder),
       el("p", d.branch + " · " + d.engine.provider + " / " + d.engine.model));
+    if (d.folder_issue) {
+      summary.append(el("p", d.folder_issue, "guide-warning"),
+        guideButton("Change folder", () => guideQuestion("folder")));
+    }
     if (d.planning) summary.append(el("p", d.planning));
     if (d.status) summary.append(el("strong", "Build · " + d.status));
     guideBody.append(summary);
@@ -1059,7 +1080,7 @@ export function startWorkspace() {
     if (d.engine.ready && d.can_resume !== false && d.answers.path !== "Explore an idea") {
       const target = el("select");
       target.append(new Option("Docker · project container","docker"),new Option("Local · on this computer","local"));
-      target.value = d.execution || d.engine.execution;
+      target.value = draftTarget || d.execution || d.engine.execution;
       const label = el("label", "Build environment");
       const panel = el("p", "", "runtime-state");
       panel.role = "status";
@@ -1074,6 +1095,7 @@ export function startWorkspace() {
       guideActions.append(start);
       let stop;
       target.onchange = () => {
+        draftTarget = target.value;
         stop?.();
         const docker = target.value === "docker";
         access.textContent = target.value === d.engine.execution && d.engine.approval === "auto" ?
@@ -1095,17 +1117,37 @@ export function startWorkspace() {
     $("new-path").value = $("new-session").dataset.workspace || "";
     $("new-dialog").showModal();
   }; $("welcome-new").onclick = $("new-session").onclick;
-  $("new-dialog").addEventListener("close", () => { deliverAfterCreate = false; });
+  $("new-dialog").addEventListener("close", () => {
+    afterCreate = "";
+    $("new-error").hidden = true;
+  });
   $("new-form").onsubmit = handle(async event => {
     event.preventDefault();
-    const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value});
-    const ship = deliverAfterCreate;
-    $("new-dialog").close();
-    sessions.unshift(next);
-    await choose(next.id, true);
-    if (ship && sid === next.id) commands().find(([id]) => id === "ship")[2]();
+    const form = event.currentTarget, dialog = $("new-dialog");
+    if (form.hasAttribute("aria-busy")) return;
+    form.setAttribute("aria-busy", "true");
+    try {
+      const action = afterCreate;
+      const next = await api("/api/workspace", {workspace: $("new-path").value, title: $("new-title").value});
+      sessions.unshift(next);
+      if (!dialog.open) return;
+      dialog.close();
+      await choose(next.id, true);
+      if (action && sid === next.id) commands().find(([id]) => id === action)?.[2]();
+    } finally { form.removeAttribute("aria-busy"); }
   });
   $("options-button").onclick = () => runConfig.current().advanced();
+  function readOptions() {
+    const effort = options.provider === $("provider").value && options.model === $("model").value ? options.effort : "high";
+    const selected = {effort,execution: $("execution").value,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value.trim(), base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
+    if (selected.mode === "project") {
+      selected.learn_from = $("learn-from").value;
+      selected.review_rounds = Number($("review-rounds").value);
+      selected.visual_review = $("visual-review").checked;
+      selected.clear_brief = $("clear-brief").checked;
+    }
+    return selected;
+  }
   $("start-parallel").onclick = async () => {
     const button = $("start-parallel"), status = $("parallel-status");
     if (!sid || button.disabled || !$("options-form").reportValidity()) return;
@@ -1114,10 +1156,7 @@ export function startWorkspace() {
     try {
       const result = await api(route("/parallel"), {
         second:$("parallel-plan").value.trim(),
-        options:{mode:"project",plan:$("plan-file").value.trim(),budget:Number($("budget").value),
-          execution:$("execution").value,provider:$("provider").value,model:$("model").value,
-          approval:$("approval").value,base_url:$("endpoint").value,
-          review_rounds:Number($("review-rounds").value),visual_review:$("visual-review").checked}
+        options: readOptions()
       });
       location.assign("/?batch=" + encodeURIComponent(result.batch));
     } catch (error) { status.textContent = error.message; }
@@ -1134,15 +1173,8 @@ export function startWorkspace() {
       state.memory = saved.memory;
       memory.defaultValue = saved.memory;
     }
-    const effort = options.provider === $("provider").value && options.model === $("model").value ? options.effort : "high";
-    options = {effort,execution: $("execution").value,provider: $("provider").value, model: $("model").value, approval: $("approval").value, mode: $("mode").value, budget: $("budget").value ? Number($("budget").value) : null, plan: $("plan-file").value, base_url: $("endpoint").value, skills: Array.from($("skills").querySelectorAll("input:checked")).map(n => n.value)};
+    options = readOptions();
     saveOptions();
-    if (options.mode === "project") {
-      options.learn_from = $("learn-from").value;
-      options.review_rounds = Number($("review-rounds").value);
-      options.visual_review = $("visual-review").checked;
-      options.clear_brief = $("clear-brief").checked;
-    }
     if (options.provider === "local") setEndpoint(options.base_url);
     toggle(options.provider,true);
     runSummary(); requestId = uid(); await saveDraft(); $("options-dialog").close();

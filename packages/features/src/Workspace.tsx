@@ -10,6 +10,9 @@ import { hue, useKnownWorkspaces } from "./workspaces";
 function NewConversationPalette() {
   const known = useKnownWorkspaces();
   const currentFolder = chat.useValue()?.workspace;
+  const ordered = currentFolder
+    ? [...known].sort((a, b) => Number(b.path === currentFolder) - Number(a.path === currentFolder))
+    : known;
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -21,24 +24,21 @@ function NewConversationPalette() {
       if (!dialog.hasAttribute("open")) return;
       const preset = (document.getElementById("new-path") as HTMLInputElement).value;
       setQuery("");
-      const at = known.findIndex((w) => w.path === preset);
+      const at = ordered.findIndex((w) => w.path === preset);
       setIndex(at > 0 ? at : 0);
       requestAnimationFrame(() => input.current?.focus());
     });
     watcher.observe(dialog, { attributes: true, attributeFilter: ["open"] });
     return () => watcher.disconnect();
-  }, [known]);
-  const ordered = currentFolder
-    ? [...known].sort((a, b) => Number(b.path === currentFolder) - Number(a.path === currentFolder))
-    : known;
+  }, [known, currentFolder]);
   const term = query.trim().toLowerCase();
   const matches = ordered.filter(
     (w) => !term || (w.name + " " + w.path).toLowerCase().includes(term),
-  );
+  ).sort((a, b) => Number(b.path === query.trim()) - Number(a.path === query.trim()));
   const typedPath = /^(\/|~)/.test(query.trim()) && !known.some((w) => w.path === query.trim());
   const items = [
-    ...matches.map((w) => ({ path: w.path, name: w.name, detail: [w.path === currentFolder && "Current", w.path].filter(Boolean).join(" · ") })),
     ...(typedPath ? [{ path: query.trim(), name: "Use this folder", detail: query.trim() }] : []),
+    ...matches.map((w) => ({ path: w.path, name: w.name, detail: [w.path === currentFolder && "Current", w.path].filter(Boolean).join(" · ") })),
   ];
   const active = Math.min(index, Math.max(items.length - 1, 0));
   useEffect(() => {
@@ -53,6 +53,7 @@ function NewConversationPalette() {
     <div
       className="palette"
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.target !== input.current) return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           if (items.length) setIndex((active + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length);
@@ -90,6 +91,7 @@ function NewConversationPalette() {
           spellCheck={false}
         />
       </div>
+      <p id="new-error" data-form-error="" role="alert" hidden />
       <div className="palette-list" id="palette-list" role="listbox" ref={list} aria-label="Projects">
         {items.length > 0 && <p className="palette-heading">Projects</p>}
         {items.map((item, i) => (
@@ -682,6 +684,7 @@ function RunOptions() {
         <header>
           <h2 id="options-title">Run options</h2>
           <p className="hint" id="mode-detail"></p>
+          <p id="options-error" data-form-error="" role="alert" hidden />
         </header>
         <div className="option-body">
           <div className="option-grid">

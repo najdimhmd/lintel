@@ -80,6 +80,8 @@ def review(t, d):
     t.say("\n  " + d["plan"]["name"] + " · " + a["folder"])
     t.say("  " + d["branch"] + " · " + e["provider"] + " / " + e["model"])
     t.say("  " + d["policy"])
+    if d.get("folder_issue"):
+        t.say("  " + d["folder_issue"])
     if d.get("planning"):
         t.say("  " + d["planning"])
     t.say("\n" + d["plan"]["goal"])

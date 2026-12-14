@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from .. import runtime
 from ..media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
+from ..onboard import NAME
 from ..skills import CATALOG, select
 from .preview import Preview
 
@@ -377,7 +378,7 @@ class Studio:
 
         for model in (options["model"], economy):
             if model and lookup(model) is None:
-                raise ValueError(f"No built-in pricing for {model}. Use lintel ship with --rates.")
+                raise ValueError(f"No built-in pricing for {model}. Use {NAME} ship with --rates.")
         if options["mode"] != "task" or body.get("attachments"):
             raise ValueError("Delivery accepts a text brief only.")
         return self.submit(sid, body, shipping={"check": check, "economy": economy})

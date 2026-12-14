@@ -1317,3 +1317,5 @@ input:not([dir]),textarea:not([dir]) {direction:ltr;text-align:start}
 .delivery-history details a {display:inline-block;padding:10px 16px 0 0;color:var(--acc)}
 .delivery-task {padding:6px 0}
 .delivery-task code {margin-left:auto}
+
+dialog [data-form-error]:not([hidden]), .guide-warning { color: var(--bad); margin: 8px 14px; overflow-wrap: anywhere; }

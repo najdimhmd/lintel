@@ -12,6 +12,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from .onboard import NAME
+
 
 def _home() -> Path:
     return Path(os.getenv("XDG_STATE_HOME", "~/.local/state")).expanduser() / "lintel"
@@ -60,7 +62,7 @@ def morning(batch: Path) -> str:
                 lines.append(f"![Preview]({image.absolute().as_uri()})")
         if item["status"] not in {"finished", "queued", "running"}:
             lines.append("Inspect before resuming: " + shlex.join(
-                ["harness", "project", item["plan"], "-w", item["tree"]]))
+                [NAME, "project", item["plan"], "-w", item["tree"]]))
     lines.insert(1, f"Recorded API-equivalent: ${total:.4f}" + (" (partial)" if unknown else ""))
     return "\n".join(lines) + "\n"
 

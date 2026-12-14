@@ -17,6 +17,16 @@ from .project import ProjectError, git, load_plan, preflight
 from .watch.studio import ACTIVE, KEY, Studio, read_json, write_json
 
 
+def check_existing(path: Path) -> None:
+    if not path.is_dir() or not (path / ".git").exists():
+        raise ValueError("Choose the root of an existing Git repository.")
+    status = git(path, "status", "--porcelain", "--untracked-files=normal",
+                 env={"GIT_OPTIONAL_LOCKS": "0"})
+    if status.stdout.strip():
+        raise ValueError("Uncommitted work found. Choose a clean copy or commit or stash "
+                         "your changes before starting.")
+
+
 def prepare(path: Path, existing: bool, branch: str) -> None:
     if path.resolve() != path:
         raise ValueError("The folder changed since review. Choose it again.")
@@ -33,11 +43,7 @@ def prepare(path: Path, existing: bool, branch: str) -> None:
         git(path, "init", "-b", branch)
         git(path, "commit", "--allow-empty", "--no-gpg-sign", "-m", "chore: start project")
     else:
-        if not path.is_dir() or not (path / ".git").exists():
-            raise ValueError("Choose the root of an existing Git repository.")
-        if git(path, "status", "--porcelain", "--untracked-files=all").stdout.strip():
-            raise ValueError("Uncommitted work found. Choose a clean copy under Review & edit "
-                             "answers, or commit or stash your changes before starting.")
+        check_existing(path)
         preflight(path, allow_main=True, dirty_ok=False)
         git(path, "switch", "-c", branch)
 
@@ -165,18 +171,17 @@ class Planner:
         if d.get("follow") and key not in ("budget", "level", "folder", "follow"):
             d.pop("follow")
             a.pop("follow", None)
-        if key == "idea":
-            a.pop("kind", None)
         visible = {q["key"] for q in guided.questions(a, d.get("follow"))}
         for field in list(a):
             if field not in visible:
                 a.pop(field)
-        if key in ("path", "idea"):
+        if key == "path":
             a.pop("folder", None)
         changed_type = key == "kind" and guided.project_types(old)[0] != guided.project_types(a)[0]
-        if key == "idea" or changed_type:
+        removed = set(guided.project_types(old)) - set(guided.project_types(a))
+        if changed_type or any(a.get("flow") in guided.TYPES[k][2:] for k in removed):
             a.pop("flow", None)
-        if key in ("path", "idea", "folder") or changed_type:
+        if key in ("path", "folder") or changed_type:
             a.pop("stack", None)
         for q in fields:
             field = q["key"]
@@ -200,6 +205,11 @@ class Planner:
             result["can_resume"] = (state["status"] not in ACTIVE | {"detached", "completed"}
                                     and not state["queue"])
         if not missing:
+            if not d.get("session") and a["path"] == guided.PATHS[1]:
+                try:
+                    check_existing(Path(a["folder"]))
+                except (OSError, ProjectError, ValueError) as exc:
+                    result["folder_issue"] = str(exc)
             result["plan"] = guided.compile_plan(a, d.get("follow"))
             rounds, retries = guided.LEVELS[a["level"]]
             review = "1 review" if rounds == 1 else f"{rounds} reviews"
