@@ -137,7 +137,7 @@ export function attachmentTools({ el, handle, get, commit, notice }) {
       const preview = el("img");
       preview.src = `data:${file.type};base64,${file.data}`;
       preview.alt = file.name;
-      preview.style.cssText = "max-width:100%;max-height:25dvh";
+      preview.className = "attachment-preview";
       dialog.append(
         preview,
         el(

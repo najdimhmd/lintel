@@ -412,6 +412,10 @@ button:disabled {cursor:not-allowed;opacity:.5}
 .buildIndex {min-width:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
 .build-views {padding:8px 14px;font:13px/1.5 var(--sans);overflow-wrap:anywhere}
 .build-views summary {cursor:pointer;color:var(--ink)}
+@media (max-width: 760px) {
+  .build-views :is(summary,select,input,button,a) {min-height:44px}
+  .build-views summary {padding-block:12px}
+}
 .build-views>div {display:flex;align-items:end;flex-wrap:wrap;gap:10px;padding:12px 0}
 .build-views label {min-width:0;display:grid;gap:4px;flex:1 1 160px;color:var(--mut)}
 .build-views :is(select,input,button,a) {min-width:0;max-width:100%;padding:7px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit}
@@ -1431,6 +1435,7 @@ aside.thread-reference {position:fixed;inset:70px 12px auto auto;z-index:99;box-
 .stash-list {font:14px/1.5 var(--sans);margin-top:12px}
 .stash-list section {border-top:1px solid var(--line);padding:16px 0}
 .stash-list button {margin:4px 4px 4px 0}
+.attachment-preview {max-width:100%;max-height:25dvh}
 #attachment-list .attachment {flex-wrap:wrap;min-width:0;cursor:grab;font:12px var(--sans);overflow-wrap:anywhere}
 #attachment-list .attachment:focus-visible {outline:2px solid var(--acc);outline-offset:-2px}
 #attachment-list small {width:100%;color:var(--mut);font:12px/1.4 var(--sans)}
