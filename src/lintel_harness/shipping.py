@@ -151,6 +151,10 @@ def _resume(folder: Path, root: Path, base: str, tasks: list[dict],
         raise ValueError("resume requires the unchanged plan, check and visual options")
     if state["finished"]:
         raise ValueError("delivery already verified; inspect the existing integrated branch")
+    from .delivery_ops import outcome
+
+    if outcome(state) == "running":
+        raise ValueError("The delivery is still running.")
     if state["review_pr"]:
         from .shipping_github import reviews
 
@@ -268,6 +272,7 @@ class Delivery:
         from .worktree_setup import inspect_base, prepare
 
         state = self.progress
+        integration_lock = None
         state.setdefault("head", base)
         state.setdefault("built", {})
         state.setdefault("merged", [])
@@ -341,6 +346,19 @@ class Delivery:
                 state["merged"].append(task["id"])
                 state["head"] = _head(self.tree)
                 self.save()
+            if setup := state.get("setup"):
+                info = inspect_base(self.root, state["head"], 1)
+                if integration_lock != info["lock"]:
+                    if integration_lock is not None and setup["artifact"]:
+                        artifact = self.tree / setup["artifact"]
+                        if artifact.is_symlink() or git(self.tree, "check-ignore", "-q", "--",
+                                                       artifact.name+"/", check=False).returncode:
+                            raise ValueError("Integration setup artifact is no longer ignored.")
+                        if artifact.exists():
+                            artifact.rename(self.folder / f"previous-setup-{index}")
+                    prepare(self.folder, self.root, [(None, self.tree, "integrated", None)],
+                            setup, info)
+                    integration_lock = info["lock"]
             problem = self.verify(f"wave-{index}")
             if problem:
                 self.repair(f"fix-{index}", problem)

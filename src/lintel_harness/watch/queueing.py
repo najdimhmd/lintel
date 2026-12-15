@@ -48,6 +48,12 @@ def dispatch(state):
     return None
 
 
+def redirect(state, old, new):
+    for child in state["messages"]:
+        if child["id"] in state["queue"] and child.get("requires") == old:
+            child["requires"] = new
+
+
 def change(state, body):
     key, action = body.get("run"), body.get("action")
     queue = state["queue"]
@@ -61,13 +67,12 @@ def change(state, body):
                 or len(state["messages"]) >= 200 or not row.get("options")):
             raise ValueError("This request cannot be retried.")
         retry = {k: row[k] for k in ("text", "options", "attachments", "guided", "shipping",
-                                    "queued_branch", "feedback", "retry_final") if k in row}
+                                    "queued_branch", "feedback", "retry_final", "ceiling",
+                                    "continuation", "replay_brief") if k in row}
         retry.update(id=uuid.uuid4().hex, role="user", status="queued", time=time.time())
         row["retried_as"] = retry["id"]
         state["messages"].append(retry)
-        for child in queue:
-            if rows[child].get("requires") == key:
-                rows[child]["requires"] = retry["id"]
+        redirect(state, key, retry["id"])
         queue.insert(row.get("queue_position", 0), retry["id"])
     elif key not in queue:
         raise ValueError("This request is no longer queued.")

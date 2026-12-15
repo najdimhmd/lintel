@@ -75,7 +75,7 @@ class Planner:
         self.studio = studio
         self.root = studio.base.parent / (studio.base.name + "-plans")
 
-    def check_resume(self, state: dict, plan: Path) -> None:
+    def check_resume(self, state: dict, plan: Path) -> float | None:
         key = plan.parent.name
         if (not KEY.fullmatch(key) or plan != self.root.resolve() / key / "plan.json"
                 or plan.resolve() != plan):
@@ -90,6 +90,8 @@ class Planner:
             raise ValueError("Plan or folder changed. Check it before retrying.")
         if git(ws, "branch", "--show-current").stdout.strip() != view["branch"]:
             raise ValueError("Switch back to " + view["branch"] + " before continuing.")
+        limit = draft["answers"]["budget"]
+        return None if limit == "No limit" else float(limit)
 
     def listing(self) -> list[dict]:
         rows = []

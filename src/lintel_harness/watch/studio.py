@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import contextlib
 import hashlib
 import json
@@ -158,6 +159,10 @@ class Studio:
             return state
 
     def save(self, state: dict) -> None:
+        if state["status"] in ACTIVE and state["id"] in self.workers:
+            state["worker_pid"] = os.getpid()
+        else:
+            state.pop("worker_pid", None)
         state["updated"] = time.time()
         if len(json.dumps(state).encode()) > 7_500_000:
             raise ValueError("conversation is full; start a new one")
@@ -551,6 +556,7 @@ class Studio:
                 message["attachments"] = continuation["attachments"]
                 if options["mode"] == "project":
                     self.prepare_resume(message, continuation)
+                queueing.redirect(state, continuation["id"], request)
                 state["queue"].insert(0, request)
             else:
                 message["queued_branch"] = queueing.branch(state["workspace"])
@@ -658,7 +664,7 @@ class Studio:
                 raise ValueError("this workspace already has a running conversation")
 
     def detached(self, state: dict) -> bool:
-        pid = state.get("pid")
+        pid = state.get("pid") or state.get("worker_pid")
         if state["id"] in self.workers or not isinstance(pid, int) or pid <= 0:
             return False
         try:
@@ -671,8 +677,28 @@ class Studio:
         with self.lock:
             state = self.session(sid)
             queueing.change(state, body)
+            if body.get("action") == "retry":
+                retry = state["messages"][-1]
+                retry["options"] = dict(retry["options"])
+                self.refresh_access(state, retry)
             self.save(state)
             return state
+
+    def refresh_access(self, state, message):
+        options = message["options"]
+        if options.get("approval") == "auto":
+            options["approval"] = runtime.approval(options.get("execution", "local"))
+        if message.get("shipping") and options.get("approval") != "auto":
+            raise ValueError("Confirm local automatic execution again before delivery.")
+        if message.get("guided"):
+            self.refresh_plan(state, options)
+
+    def refresh_plan(self, state, options):
+        plan = Path(options["plan"])
+        if not plan.is_relative_to(Path(state["workspace"])):
+            from ..planner import Planner
+
+            options["budget"] = Planner(self).check_resume(state, plan)
 
     def start(self, sid: str) -> None:
         if sid in self.workers:
@@ -816,6 +842,9 @@ class Studio:
                     state.update(status="running", current=key)
                     message["status"] = "running"
                     self.save(state)
+                    if message.get("continuation") or any(
+                            m.get("retried_as") == key for m in state["messages"]):
+                        self.refresh_access(state, message)
                     args, run = self.command(state, message)
                     console = self.folder(sid) / (key + ".log")
                     env = dict(os.environ, LINTEL_WORKSPACE_WORKER="1")
@@ -847,7 +876,15 @@ class Studio:
                             state["delivery_id"] = match[1]
                             from ..parallel import _home
 
-                            stages = _home() / "deliveries" / match[1] / "setup.jsonl"
+                            delivery = _home() / "deliveries" / match[1]
+                            result["cost_complete"] = False
+                            progress = read_json(delivery / "progress.json")
+                            if (not delivery.is_symlink()
+                                    and progress.get("root") == state["workspace"]):
+                                from ..delivery_ops import route_cost
+
+                                result.update(route_cost(delivery))
+                            stages = delivery / "setup.jsonl"
                             if code and stages.is_file() and not stages.is_symlink():
                                 message["setup_failed"] = any(
                                     '"status": "failed"' in line
@@ -1105,18 +1142,18 @@ class Studio:
             if sid in self.workers or state["status"] in ACTIVE | {"detached"}:
                 raise ValueError("Wait for the current run to finish first.")
             if not body.get("run") and state["queue"] and not control:
-                first = next(m for m in state["messages"] if m["id"] == state["queue"][0])
-                runtime.require(first["options"].get("execution", "local"))
+                key = queueing.dispatch(copy.deepcopy(state))
+                if key:
+                    first = next(m for m in state["messages"] if m["id"] == key)
+                    runtime.require(first["options"].get("execution", "local"))
                 self.start(sid)
                 return self.session(sid)
             if not control or control["action"] != "resume" or body.get("run") != control["run"]:
                 raise ValueError("This run cannot be resumed. Refresh the conversation.")
             options = self.feedback_options(original)
             guided = Path(options["plan"]) if original.get("guided") else None
-            if guided and not guided.is_relative_to(Path(state["workspace"])):
-                from ..planner import Planner
-
-                Planner(self).check_resume(state, guided)
+            if guided:
+                self.refresh_plan(state, options)
             if control["review"]:
                 if body.get("extra_review") is not True:
                     raise ValueError("Approve one additional independent review to continue.")
@@ -1124,7 +1161,7 @@ class Studio:
             return self.submit(sid, {"prompt": original["text"], "options": options,
                                      "request_id": request}, guided=guided, continuation=original)
 
-    def cancel(self, sid: str) -> dict:
+    def cancel(self, sid: str, *, preserve_queue=False) -> dict:
         with self.lock:
             state = self.session(sid)
             if state["status"] == "detached":
@@ -1136,10 +1173,11 @@ class Studio:
                 (self.folder(sid) / "question.json").unlink(missing_ok=True)
             if state["queue"] and sid not in self.workers:
                 state["status"] = "stopped"
-            state["queue"] = []
-            for message in state["messages"]:
-                if message.get("status") == "queued":
-                    message["status"] = "cancelled"
+            if not preserve_queue:
+                state["queue"] = []
+                for message in state["messages"]:
+                    if message.get("status") == "queued":
+                        message["status"] = "cancelled"
             process = self.processes.get(sid)
             if process and process.poll() is None:
                 state["status"] = "stopping"
@@ -1254,7 +1292,7 @@ class Studio:
                 if state["status"] in {"pausing", "stopping"}:
                     continue
                 if not self.control(state):
-                    self.cancel(sid)
+                    self.cancel(sid, preserve_queue=True)
                     continue
                 with contextlib.suppress(ValueError):
                     self.pause(sid, {"run": state["current"]})

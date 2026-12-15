@@ -125,8 +125,15 @@ def inspect(base, session, selected=None):
             generated = bool(GENERATED.search(name))
             risk = ("High" if SENSITIVE.search(name) or plus+minus >= 400 or not blob else
                     "Low" if generated or plus+minus < 20 else "Medium")
+            review = blob or "absent:"+revision
+            if blob:
+                mode = (root / name).lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    review = "link:"+blob
+                elif mode & stat.S_IXUSR:
+                    review = "executable:"+blob
             row = dict(path=name, origin=origin, added=plus, removed=minus, blob=blob,
-                       review=blob or "absent:"+revision, generated=generated, risk=risk,
+                       review=review, generated=generated, risk=risk,
                        binary=binary or added == "-", untracked=untracked,
                        owners=sorted(owners.get(name, set()) | owners.get(origin, set())))
             if selected is not None:

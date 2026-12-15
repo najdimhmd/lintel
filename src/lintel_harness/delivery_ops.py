@@ -1,5 +1,6 @@
 """Offline delivery discovery and reports from local checkpoints."""
 import json
+import math
 import os
 import re
 import sys
@@ -77,6 +78,21 @@ def list_deliveries(a):
     except (OSError, ValueError) as exc:
         print(f"deliveries: {exc}", file=sys.stderr)
         return 1
+
+
+def route_cost(folder):
+    path = folder / "routes.json"
+    try:
+        if path.is_symlink() or path.stat().st_size > 8_000_000:
+            return {"cost_complete": False}
+        routes = json.loads(path.read_text())
+        if not isinstance(routes, list) or not routes:
+            return {"cost_complete": False}
+        costs = [r.get("cost") for r in routes if isinstance(r, dict)]
+        known = [v for v in costs if type(v) in (int, float) and math.isfinite(v) and v >= 0]
+        return dict(cost_usd=round(sum(known), 6), cost_complete=len(known) == len(routes))
+    except (OSError, ValueError, OverflowError):
+        return {"cost_complete": False}
 
 
 def report(folder, state):

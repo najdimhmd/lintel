@@ -19,6 +19,10 @@ LOCKS = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.loc
          "poetry.lock", "Cargo.lock", "go.sum", "requirements.txt", "Gemfile.lock"}
 
 
+SETUP_INPUTS = {"package.json", "pyproject.toml", "setup.py", "setup.cfg", "Makefile",
+                "Cargo.toml", "go.mod", "Gemfile", ".npmrc", ".python-version", ".nvmrc"}
+
+
 def recipe(raw):
     if not isinstance(raw, dict):
         raise ValueError("Invalid setup recipe.")
@@ -48,7 +52,7 @@ def inspect_base(root, oid, copies):
     if not isinstance(oid, str) or not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", oid):
         raise ValueError("Select a base commit.")
     output = git(root, "ls-tree", "-rlz", oid).stdout
-    size, modules, locks = 0, [], []
+    size, modules, locks, inputs = 0, [], [], []
     for entry in output.split("\0"):
         if not entry:
             continue
@@ -56,15 +60,19 @@ def inspect_base(root, oid, copies):
         mode, _, digest, length = meta.split()
         if mode == "160000":
             modules.append(name)
+            inputs.append((name, digest))
         else:
             size += max(1, (int(length)+4095)//4096)*4096
             if Path(name).name in LOCKS:
                 locks.append((name, digest))
+            elif (Path(name).name in SETUP_INPUTS or name.endswith((".sh", ".bash"))
+                  or name.startswith(("scripts/", "setup/")) or mode == "100755"):
+                inputs.append((name, mode, digest))
     home = _home()
     while not home.exists():
         home = home.parent
     return dict(bytes=size*copies, copies=copies, free=shutil.disk_usage(home).free,
-                modules=modules, lock=hashlib.sha256(json.dumps(locks).encode()).hexdigest()
+                modules=modules, lock=hashlib.sha256(json.dumps(locks+inputs).encode()).hexdigest()
                 if locks else "")
 
 
