@@ -10,7 +10,7 @@ import shutil
 import textwrap
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parent.parent / "src" / "lintel" / "eval" / "tasks"
+OUT = Path(__file__).resolve().parent.parent / "src/lintel_harness/eval/tasks"
 UNITTEST = "python3 -m unittest discover -s tests_hidden -t . -q"
 
 

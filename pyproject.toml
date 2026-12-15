@@ -39,7 +39,7 @@ harbor = ["harbor>=0.6,<0.7"]
 [project.urls]
 Repository = "https://github.com/najdimhmd/lintel"
 Issues = "https://github.com/najdimhmd/lintel/issues"
-Changelog = "https://github.com/najdimhmd/lintel/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/najdimhmd/lintel/blob/master/CHANGELOG.md"
 
 [project.scripts]
 lintel = "lintel_harness.cli:main"

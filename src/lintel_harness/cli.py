@@ -606,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from .continuity import continuity
     from .delivery_ops import inspect_delivery, list_deliveries
-    from .parallel import cmd_parallel, cmd_report
+    from .parallel import cmd_parallel, cmd_report as cmd_morning
     from .shipping import cmd_ship
 
     runs = sub.add_parser("deliveries", help="list recent delivery runs")
@@ -678,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = sub.add_parser("morning", help="summarize a batch (defaults to the latest)")
     report.add_argument("batch", nargs="?", type=Path)
-    report.set_defaults(fn=cmd_report)
+    report.set_defaults(fn=cmd_morning)
     parallel = sub.add_parser("parallel", aliases=["autopilot"],
                               help="build independent plans in separate Git worktrees")
     parallel.add_argument("plans", nargs="+", type=Path)

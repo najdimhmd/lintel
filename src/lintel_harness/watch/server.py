@@ -1,4 +1,4 @@
-"""The watch page's local web server: read-only JSON routes, static files, and one answer route."""
+"""Local web server for the build monitor and interactive Workspace."""
 
 from __future__ import annotations
 

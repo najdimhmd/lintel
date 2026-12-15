@@ -1,4 +1,4 @@
-"""What the watch page shows, read from the folders `lintel project` writes. It writes nothing."""
+"""Read project state for the build monitor and write checkpoint answers."""
 
 from __future__ import annotations
 

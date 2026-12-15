@@ -19,7 +19,7 @@ _KILL_TAGGED = ("for p in /proc/[0-9]*; do if tr '\\0' '\\n' < \"$p/environ\" 2>
                 " fi; done")
 
 
-# no setuid gain and no fork bomb; LINTEL_DOCKER_OPTS, when set, is used in place of these
+# Project containers always use these flags. Evaluation containers can override them.
 HARDENING = ["--security-opt", "no-new-privileges", "--pids-limit", "4096"]
 
 

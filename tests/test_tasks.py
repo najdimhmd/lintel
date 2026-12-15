@@ -1,19 +1,45 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from oracles import ORACLES
 
+from lintel_harness.cli import main
 from lintel_harness.config import HarnessConfig, ModelConfig
 from lintel_harness.eval.report import build_report
 from lintel_harness.eval.runner import prepare_workspace, run_suite
 from lintel_harness.eval.verifier import verify
-from lintel_harness.eval.tasks import load_tasks
+from lintel_harness.eval.tasks import BUILTIN, load_tasks
 from lintel_harness.providers.scripted import ScriptedProvider, call, say
 
 TASKS = load_tasks()
+
+
+def test_task_generator_writes_the_packaged_suite(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = shutil.copy(Path(__file__).resolve().parents[1] / "scripts/build_tasks.py", scripts)
+    subprocess.run([sys.executable, script], cwd=tmp_path, check=True)
+    suite = tmp_path / "src" / BUILTIN.parent.parent.name / "eval" / "tasks"
+    assert {t.id for t in load_tasks(suite)} == set(ORACLES)
+    for file in suite.rglob("*"):
+        if file.is_file():
+            assert file.read_bytes() == (BUILTIN / file.relative_to(suite)).read_bytes()
+
+
+def test_report_cli_uses_eval_results_and_baseline(tmp_path, capsys):
+    rows = [dict(task="one", model="demo", kind="swe", setting=setting, success=True,
+                 stop_reason="done") for setting in ("T2/32k", "T2/32k/no-plan")]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert main(["report", str(tmp_path), "--baseline", "T2/32k"]) == 0
+    assert (tmp_path / "report.md").read_text() == capsys.readouterr().out
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["demo|swe"]["T2/32k/no-plan"]["tests"][0]["vs"] == "T2/32k"
 
 
 def test_suite_has_both_kinds():
