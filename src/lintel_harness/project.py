@@ -2438,7 +2438,12 @@ class Project:
         failed = None
         try:
             self._save()
+            from .impact import impact
+
             ask = compose_review_prompt(self.plan, m, i, base, stat, self.owner_rules)
+            with contextlib.suppress(OSError, ProjectError, ValueError):
+                if hints := impact(self.ws, base, tree):
+                    ask += "\n\n" + hints
             if m.criteria and self.require_clean_review:
                 ask += ('\n\nTo approve, run the relevant tests with bash during this review. '
                         'Include a "criteria" object in the same verdict JSON with one entry per '
