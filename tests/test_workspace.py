@@ -23,6 +23,33 @@ def request(text="Check the workspace", **options):
             "options": {"provider": "scripted", "model": "scripted", **options}}
 
 
+def test_spend_ledger_prices_cache_and_keeps_unknown_calls(tmp_path):
+    from lintel_harness.watch.spend import estimate, ledger
+
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(tmp_path)})
+    task = uuid.uuid4().hex
+    folder = studio.folder(state["id"]) / "runs" / task
+    folder.mkdir(parents=True)
+    state["messages"].append(dict(id=task, role="user", time=10, status="completed",
+                                  options=dict(model="demo", provider="test"),
+                                  result=dict(cost_usd=.03, pricing=dict(
+                                      rates=dict(input=10, output=20)))))
+    studio.save(state)
+    events = [dict(type="model_call", turn=i+1, time=11+i, cost_usd=cost,
+                   text="private", quota_reset=1000, usage=dict(input_tokens=100, cache_read=500))
+              for i, cost in enumerate([.03, 0, None])]
+    (folder / "events.jsonl").write_text("".join(json.dumps(e)+"\n" for e in events))
+    report = ledger(studio, state["id"])
+    assert [r["cost"] for r in report["rows"]] == [.03, 0, None]
+    assert report["rows"][0]["savings"] == pytest.approx(.0045)
+    assert report["rows"][0]["input"] == .001
+    assert report["quotas"]["test"] == dict(reset=1000, time=13)
+    assert "private" not in json.dumps(report)
+    assert estimate(state["messages"], "demo") == .03
+    assert estimate(state["messages"], "other") is None
+
+
 def wait_for(studio, sid):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -52,6 +79,87 @@ def test_workspace_launches_cli_and_repeated_message_does_not_spend_twice(tmp_pa
         assert studio.events(state["id"], body["request_id"], events["offset"])["events"] == []
     finally:
         studio.close()
+
+
+def test_context_reserve_and_pinned_memory_survive_history_trim(tmp_path):
+    studio = Studio(tmp_path / "projects")
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    studio.memory(sid, {"text": "Keep the public API", "previous": ""})
+    with pytest.raises(ValueError, match="1,024"):
+        studio.options({"context_window": 4096, "output_reserve": 4095})
+    state = studio.session(sid)
+    state["messages"] = [dict(role="user", id=uuid.uuid4().hex, status="completed",
+                              text=f"old-{i:02}") for i in range(14)]
+    studio.save(state)
+    body = request("Check it", context_window=32000, output_reserve=4096)
+    studio.submit(sid, body)
+    result = wait_for(studio, sid)
+    assert result["status"] == "completed"
+    text = (studio.folder(sid) / (body["request_id"]+".txt")).read_text()
+    assert "Keep the public API" in text and "old-01" not in text and "old-02" in text
+    assert result["messages"][-2]["options"]["output_reserve"] == 4096
+
+
+def test_queue_dispatch_and_dependency_guards(tmp_path, monkeypatch):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", "-b", "initial", str(tmp_path)], check=True)
+    studio = Studio(tmp_path / "projects")
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(studio, "start", lambda _: None)
+        for text in ("first", "second", "third", "last"):
+            studio.submit(sid, request(text))
+    first, second, third, last = studio.session(sid)["queue"]
+
+    def change(key, action, value=None):
+        return studio.manage_queue(sid, dict(run=key, action=action, value=value))
+
+    change(second, "requires", first)
+    change(third, "requires", second)
+    with pytest.raises(ValueError, match="cycle"):
+        change(first, "requires", third)
+    change(last, "front")
+    change(last, "edit", "edited")
+    change(first, "hold")
+    subprocess.run(["git", "-C", str(tmp_path), "switch", "-c", "different"], check=True)
+    studio.start(sid)
+    waiting = wait_for(studio, sid)
+    assert waiting["status"] == "waiting" and waiting["queue"][0] == last
+    assert waiting["messages"][-1]["branch_change"] == "different"
+    with pytest.raises(ValueError, match="Branch changed"):
+        change(last, "confirm", "wrong")
+    change(last, "confirm", "different")
+    studio.start(sid)
+    done = wait_for(studio, sid)
+    assert done["queue"] == [first, second, third]
+    assert done["messages"][3]["duration"] > 0
+    assert "edited" in (studio.folder(sid) / (last+".txt")).read_text()
+    assert not change(first, "discard")["queue"]
+
+
+def test_retry_position_and_expiration(tmp_path, monkeypatch):
+    studio = Studio(tmp_path / "projects")
+    sid = studio.create({"workspace": str(tmp_path)})["id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(studio, "start", lambda _: None)
+        for text in ("first", "failed", "last"):
+            studio.submit(sid, request(text))
+    state = studio.session(sid)
+    key = state["queue"].pop(1)
+    state["messages"][1].update(status="failed", queue_position=1)
+    studio.save(state)
+    changed = studio.manage_queue(sid, dict(run=key, action="retry"))
+    retry = changed["messages"][-1]["id"]
+    assert changed["queue"][1] == retry
+    with pytest.raises(ValueError, match="cannot be retried"):
+        studio.manage_queue(sid, dict(run=key, action="retry"))
+    changed["messages"][-1]["expires"] = time.time()-1
+    studio.save(changed)
+    studio.start(sid)
+    result = wait_for(studio, sid)
+    assert result["messages"][3]["status"] == "expired"
+    assert not (studio.folder(sid) / (retry+".txt")).exists()
 
 
 def test_workspace_queues_in_order_and_carries_forward_completed_context(tmp_path, monkeypatch):

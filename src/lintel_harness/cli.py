@@ -174,6 +174,7 @@ def add_harness_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--action-space", default="full", choices=["full", "bash"])
     p.add_argument("--max-steps", type=int, default=300)
     p.add_argument("--max-output-tokens", type=int, default=16_384)
+    p.add_argument("--output-reserve", type=int, help="Context tokens reserved for output")
     p.add_argument("--approval", default=None, choices=[a.value for a in Approval],
                    help="auto approves 'ask' actions, the deny-list still "
                         "applies; interactive asks you first; deny refuses them")
@@ -195,6 +196,7 @@ def harness_config(a: argparse.Namespace, window: str = "128k") -> HarnessConfig
     return HarnessConfig(
         skills=tuple(getattr(a, "skill", ())),
         tier=a.tier, context_window=parse_window(a.context_window or window),
+        output_reserve=getattr(a, "output_reserve", None),
         planning=not a.no_planning,
         action_space=a.action_space, max_steps=a.max_steps, max_output_tokens=a.max_output_tokens,
         approval=approval, diagnostics=not a.no_diagnostics, web_fetch=not a.no_web_fetch,
@@ -635,6 +637,8 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--issue", type=int)
     source.add_argument("--review-pr", type=int)
     ship.add_argument("-w", "--workspace", type=Path, default=Path("."))
+    ship.add_argument("--base-ref", help="Full branch or annotated tag ref to deliver from")
+    ship.add_argument("--base-oid", help="Expected base commit for --base-ref")
     ship.add_argument("--save-plan", type=Path)
     ship.add_argument("--graph", type=Path, help="write a Mermaid dependency graph")
     ship.add_argument("--target", action="append", default=[], help="task and its prerequisites")
@@ -654,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     ship.add_argument("--check", help="full verification command")
     ship.add_argument("--max-cost", type=usd, help="USD threshold per build or repair")
     ship.add_argument("--jobs", type=int, default=2)
+    ship.add_argument("--setup-file", type=Path, help="Local JSON worktree setup recipe")
     visual = ship.add_mutually_exclusive_group()
     visual.add_argument("--preview", help="command writing PNGs to $LINTEL_PREVIEW_DIR")
     visual.add_argument("--site", help="static HTML file to screenshot at mobile and desktop sizes")

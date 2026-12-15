@@ -217,6 +217,14 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     raise ValueError("expected a JSON object")
                 if len(parts) == 2:
                     result = studio.create(body)
+                elif parts == ["api", "workspace", "worktrees"]:
+                    from ..worktrees import manage
+
+                    result = manage(body)
+                elif parts == ["api", "workspace", "recover"]:
+                    from ..recovery import recover
+
+                    result = recover(body)
                 elif parts == ["api", "workspace", "models"]:
                     result = catalog.discover(body)
                 elif parts == ["api", "workspace", "folders"]:
@@ -229,6 +237,27 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                         folder = Path(name).expanduser()
                         result[name] = {"exists": folder.is_dir(),
                                         "worktree": (folder / ".git").is_file()}
+                elif parts == ["api", "workspace", "draft-check"]:
+                    from ..project import redact
+
+                    text = body.get("text")
+                    if not isinstance(text, str) or len(text) > 100_000:
+                        raise ValueError("Expected a draft of at most 100,000 characters.")
+                    if body.get("target"):
+                        root = Path(studio.session(body["target"])["workspace"]).resolve()
+                        refs = re.findall(r"(?:^|\s)@`([^`]+)`|(?:^|\s)@([^\s`]+)", text)
+                        missing = []
+                        for quoted, plain in refs:
+                            name = quoted or plain
+                            path = (root / name).resolve()
+                            if not path.is_relative_to(root) or not path.is_file():
+                                missing.append(name)
+                        result = {"missing": missing, "checked": len(refs)}
+                    else:
+                        clean = re.sub(r"(?i)\b(password|token|api[_-]?key|secret)\s*[:=]\s*\S+",
+                                       r"\1=[hidden]", redact(text))
+                        result = {"text": re.sub(r"(?<!\w)/(?:Users|home|private|tmp)/\S+",
+                                                 "[local path]", clean)}
                 elif parts == ["api", "workspace", "wizard"]:
                     from ..planner import Planner
 
@@ -239,6 +268,8 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = studio.feedback(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "answer":
                     result = studio.answer(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "queue":
+                    result = studio.manage_queue(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "messages":
                     result = studio.submit(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "update":
@@ -247,6 +278,27 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     result = {"memory": studio.memory(parts[2], body)}
                 elif len(parts) == 4 and parts[3] == "parallel":
                     result = studio.parallel(parts[2], body)
+                elif len(parts) == 4 and parts[3] == "setup-preview":
+                    from ..project import ProjectError
+                    from ..worktree_setup import inspect_base
+
+                    try:
+                        result = inspect_base(Path(studio.session(parts[2])["workspace"]),
+                                              body.get("oid"), 2)
+                    except ProjectError as exc:
+                        raise ValueError("Cannot estimate checkout. Refresh branches.") from exc
+                elif len(parts) == 4 and parts[3] == "branches":
+                    from ..branches import catalog as branch_catalog
+
+                    if "create" in body:
+                        with studio.lock:
+                            session = studio.session(parts[2])
+                            if session["status"] not in {"idle", "completed", "failed", "stopped"}:
+                                raise ValueError("Stop active work before creating a branch.")
+                            studio.available(session)
+                            result = branch_catalog(session["workspace"], body)
+                    else:
+                        result = branch_catalog(studio.session(parts[2])["workspace"], body)
                 elif len(parts) == 4 and parts[3] == "ship":
                     result = studio.ship(parts[2], body)
                 elif len(parts) == 4 and parts[3] == "delete":
@@ -324,15 +376,23 @@ def make_handler(base: Path, dev: bool = False, allowed: tuple[str, ...] = (),
                     if status := studio.runtime_status(session):
                         session["runtime_status"] = status
                     if question := studio.question(session):
-                        session["asking"] = question
+                        from .studio import approval_stamp
+
+                        session["asking"] = {**question, "stamp": approval_stamp(question)}
                     if query.get("format") == ["markdown"]:
                         for message in session["messages"]:
                             text = message.get("text", "")
                             if 0 < len(text) <= 50_000:
                                 message["formatted"] = format_message(text)
                     self._json(session)
+                elif len(parts) == 4 and parts[3] == "spend":
+                    from .spend import ledger
+
+                    self._json(ledger(studio, parts[2]))
+                elif len(parts) == 4 and parts[3] == "thread-preview":
+                    self._json(studio.thread_preview(parts[2], query.get("masked") == ["1"]))
                 elif len(parts) == 4 and parts[3] == "changes":
-                    self._json(studio.changes(parts[2]))
+                    self._json(studio.changes(parts[2], query.get("file", [None])[0]))
                 elif len(parts) == 5 and parts[3] == "events":
                     self._json(studio.events(parts[2], parts[4],
                                             _whole(query.get("after", [""])[0]) or 0))

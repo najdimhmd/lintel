@@ -11,6 +11,7 @@ export function live<T>(initial: T) {
     };
   }
   return {
+    subscribe,
     current: () => value,
     publish(next: T) {
       if (Object.is(value, next)) return;

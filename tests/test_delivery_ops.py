@@ -31,11 +31,21 @@ def test_target_graph_and_budget_estimate(tmp_path, repo, capsys):  # noqa: F811
 
 def test_pause_inspect_resume_export(tmp_path, repo, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    (repo / ".gitignore").write_text("deps/\n")
+    (repo / "requirements.txt").write_text("example==1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Lock dependencies")
+    setup = tmp_path / "setup.json"
+    setup.write_text(json.dumps(dict(
+        artifact="deps", retries=1, tools="git>=2",
+        install="if ! test -d deps; then mkdir deps; exit 1; fi; echo ready > deps/status")))
     plan = tmp_path / "tasks.json"
     plan.write_text(json.dumps([milestone("first"), milestone("second", "first")]))
     calls = []
 
     def build(self, task, tree, label, model):
+        assert (tree / "deps/status").read_text() == "ready\n"
+        (tree / "deps/status").write_text("private edit\n")
         calls.append((label, model))
         (self.folder / f"{label}.log").write_text("one\ntwo\nthree\n")
         (tree / label).write_bytes(b"\0\xff\xaa")
@@ -48,10 +58,14 @@ def test_pause_inspect_resume_export(tmp_path, repo, monkeypatch, capsys):  # no
     args = ["ship", "-w", str(repo), "--execute", "--yes", "--max-cost", "1", "--check",
             "test -f task-first", "--model", "claude-sonnet-5-5", "--economy-model",
             "claude-haiku-5-5"]
-    assert main([*args, "--plan", str(plan), "--tier", "first=primary", "--pause-after",
+    assert main([*args, "--plan", str(plan), "--setup-file", str(setup),
+                 "--tier", "first=primary", "--pause-after",
                  "1", "--publish", "--draft"]) == 2
     assert calls == [("task-first", "claude-sonnet-5-5")]
     first = resolve_delivery("latest")
+    assert "attempt 2" in (first / "setup.jsonl").read_text()
+    cache, = (tmp_path / "lintel/setup-cache").glob("*.tar")
+    assert not cache.stat().st_mode & 0o222
     assert resolve_delivery(first.name[5:9]) == first
     capsys.readouterr()
     assert main(["deliveries", "--status", "paused", "-w", str(repo), "--json"]) == 0
@@ -67,6 +81,7 @@ def test_pause_inspect_resume_export(tmp_path, repo, monkeypatch, capsys):  # no
     assert not patch.exists()
     assert main([*args, "--resume", "latest"]) == 0
     assert len(calls) == 2 and resolve_delivery("latest") != first
+    assert "Reusing cached" in (resolve_delivery("latest") / "setup.jsonl").read_text()
     assert main(["delivery", "--stat"]) == 0
     assert "task-second" in capsys.readouterr().out
     assert main(["delivery", "--markdown"]) == 0

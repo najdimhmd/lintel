@@ -54,6 +54,19 @@ def reply(structured, cost=0.01, model="claude-haiku-5-5"):
             "total_cost_usd": cost, "modelUsage": {model: {"canonicalModel": model}}}
 
 
+def test_workspace_reads_quota_from_stream_without_attachments(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINTEL_WORKSPACE_WORKER", "1")
+    quota = {"type": "rate_limit_event", "rate_limit_info": {"resetsAt": 1900000000}}
+    result = reply({"thought": "done", "tool_calls": [], "final_answer": "ready"})
+    stream = json.dumps(quota)+"\n"+json.dumps(result)
+    binary, log = fake_claude(tmp_path, [stream], monkeypatch)
+    provider = ClaudeCodeProvider(ModelConfig(provider="claude-code", model="haiku"),
+                                  binary=str(binary))
+    provider.complete(History(system="SYS", task="Review"), build_tools(HarnessConfig()), 1000)
+    assert provider.quota_reset == 1900000000
+    assert "stream-json" in json.loads(log.read_text())["argv"]
+
+
 def test_complete_parses_structured_tool_calls(tmp_path, monkeypatch):
     out = {"thought": "look first", "tool_calls": [
         {"name": "read_file", "arguments": {"path": "a.py"}},

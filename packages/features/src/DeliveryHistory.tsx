@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Harness } from "@overbuilt/sdk";
+import { Recovery } from "./Recovery";
+import { Worktrees } from "./Worktrees";
 
 type Delivery = {
   id: string;
@@ -11,6 +13,8 @@ type Delivery = {
   cost_usd: number;
   partial: boolean;
   worker_seconds: number;
+  model_seconds: number;
+  setup?: {task:string; stage:string; status:string; seconds:number; time:number}[];
   tasks: { id: string; wave: number; status: string; commit?: string; waiting_for: string[] }[];
   error?: string;
   publication?: { url: string; number: number };
@@ -52,6 +56,7 @@ export function DeliveryHistory() {
             <option value="paused">Paused</option>
             <option value="stopped">Stopped</option>
             <option value="verified">Verified</option>
+            <option value="restored">Restored</option>
           </select>
         )}
         <a className="tool" href="/workspace?command=ship">New delivery</a>
@@ -65,7 +70,18 @@ export function DeliveryHistory() {
             <b>{run.root.split("/").pop()}</b> · {run.id}
             <span>{run.status} · {run.verified_waves}/{run.waves} waves · ${run.cost_usd.toFixed(2)}{run.partial && "+"}</span>
           </summary>
-          <p>{run.root} · {run.worker_seconds}s of work · {new Date(run.updated).toLocaleString()}</p>
+          <p>{run.root} · {run.worker_seconds}s of work · {run.model_seconds}s in model calls · {new Date(run.updated).toLocaleString()}</p>
+          {run.setup?.length ? <section className="setup-progress" aria-label="Worktree setup">
+            <strong>Worktree setup · {Array.from(new Map(run.setup.map(s=>[s.task,s.seconds])).values())
+              .reduce((total,s)=>total+s,0).toFixed(2)}s across tasks</strong>
+            <p aria-live="polite">{run.setup.at(-1)?.task} · {run.setup.at(-1)?.stage}</p>
+            <details>
+              <summary>Setup stages ({run.setup.length}) · elapsed per task</summary>
+              {run.setup.map((s,i)=><p key={`${s.task}-${i}`} data-stage={s.status}>
+                {s.task} · {s.stage} · +{s.seconds}s
+              </p>)}
+            </details>
+          </section> : null}
           {run.tasks.map(task => (
             <div className="delivery-task" key={task.id}>
               <span>Wave {task.wave}</span>
@@ -76,6 +92,8 @@ export function DeliveryHistory() {
             </div>
           ))}
           {run.error && <p role="status">{run.error}</p>}
+          {run.status !== "running" && <Recovery delivery={run.id} />}
+          {run.status !== "running" && <Worktrees delivery={run.id} />}
           {run.publication && /^https:\/\/github\.com\//.test(run.publication.url) && (
             <a href={run.publication.url} target="_blank" rel="noreferrer">PR #{run.publication.number}</a>
           )}

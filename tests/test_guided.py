@@ -47,6 +47,29 @@ def start(p, d):
     return change(p, d, "start", engine=d["engine"], allow_build=True)
 
 
+def test_plan_revisions_preserve_edges_and_digest(planner, tmp_path):
+    import hashlib
+
+    d = complete(planner)
+    first, second = [m["id"] for m in d["stages"][:2]]
+    d = change(planner, d, "revise", op="split", stage=first, value="Add tests")
+    assert d["stages"][2]["after"] == [first+"-2"]
+    with pytest.raises(ValueError, match="cycle"):
+        change(planner, d, "revise", op="after", stage=first, value=[second])
+    d = change(planner, d, "revise", op="merge", stage=first)
+    assert d["stages"][1]["after"] == [first]
+    d = change(planner, d, "revise", op="lock", stage=first)
+    d = change(planner, d, "revise", op="regenerate")
+    assert "Add tests" in d["plan"]["milestones"][0]["task"]
+    d = change(planner, d, "revise", op="optional", stage=second)
+    assert second in d["excluded"] and len(d["plan"]["milestones"]) == 1
+    d = change(planner, d, "revise", op="approve")
+    assert hashlib.sha256(d["export"].encode()).hexdigest() == d["digest"]
+    path = tmp_path / "reviewed.json"
+    path.write_text(d["export"])
+    assert load_plan(path).milestones[0].id == first
+
+
 @pytest.mark.parametrize("kind", guided.TYPES)
 @pytest.mark.parametrize("mode", guided.MODES)
 def test_answers_reach_both_prompts_and_real_plan(planner, kind, mode, tmp_path):

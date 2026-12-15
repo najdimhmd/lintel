@@ -1062,7 +1062,7 @@ class PermissionManager:
         if not self._ask(kind, detail):
             raise PermissionDenied(f"permission denied by the user: {kind}")
 
-    def authorize_bash(self, command: str) -> Decision:
+    def authorize_bash(self, command: str, cwd: str = "") -> Decision:
         decision = classify_command(command)
         if decision == Decision.DENY:
             self.log.append({"kind": "bash", "detail": command[:500], "approved": False,
@@ -1071,7 +1071,8 @@ class PermissionManager:
                 "permission denied: destructive command blocked by the permission layer "
                 "(rm -rf, sudo, git push, git reset --hard, chmod -R, chown -R are never approved)")
         if decision == Decision.ASK:
-            self.authorize("install dependencies" if installs(command) else "bash", command)
+            detail = f"Working directory: {cwd}\n{command}" if cwd else command
+            self.authorize("install dependencies" if installs(command) else "bash", detail)
         return decision
 
 

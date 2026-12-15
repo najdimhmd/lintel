@@ -11,7 +11,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -23,6 +22,7 @@ from ..media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
 from ..onboard import NAME
 from ..skills import CATALOG, select
 from .preview import Preview
+from . import queueing
 
 KEY = re.compile(r"^[a-f0-9]{32}$")
 ACTIVE = {"queued", "running", "pausing", "stopping"}
@@ -88,6 +88,11 @@ def local_url(value: str) -> str:
     return value
 
 
+def approval_stamp(question):
+    scope = [question.get(k) for k in ("id", "kind", "text", "whole", "t")]
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
 def task_approval(folder: Path):
     from ..project import redact
 
@@ -97,15 +102,17 @@ def task_approval(folder: Path):
         answer = folder / f"answer-{key}.json"
         text = f"Approve {kind}?\n{detail}"
         safe = redact(text)
-        write_json(question, {"id": key, "kind": "approve", "text": safe[:16000], "t": time.time(),
-                              "whole": text == safe and len(text) <= 16000})
+        request = {"id": key, "kind": "approve", "text": safe[:16000], "t": time.time(),
+                   "whole": text == safe and len(text) <= 16000}
+        request["stamp"] = approval_stamp(request)
+        write_json(question, request)
         print("Waiting for approval in Workspace.", flush=True)
         try:
             deadline = time.monotonic() + 900
             while time.monotonic() < deadline:
                 said = read_json(answer)
                 if said:
-                    return said.get("yes") is True
+                    return said.get("yes") is True and said.get("stamp") == request["stamp"]
                 time.sleep(0.3)
             print("Approval timed out. Action declined.", flush=True)
             return False
@@ -188,6 +195,11 @@ class Studio:
                     row["control"] = self.control(state)
                     row["pinned"] = bool(state.get("pinned"))
                     messages = state["messages"]
+                    links = {ref for message in messages if message.get("role") == "user"
+                             for ref in re.findall(r"\[\[thread:([a-f0-9]{32})#",
+                                                   str(message.get("text", "")))}
+                    if links:
+                        row["references"] = sorted(links)
                     if terms:
                         bodies = (str(m.get("text", "")) for m in messages)
                         text = "\n".join([state["title"], *bodies]).casefold()
@@ -205,6 +217,8 @@ class Studio:
                         last = next((m for m in reversed(state["messages"])
                                      if m.get("role") == "user"), {})
                         row["failed_delivery"] = bool(last.get("shipping"))
+                        row["failed_turn"] = next((m["id"] for m in reversed(messages)
+                                                   if m.get("status") == "failed"), last.get("id"))
                     if state["status"] in {"running", "detached"}:
                         from .data import _asking, _beat
 
@@ -292,7 +306,14 @@ class Studio:
         image = body.get("image", runtime.IMAGE)
         if image not in (runtime.IMAGE, *runtime.IMAGES.values()):
             raise ValueError("Choose a supported Docker image.")
-        return {"execution": target, "image": image, "review_rounds": rounds,
+        context = {}
+        if "context_window" in body:
+            window, reserve = body["context_window"], body.get("output_reserve")
+            if (type(window) is not int or not 4096 <= window <= 2_000_000
+                    or type(reserve) is not int or not 0 <= reserve <= window - 1024):
+                raise ValueError("Leave at least 1,024 context tokens for input.")
+            context.update(context_window=window, output_reserve=reserve)
+        return {**context, "execution": target, "image": image, "review_rounds": rounds,
                 "visual_review": body.get("visual_review", False),
                 "clear_brief": body.get("clear_brief", False), "learn_from": source,
                 "provider": provider, "model": model, "effort": effort, "approval": approval,
@@ -415,7 +436,30 @@ class Studio:
                 raise ValueError(f"No built-in pricing for {model}. Use {NAME} ship with --rates.")
         if options["mode"] != "task" or body.get("attachments"):
             raise ValueError("Delivery accepts a text brief only.")
-        return self.submit(sid, body, shipping={"check": check, "economy": economy})
+        shipping = {"check": check, "economy": economy}
+        if body.get("retry_setup"):
+            from ..delivery_ops import folders
+
+            session = self.session(sid)
+            last = next((m for m in reversed(session["messages"]) if m.get("shipping")), {})
+            delivery = session.get("delivery_id")
+            folder = next((f for f in folders() if f.name == delivery), None)
+            if (not folder or not last.get("setup_failed") or delivery != body["retry_setup"]
+                    or last["shipping"]["check"] != check or last["text"] != body["prompt"]
+                    or last["shipping"].get("base_oid") != body.get("base_oid")):
+                raise ValueError("Retry setup with the same delivery, brief, test and base.")
+            shipping["resume"] = str(folder)
+        if "setup" in body:
+            from ..worktree_setup import recipe
+
+            shipping["setup"] = recipe(body["setup"])
+        if "base_ref" in body:
+            from ..branches import validate
+
+            oid = validate(Path(self.session(sid)["workspace"]), body["base_ref"],
+                           body.get("base_oid"))
+            shipping.update(base_ref=body["base_ref"], base_oid=oid)
+        return self.submit(sid, body, shipping=shipping)
 
     def submit(self, sid: str, body: dict, *, guided: Path | None = None,
                feedback=False, retry_final=None, shipping=None, continuation=None) -> dict:
@@ -490,6 +534,9 @@ class Studio:
                 attached.append({"name": name, "file": filename, "type": mime or "text/plain"})
             message = {"id": request, "role": "user", "text": prompt, "options": options,
                        "attachments": attached, "time": time.time(), "status": "queued"}
+            from .spend import estimate
+
+            message["preflight_usd"] = estimate(state["messages"], options.get("model"))
             if guided:
                 message["guided"] = True
             if shipping:
@@ -506,6 +553,7 @@ class Studio:
                     self.prepare_resume(message, continuation)
                 state["queue"].insert(0, request)
             else:
+                message["queued_branch"] = queueing.branch(state["workspace"])
                 state["queue"].append(request)
             self.save(state)
             self.start(sid)
@@ -619,6 +667,13 @@ class Studio:
         except ProcessLookupError:
             return False
 
+    def manage_queue(self, sid, body):
+        with self.lock:
+            state = self.session(sid)
+            queueing.change(state, body)
+            self.save(state)
+            return state
+
     def start(self, sid: str) -> None:
         if sid in self.workers:
             return
@@ -642,6 +697,9 @@ class Studio:
                 "--approval", options["approval"], "--env", options.get("execution", "local")]
         if options.get("execution") == "docker":
             args += ["--docker-image", options["image"]]
+        if "context_window" in options:
+            args += ["--context-window", str(options["context_window"]),
+                     "--output-reserve", str(options["output_reserve"])]
         task = folder / (message["id"] + ".txt")
         prompt = message["text"]
         memory = self.memory(state["id"])
@@ -655,6 +713,15 @@ class Studio:
                     "--provider", options["provider"], "--model", options["model"],
                     "--execute", "--yes", "--check=" + shipping["check"],
                     "--max-cost", str(options["budget"])]
+            if shipping.get("setup"):
+                setup = folder / (message["id"]+"-setup.json")
+                write_json(setup, shipping["setup"])
+                args += ["--setup-file", str(setup)]
+            if shipping.get("resume"):
+                index = args.index("--brief-file")
+                args[index:index+2] = ["--resume", shipping["resume"]]
+            if shipping.get("base_ref"):
+                args += ["--base-ref="+shipping["base_ref"], "--base-oid="+shipping["base_oid"]]
             if shipping["economy"]:
                 args += ["--economy-model", shipping["economy"]]
             if options["base_url"]:
@@ -738,7 +805,11 @@ class Studio:
                     state = self.session(sid)
                     if not state["queue"]:
                         break
-                    key = state["queue"].pop(0)
+                    key = queueing.dispatch(state)
+                    if key is None:
+                        state["status"] = "waiting" if state["queue"] else "idle"
+                        self.save(state)
+                        break
                     message = next(m for m in state["messages"] if m.get("id") == key)
                     (self.folder(sid) / "question.json").unlink(missing_ok=True)
                     state.pop("error", None)
@@ -774,6 +845,13 @@ class Studio:
                                           self.console(sid, key), re.MULTILINE)
                         if match:
                             state["delivery_id"] = match[1]
+                            from ..parallel import _home
+
+                            stages = _home() / "deliveries" / match[1] / "setup.jsonl"
+                            if code and stages.is_file() and not stages.is_symlink():
+                                message["setup_failed"] = any(
+                                    '"status": "failed"' in line
+                                    for line in stages.read_text().splitlines())
                     stopped = state["status"] == "stopping"
                     status = "stopped" if stopped else "completed" if code == 0 else "failed"
                     if not stopped and message.get("project_id"):
@@ -787,7 +865,8 @@ class Studio:
                         result["stop_reason"] = status
                     receipt = {k: result[k] for k in ("cost_usd", "cost_complete", "pricing",
                                "turns", "tool_calls", "stop_reason") if k in result}
-                    message.update(status=status, exit_code=code, result=receipt)
+                    message.update(status=status, exit_code=code, result=receipt,
+                                   duration=max(0, time.time() - message["started"]))
                     text = result.get("final_text") or ("Run completed." if code == 0 else
                                                        "Run stopped. Inspect the logs for details.")
                     if code and not result and not stopped:
@@ -921,18 +1000,35 @@ class Studio:
         return question
 
     def answer(self, sid, body):
+        from ..project import redact
+
         with self.lock:
-            q = self.question(self.session(sid))
+            state = self.session(sid)
+            q = self.question(state)
             yes = body.get("yes")
             if (not q or body.get("id") != q["id"] or not KEY.fullmatch(q["id"])
                     or not isinstance(yes, bool) or (yes and not q["whole"])):
                 raise ValueError("This approval is unavailable. Refresh the conversation.")
+            stamp = approval_stamp(q)
+            if q.get("stamp", stamp) != stamp or body.get("stamp", stamp) != stamp:
+                raise ValueError("Arguments changed. Refresh the request.")
+            reason = redact(str(body.get("reason") or ""))[:300] if not yes else ""
             path = self.folder(sid) / f"answer-{q['id']}.json"
             try:
                 with path.open("x", encoding="utf-8") as stream:
-                    json.dump({"yes": yes}, stream)
+                    json.dump({"yes": yes, "stamp": stamp}, stream)
             except FileExistsError as exc:
                 raise ValueError("Already answered.") from exc
+            now = time.time()
+            wait = max(0, now - (q.get("t") or now))
+            record = {"id": q["id"], "run": state.get("current"), "time": now,
+                      "decision": "Approved" if yes else "Denied", "reason": reason,
+                      "scope": q["text"][:1000], "wait": round(wait, 1)}
+            state["approvals"] = [*state.get("approvals", [])[-29:], record]
+            for message in state["messages"]:
+                if message["id"] == record["run"]:
+                    message["approval_wait"] = message.get("approval_wait", 0) + wait
+            self.save(state)
             return {"ok": True}
 
     def control(self, state: dict, pid: str | None = None) -> dict | None:
@@ -1033,6 +1129,11 @@ class Studio:
             state = self.session(sid)
             if state["status"] == "detached":
                 raise ValueError("Stop this run in the Workspace running it.")
+            if question := self.question(state):
+                record = {"id": question["id"], "run": state.get("current"), "time": time.time(),
+                          "decision": "Withdrawn", "scope": question["text"][:1000]}
+                state["approvals"] = [*state.get("approvals", [])[-29:], record]
+                (self.folder(sid) / "question.json").unlink(missing_ok=True)
             if state["queue"] and sid not in self.workers:
                 state["status"] = "stopped"
             state["queue"] = []
@@ -1101,24 +1202,38 @@ class Studio:
             stream.seek(max(0, file.stat().st_size - 100_000))
             return stream.read(100_000).decode("utf-8", "replace")
 
-    def changes(self, sid: str) -> dict:
-        workspace = self.session(sid)["workspace"]
-        sections = []
-        for arguments in (("status", "--short"),
-                          ("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--")):
-            with tempfile.TemporaryFile() as output:
-                try:
-                    result = subprocess.run(["git", "--no-pager", *arguments], cwd=workspace,
-                                            stdout=output, stderr=subprocess.STDOUT, timeout=15)
-                except subprocess.TimeoutExpired:
-                    raise ValueError("git inspection timed out") from None
-                output.seek(0)
-                text = output.read(300_001).decode("utf-8", "replace")
-                if result.returncode:
-                    raise ValueError(text[:2000])
-                sections.append(text[:300_000] + ("\n[display truncated]" if len(text) > 300_000
-                                                  else ""))
-        return {"text": "\n\n".join(sections).strip() or "No uncommitted changes."}
+    def thread_preview(self, sid: str, masked: bool) -> dict:
+        from ..project import redact
+        from .data import _asking, _beat
+
+        state = self.session(sid)
+        turns = state["messages"]
+        last = next((m for m in reversed(turns) if m.get("role") == "user"), {})
+        options = last.get("options") or {}
+        checked = {m["id"] for m in turns if m.get("project_id") or m.get("shipping")}
+        verified = next((m.get("time") for m in reversed(turns)
+                         if m.get("run") in checked and m.get("status") == "completed"), None)
+        question = self.question(state)
+        pid = last.get("project_id")
+        if not question and pid and state.get("status") in {"running", "detached"}:
+            question = _asking(_beat(self.base / pid)) or {}
+        count = None
+        try:
+            result = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain",
+                                     "--no-renames", "-z", "--untracked-files=all"],
+                                    cwd=state["workspace"], timeout=4, capture_output=True)
+            if not result.returncode:
+                count = result.stdout.count(b"\0")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return {"question": "" if masked else redact(question.get("text", ""))[:280],
+                "pending": bool(question), "verified": verified, "changed": count,
+                "model": options.get("model"), "provider": options.get("provider")}
+
+    def changes(self, sid: str, selected=None) -> dict:
+        from .changes import inspect
+
+        return inspect(self.base, self.session(sid), selected)
 
     def event_file(self, sid: str, key: str) -> Path:
         state = self.session(sid)

@@ -959,6 +959,7 @@ def _summary(folder: Path, state: dict[str, Any]) -> dict[str, Any]:
         "spent": round(_n(state.get("spent_usd")) or 0.0, 2),
         "cost_unknown": bool(state.get("cost_unknown")),
         "milestones": len(order), "passed": passed, "status": status,
+        "task_ids": [m["id"] for m in order],
         "done_ids": [m["id"] for m, r in zip(order, mine, strict=True)
                      if r.get("status") == "passed"],
         "at_review": yours,

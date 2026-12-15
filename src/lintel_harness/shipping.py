@@ -189,9 +189,14 @@ class Delivery:
         self.progress = {}
 
     def save(self):
+        from .recovery import record
+
+        record(self.root, self.progress)
         _write(self.folder / "progress.json", self.progress)
 
     def build(self, task: dict, tree: Path, label: str, model: str) -> dict:
+        from .worktree_setup import model_seconds
+
         start = time.monotonic()
         plan = self.folder / f"{label}.json"
         plan.write_text(json.dumps({"name": label, "final_timeout": self.a.check_timeout,
@@ -224,6 +229,7 @@ class Delivery:
         return dict(model=model, provider=self.a.provider, level=task["complexity"], ok=ok,
                     cost=None if state.get("cost_unknown") else state.get("spent_usd"),
                     label=label, commit=record.get("commit"),
+                    model_seconds=model_seconds(state_folder),
                     seconds=round(time.monotonic() - start, 2))
 
     def record(self, row: dict) -> None:
@@ -259,6 +265,8 @@ class Delivery:
             raise ValueError(f"{label} stopped; inspect {label}.log")
 
     def run(self, groups: list[list[dict]], base: str) -> None:
+        from .worktree_setup import inspect_base, prepare
+
         state = self.progress
         state.setdefault("head", base)
         state.setdefault("built", {})
@@ -266,10 +274,19 @@ class Delivery:
         state.setdefault("verified_waves", 0)
         self.save()
         git(self.root, "worktree", "add", "-b", self.branch, str(self.tree), state["head"])
+        state["checkouts"] = ["integrated"]
+        if (self.folder / "baseline").is_dir():
+            state["checkouts"].append("baseline")
+        self.save()
         for index, group in enumerate(groups, 1):
             if index <= state["verified_waves"]:
                 continue
             tip = state.setdefault("wave_base", _head(self.tree))
+            info = inspect_base(self.root, tip, sum(t["id"] not in state["built"] for t in group))
+            print(f"Wave {index}: estimated checkout bytes {info['bytes']}, "
+                  f"available {info['free']}", flush=True)
+            if info["bytes"] > info["free"]:
+                raise ValueError("Not enough free space for the next checkout wave.")
             jobs = []
             for task in group:
                 label = "task-" + task["id"]
@@ -278,12 +295,16 @@ class Delivery:
                     continue
                 tree = self.folder / label
                 git(self.root, "worktree", "add", "-b", self.branch + "-" + label, str(tree), tip)
+                state["checkouts"].append(label)
+                self.save()
                 model = route(self.a.model, self.a.economy_model, task["complexity"], self.history)
                 if task.get("tier") == "primary":
                     model = self.a.model
                 elif task.get("tier") == "economy":
                     model = self.a.economy_model
                 jobs.append((task, tree, label, model))
+            if state.get("setup") and jobs:
+                prepare(self.folder, self.root, jobs, state["setup"], info)
             failed = []
             with ThreadPoolExecutor(max_workers=self.a.jobs) as pool:
                 pending = {pool.submit(self.build, *job): job for job in jobs}
@@ -376,6 +397,12 @@ def deliver(a: argparse.Namespace) -> int:
             a.resume = resolve_delivery(str(a.resume))
         root = Path(git(a.workspace, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
         base = git(root, "rev-parse", "HEAD").stdout.strip()
+        if a.base_ref or a.base_oid:
+            from .branches import validate
+
+            if a.publish or a.review_pr:
+                raise ValueError("Explicit delivery bases require local delivery.")
+            base = validate(root, a.base_ref, a.base_oid)
         if a.merge and not a.publish:
             raise ValueError("--merge requires --publish")
         if any(n is not None and n < 1 for n in (a.issue, a.review_pr)):
@@ -405,6 +432,10 @@ def deliver(a: argparse.Namespace) -> int:
         state = json.loads((a.resume / "progress.json").read_text()) if a.resume else {}
         if not isinstance(state, dict):
             raise ValueError("invalid delivery checkpoint")
+        if a.resume and state.get("base_ref") and not a.base_ref:
+            from .branches import validate
+
+            base = validate(root, state["base_ref"], state["base"])
         if a.pause_after is not None and not (
                 state.get("verified_waves", 0) < a.pause_after < len(groups)):
             raise ValueError("--pause-after must name an unfinished wave before the last")
@@ -427,6 +458,11 @@ def deliver(a: argparse.Namespace) -> int:
         })
         if a.draft and a.review_pr:
             raise ValueError("cannot publish a PR review as a draft")
+        if a.setup_file or progress.get("setup"):
+            from .worktree_setup import recipe
+
+            progress["setup"] = recipe(json.loads(a.setup_file.read_text()) if a.setup_file
+                                       else progress["setup"])
         progress.pop("error", None)
         progress.update(pid=os.getpid(), paused=False)
         parent = (_home() / "deliveries").resolve()
@@ -440,6 +476,8 @@ def deliver(a: argparse.Namespace) -> int:
         a.active_run = run
         run.progress = progress
         progress.setdefault("head", base)
+        if a.base_ref:
+            progress["base_ref"] = a.base_ref
         progress.setdefault("built", {})
         progress.setdefault("merged", [])
         progress.setdefault("verified_waves", 0)

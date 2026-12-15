@@ -459,6 +459,8 @@ class Agent:
             msg = resp.message
             self._turns = step
             self.log.event("model_call", turn=step, prompt_tokens=prompt_tokens,
+                           **({"quota_reset": self.provider.quota_reset}
+                              if getattr(self.provider, "quota_reset", None) else {}),
                            estimated_tokens=est, max_tokens=max_tokens,
                            usage=resp.usage.to_dict(), cost_usd=call_cost,
                            stop_reason=resp.stop_reason, raw_stop_reason=resp.raw_stop_reason,

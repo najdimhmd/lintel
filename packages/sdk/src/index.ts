@@ -19,6 +19,7 @@ export interface Project {
   passed: number;
 }
 export interface Session {
+  references?: string[];
   delivery_id?: string;
   spend?: number;
   unpriced?: boolean;
@@ -33,6 +34,8 @@ export interface Session {
   pinned?: boolean;
 }
 export interface Message {
+  retried_as?:string;
+  continuation?:string;
   id?: string;
   time?: number;
   run?: string;

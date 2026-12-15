@@ -40,3 +40,12 @@ def test_nested_lists_breaks_and_links_keep_text():
     assert ("text", " (https://example.com)") in result
     assert ("open", "s", None) in result and ("break",) in result and ("rule",) in result
     assert format_message("") is None
+
+
+def test_diagram_requires_a_complete_matching_fence():
+    from lintel_harness.watch.chat import format_message
+
+    source = "````mermaid\nflowchart LR\nA --> B\n"
+    assert format_message(source)[0][0] == "block"
+    assert format_message(source + "```")[0][0] == "block"
+    assert format_message(source + "````")[0] == ("mermaid", "flowchart LR\nA --> B\n")

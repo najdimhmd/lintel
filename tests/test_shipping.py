@@ -206,6 +206,13 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # no
             with pytest.raises(ValueError, match="Confirm"):
                 studio.ship(sid, body)
             body["confirmed"] = True
+            git(repo, "switch", "-c", "release-base")
+            (repo / "release.txt").write_text("selected\n")
+            git(repo, "add", "release.txt")
+            git(repo, "commit", "-m", "Release base")
+            git(repo, "tag", "-a", "v1", "-m", "Release")
+            body.update(base_ref="refs/tags/v1", base_oid=git(repo, "rev-parse", "HEAD").strip())
+            git(repo, "switch", "work")
             studio.ship(sid, body)
             deadline = time.monotonic() + 120
             while sid in studio.workers and time.monotonic() < deadline:
@@ -226,6 +233,8 @@ def test_ship_with_local_provider(repo, tmp_path, monkeypatch, workspace):  # no
     folder, = (tmp_path / "lintel" / "deliveries").iterdir()
     if workspace:
         assert state["delivery_id"] == folder.name
+        assert (folder / "integrated/release.txt").read_text() == "selected\n"
+        assert json.loads((folder / "progress.json").read_text())["base"] == body["base_oid"]
     assert code == 0, [p.read_text()[-1500:] for p in folder.glob("*.log")]
     for name in ("first", "second", "combined", "third"):
         assert (folder / f"integrated/{name}.txt").read_text().strip() == name

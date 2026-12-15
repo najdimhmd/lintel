@@ -26,6 +26,11 @@ function load(): Library {
   }
   return { groups: {}, membership: {} };
 }
+export function archived(session:Session) {
+  const saved=load();
+  const id=saved.membership[session.id]??session.delivery_id;
+  return id && saved.groups[id]?.section==="Archive" && !busy(session);
+}
 export function useChatGroups() {
   const [library, setLibrary] = useState(load);
   const [error, setError] = useState("");
@@ -243,6 +248,11 @@ export function ChatGroups({
                       )}
                     </button>
                   )}
+                  {rows.filter(s=>s.status==="Approval needed").map(s=>(
+                    <button key={s.id} title={s.workspace} onClick={()=>choose(s.id)}>
+                      Review worker · {s.title}
+                    </button>
+                  ))}
                   {expanded && (
                     <>
                       <div className="group-tools">

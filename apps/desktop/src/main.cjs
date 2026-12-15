@@ -47,8 +47,8 @@ function launch() {
     openWindow(url).catch(fail);
   });
 }
-async function openWindow(origin) {
-  window = new BrowserWindow({
+async function openWindow(origin, route = "/workspace") {
+  const current = new BrowserWindow({
     width: 1340,
     height: 900,
     minWidth: 660,
@@ -65,9 +65,10 @@ async function openWindow(origin) {
       nodeIntegration: false,
     },
   });
-  const web = window.webContents;
+  if (route === "/workspace") window = current;
+  const web = current.webContents;
   web.session.setPermissionRequestHandler((sender, permission, reply, details) =>
-    reply(sender === web && permission === "notifications" && details.isMainFrame &&
+    reply(BrowserWindow.fromWebContents(sender) !== null && permission === "notifications" && details.isMainFrame &&
       details.requestingUrl.startsWith(origin + "/")),
   );
   web.on("will-navigate", (event, url) => {
@@ -75,6 +76,13 @@ async function openWindow(origin) {
   });
   web.setWindowOpenHandler(({ url }) => {
     const dest = new URL(url);
+    if (dest.origin === origin && ["/workspace", "/logs"].includes(dest.pathname)
+      && /^[a-f0-9]{32}$/.test(dest.searchParams.get("session") || "")
+      && /^[a-f0-9-]{36}$/.test(dest.searchParams.get("reopen") || "")) {
+      const query = new URLSearchParams({session:dest.searchParams.get("session"),reopen:dest.searchParams.get("reopen")});
+      void openWindow(origin, dest.pathname + "?" + query).catch(fail);
+      return { action: "deny" };
+    }
     if (
       dest.origin === origin ||
       (["http:", "https:"].includes(dest.protocol) &&
@@ -83,8 +91,8 @@ async function openWindow(origin) {
       void shell.openExternal(url);
     return { action: "deny" };
   });
-  await window.loadURL(origin + "/workspace");
-  if (smoke) {
+  await current.loadURL(origin + route);
+  if (smoke && route === "/workspace") {
     if (
       !(await web.executeJavaScript(
         "!!document.querySelector('#composer') && !document.documentElement.dataset.error",
@@ -109,7 +117,21 @@ async function openWindow(origin) {
          throw Error('Invalid macOS title bar geometry '+JSON.stringify([innerWidth,logo.left,header.scrollWidth]))
      })()`);
     }
-    console.log("Lintel workspace ready");
+    const opened = new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(Error("Secondary workspace did not load")),8000);
+      app.once("browser-window-created",(_event,other)=>{
+        other.webContents.once("did-finish-load",()=>{
+          clearTimeout(timeout);
+          resolve(other);
+        });
+      });
+    });
+    await web.executeJavaScript(`window.open('/workspace?session=${"0".repeat(32)}&reopen=${"1".repeat(36)}','_blank','noopener');void 0`);
+    const secondary=await opened;
+    if (secondary===current || !secondary.webContents.getURL().startsWith(origin+"/workspace?session="))
+      throw Error("Secondary workspace was not isolated");
+    secondary.close();
+    console.log("Lintel workspace ready; secondary window opened");
     app.quit();
   }
 }

@@ -83,6 +83,15 @@ def report(folder, state):
     from .shipping import waves
 
     data = summary(folder, state)
+    stages = folder / "setup.jsonl"
+    if stages.is_file() and not stages.is_symlink():
+        lines = stages.read_text().splitlines(keepends=True)
+        data["setup"] = [json.loads(line) for line in lines if line.endswith("\n")]
+    audit = folder / "recovery.json"
+    if audit.is_file() and not audit.is_symlink():
+        history = json.loads(audit.read_text())
+        if any(row.get("status") == "restored" for row in history):
+            data["status"] = "restored"
     groups = waves(json.loads((folder / "plan.json").read_text()))
     path = folder / "routes.json"
     routes = json.loads(path.read_text()) if path.exists() else []
@@ -102,6 +111,7 @@ def report(folder, state):
                 publication=json.loads(receipt.read_text()) if receipt.exists() else None,
                 cost_usd=round(sum(r.get("cost") or 0 for r in routes), 6),
                 partial=any(r.get("cost") is None for r in routes),
+                model_seconds=round(sum(r.get("model_seconds", 0) for r in routes), 3),
                 worker_seconds=round(sum(r.get("seconds", 0) for r in routes), 2),
                 resumed_from=state.get("resumed_from"), error=state.get("error"))
     return data

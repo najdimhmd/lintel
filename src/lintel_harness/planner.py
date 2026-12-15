@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import guided
+from . import guided, revisions
 from .media import MAX_ATTACHMENT, MAX_ATTACHMENTS, TEXT_SUFFIXES, image_type
 from .project import ProjectError, git, load_plan, preflight
 from .watch.studio import ACTIVE, KEY, Studio, read_json, write_json
@@ -142,6 +142,10 @@ class Planner:
                     if state["status"] in ACTIVE | {"detached", "completed"} or state["queue"]:
                         raise ValueError("Only stopped builds can change their remaining budget.")
                     self.answer(d, {"key": "budget", "value": body.get("value")})
+                elif action == "revise":
+                    if self.view(d)["next"]:
+                        raise ValueError("Complete the interview first.")
+                    revisions.revise(d, body, guided.compile_plan(d["answers"], d.get("follow")))
                 elif action == "execution":
                     from . import runtime
 
@@ -170,7 +174,17 @@ class Planner:
                     raise ValueError("Unknown project action.")
             except ProjectError as exc:
                 raise ValueError(str(exc)) from exc
+            if action in {"answer", "defaults", "suggest"} and d.get("stages"):
+                d["regenerate"] = True
+                d.pop("approved", None)
+            if d.get("regenerate") and all(q["key"] in d["answers"] for q in
+                                           guided.questions(d["answers"], d.get("follow"))):
+                d["previous_stages"] = d["stages"]
+                revisions.regenerate(d, guided.compile_plan(d["answers"], d.get("follow")))
+                d.pop("regenerate")
             d.update(rev=d["rev"] + 1, updated=time.time())
+            if d.get("stages"):
+                self.view(d)
             write_json(path, d)
             return self.view(d)
 
@@ -230,7 +244,7 @@ class Planner:
                     check_existing(Path(a["folder"]))
                 except (OSError, ProjectError, ValueError) as exc:
                     result["folder_issue"] = str(exc)
-            result["plan"] = guided.compile_plan(a, d.get("follow"))
+            result.update(revisions.present(d, guided.compile_plan(a, d.get("follow"))))
             rounds, retries = guided.LEVELS[a["level"]]
             review = "1 review" if rounds == 1 else f"{rounds} reviews"
             retry = "1 retry" if retries == 1 else f"{retries} retries"

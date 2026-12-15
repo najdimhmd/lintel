@@ -249,11 +249,14 @@ class ClaudeCodeProvider(Provider):
             args += ["--json-schema", json.dumps(schema)]
         if self.mc.effort:
             args += ["--effort", self.mc.effort]
+        stream = bool(attachments or os.environ.get("LINTEL_WORKSPACE_WORKER") == "1")
+        if stream:
+            args[args.index("--output-format") + 1] = "stream-json"
+            args.append("--verbose")
         if attachments:
             from ..media import image_blocks
 
-            args[args.index("--output-format") + 1] = "stream-json"
-            args += ["--input-format", "stream-json", "--verbose"]
+            args += ["--input-format", "stream-json"]
             prompt = json.dumps({"type": "user", "message": {"role": "user", "content": [
                 {"type": "text", "text": prompt}, *image_blocks(attachments)]}}) + "\n"
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
@@ -275,14 +278,22 @@ class ClaudeCodeProvider(Provider):
             (p / f"{os.getpid()}-{id(self)}-{self.calls:04d}.json").write_text(json.dumps(
                 {"argv": args[:3] + args[5:], "stdout": r.stdout, "stderr": r.stderr[-4000:]}))
         try:
-            if attachments:
+            if stream:
                 records = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
                 data = next((x for x in reversed(records)
                              if isinstance(x, dict) and x.get("type") == "result"), None)
+                if data is None and len(records) == 1 and isinstance(records[0], dict):
+                    data = records[0] if "type" not in records[0] else None
             else:
                 data = json.loads(r.stdout)
             if not isinstance(data, dict):
                 raise json.JSONDecodeError("not a JSON object", r.stdout, 0)
+            self.quota_reset = None
+            for record in (records if stream else [data]):
+                if isinstance(record, dict):
+                    info = record.get("rate_limit_info") or {}
+                    if isinstance(info, dict) and isinstance(info.get("resetsAt"), (float, int)):
+                        self.quota_reset = info["resetsAt"]
             if session is not None:
                 data = self._per_call(data, session[0] == "resume")
             if not self._account(data, model, self._price_for)[1]:

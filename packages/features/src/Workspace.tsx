@@ -1,4 +1,6 @@
 import { ModelPicker } from "./ModelPicker";
+import { AlertCenter } from "./AlertCenter";
+import { ThreadReferences, InboundLinks } from "./ThreadReferences";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { panel, offline, runConfig, runProgress, inspectorOpen } from "./workspaceState";
 import { Activity } from "./Activity";
@@ -206,11 +208,17 @@ function RunStatus() {
 }
 function ScrollToEnd() {
   const [away, setAway] = useState(false);
+  const [unread,setUnread]=useState(0);
   useEffect(() => {
     const list = document.getElementById("messages");
     if (!list) return;
-    const check = () =>
-      setAway(list.scrollHeight - list.scrollTop - list.clientHeight > 240);
+    const check = () => {
+      const newer=Number(list.querySelector<HTMLElement>("[data-newer]")?.dataset.newer||0);
+      const distant=newer>0||list.scrollHeight-list.scrollTop-list.clientHeight>240;
+      setAway(distant);
+      const bottom=list.getBoundingClientRect().bottom;
+      setUnread(distant?newer+Array.from(list.querySelectorAll("article")).filter(node=>node.getBoundingClientRect().top>=bottom).length:0);
+    };
     list.addEventListener("scroll", check, { passive: true });
     const watcher = new MutationObserver(check);
     watcher.observe(list, { childList: true, subtree: true });
@@ -226,13 +234,14 @@ function ScrollToEnd() {
       className="scroll-end"
       onClick={() => {
         const list = document.getElementById("messages")!;
-        list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
+        window.dispatchEvent(new Event("timeline-live"));
+        requestAnimationFrame(()=>list.scrollTo({ top: list.scrollHeight, behavior: "smooth" }));
       }}
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M6 9l6 6 6-6" />
       </svg>
-      Scroll to end
+      {unread?`Return to live · ${unread} below`:"Scroll to end"}
     </button>
   );
 }
@@ -243,8 +252,12 @@ function Composer() {
     <div className="compose-stack">
       <ScrollToEnd />
       <RunStatus />
+      <details id="approval-history" hidden />
+      <ThreadReferences />
       <form id="composer">
         <div id="attachment-list" aria-label="Attached files" />
+        <div id="prompt-tools" />
+        <button type="button" id="context-meter" hidden />
         <label className="sr-only" htmlFor="prompt">
           Your message
         </label>
@@ -616,6 +629,7 @@ function Preview({ hidden }: { hidden: boolean }) {
         </div>
       </form>
       <div className="preview-tools">
+        <label><input type="checkbox" id="private-preview"/> Exclude from history</label>
         <button id="preview-desktop" aria-pressed="true">
           Desktop
         </button>
@@ -898,9 +912,10 @@ function WorkspaceHeader() {
             </>
           )}
           <h1 id="title">New conversation</h1>
+          <InboundLinks />
           <p id="workspace-path"></p>
         </div>
-        <span id="spend" />
+        <button id="spend" type="button" aria-label="Spend insights" hidden />
         <a id="logs-link" href="/logs" aria-label="Run logs" title="Run logs">
           <Icon name="pulse" />
           Logs
@@ -982,6 +997,7 @@ function Inspector() {
         <Icon name="panels" />
       </Button>
       <Workshop hidden={view !== "workspace"} />
+      <label className="panel-size">Panel width <input id="panel-width" type="range" min="30" max="70" defaultValue="50"/></label>
       <Preview hidden={view !== "preview"} />
       <div id="changes-panel" hidden={view !== "changes"}>
         <div className="panel-heading">
@@ -991,6 +1007,8 @@ function Inspector() {
         <p className="hint">
           Current uncommitted changes in this conversation’s workspace.
         </p>
+        <div id="diff-tree" />
+        <select id="diff-hunk" aria-label="Jump to hunk" hidden />
         <pre id="changes-output">Choose a conversation first.</pre>
       </div>
     </section>
@@ -1031,6 +1049,13 @@ export function Workspace() {
           <Logs />
         </main>
       </div>
+      <AlertCenter />
+      <Dialog id="closed-views" aria-label="Recently closed views">
+        <h2>Recently closed views</h2>
+        <p>Ctrl/⌘ + Shift + Y reopens the last closed preview.</p>
+        <div id="closed-list" />
+        <div className="runtime-actions"><button id="clear-views">Clear this project</button><button data-close="">Close</button></div>
+      </Dialog>
       <Dialog id="switch-dialog" aria-label="Command palette">
         <div className="switch-head">
           <input
@@ -1044,13 +1069,54 @@ export function Workspace() {
             Esc
           </button>
         </div>
+        <div id="switch-count" role="status" aria-live="polite" />
         <div id="switch-results"></div>
+        <div id="switch-target" />
       </Dialog>
       <Dialog id="ship-dialog" aria-labelledby="ship-title">
         <form id="ship-form">
           <div className="ship-fields">
           <h2 id="ship-title">Deliver from a brief</h2>
           <p className="hint" id="ship-context" />
+          <button id="setup-retry" hidden type="button">Retry setup with the saved plan</button>
+          <fieldset id="delivery-base">
+            <legend>Delivery base</legend>
+            <div className="base-tools">
+              <input id="base-search" type="search" aria-label="Search branches" placeholder="Branch, release or PR #123" />
+              <button type="button" id="base-refresh">Refresh branches</button>
+            </div>
+            <select id="base-ref" aria-label="Base branch or release" required />
+            <div id="base-preview" aria-live="polite" />
+            <div id="base-detached" hidden>
+              <p>Detached HEAD: this commit has no active branch. Create one here to keep future commits on a named branch.</p>
+              <div className="base-tools">
+                <input id="base-new" aria-label="New branch name" placeholder="New branch name" />
+                <button type="button" id="base-create">Create and switch</button>
+              </div>
+            </div>
+            <span role="status" id="base-status" />
+          </fieldset>
+          <details id="setup-fields">
+            <summary>Worktree setup</summary>
+            <p id="setup-preview" role="status" className="hint" />
+            <label className="choice"><input id="setup-modules" type="checkbox" />Initialize missing submodules recursively</label>
+            <label>Required tools · one per line
+              <textarea id="setup-tools" rows={2} placeholder={"node>=20\npython3==3.12"} maxLength={4000} />
+            </label>
+            <label>Dependency install command
+              <input id="setup-install" placeholder="npm ci" maxLength={4000} />
+            </label>
+            <label>Cache an ignored dependency directory
+              <input id="setup-artifact" placeholder="node_modules" />
+            </label>
+            <p className="hint">On a cache hit, each task gets a private copy instead of running the install command. Leave blank to always install.</p>
+            <div className="option-grid">
+              <label>Setup workers<input id="setup-jobs" type="number" min="1" max="8" defaultValue="1" required /></label>
+              <label>Install retries<input id="setup-retries" type="number" min="0" max="3" defaultValue="0" required /></label>
+            </div>
+            <button type="button" id="setup-save">Save project recipe</button>
+            <span id="setup-saved" role="status" />
+          </details>
           <label>
             What should change?
             <textarea id="ship-brief" required maxLength={24000} rows={4}
@@ -1071,7 +1137,7 @@ export function Workspace() {
             </label>
           </div>
           <p className="hint">
-            Independent tasks run in parallel from committed HEAD. Lintel checks and
+            Independent tasks run in parallel from the selected commit. Lintel checks and
             repairs the integrated branch. Planning costs extra. This is not a total budget.
           </p>
           <label className="choice">

@@ -12,6 +12,7 @@ import {
   useFolderInfo,
 } from "./workspaces";
 import { ThreadMenu, type MenuAt } from "./ThreadMenu";
+import { ThreadPreview } from "./ThreadPreview";
 import { ChatGroups, useChatGroups } from "./ChatGroups";
 import type { Session } from "@overbuilt/sdk";
 
@@ -141,7 +142,7 @@ function Folder({
               >
                 <Button
                   className="thread-link"
-                  title={s.title + " · " + path}
+                  data-thread={s.id}
                   aria-current={s.id === sid}
                   onClick={() => choose(s.id)}
                 >
@@ -485,6 +486,7 @@ export function Sidebar() {
           </nav>
         </section>
       </div>
+      {!rowMenu && <ThreadPreview sessions={sessions}/>}
       {rowMenu &&
         createPortal(
           <ThreadMenu at={rowMenu} close={closeMenu} rename={setRenaming} />,

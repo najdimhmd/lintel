@@ -122,6 +122,30 @@ def test_ask_or_full_access_for_installs():
         assert not asked
 
 
+def test_approval_argument_change_reason_and_withdrawal(tmp_path):
+    from lintel_harness.watch.studio import approval_stamp, write_json
+
+    studio = Studio(tmp_path / "projects")
+    state = studio.create({"workspace": str(tmp_path)})
+    sid = state["id"]
+    studio.workers.add(sid)
+    state.update(status="running", current="c"*32)
+    studio.save(state)
+    path = studio.folder(sid) / "question.json"
+    q = dict(id="a"*32, kind="approve", text="first", whole=True, t=time.time()-4)
+    stamp = approval_stamp(q)
+    write_json(path, {**q, "text": "changed"})
+    with pytest.raises(ValueError, match="Arguments changed"):
+        studio.answer(sid, dict(id=q["id"], yes=True, stamp=stamp))
+    studio.answer(sid, dict(id=q["id"], yes=False, reason="Needs review"))
+    entry = studio.session(sid)["approvals"][-1]
+    assert entry["reason"] == "Needs review" and entry["wait"] >= 4
+    write_json(path, {**q, "id": "b"*32})
+    studio.cancel(sid)
+    assert studio.session(sid)["approvals"][-1]["decision"] == "Withdrawn"
+    assert not path.exists()
+
+
 def test_workspace_task_approval_only_accepts_current_question(tmp_path):
     studio = Studio(tmp_path / "projects")
     state = studio.create({"workspace": str(tmp_path)})

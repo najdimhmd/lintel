@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // What the agent did between a message and its reply, read from the run's recorded events.
 type Event = {
@@ -10,8 +10,13 @@ type Event = {
   is_error?: boolean;
   permission_denied?: boolean;
   call_id?: string;
+  content?: unknown;
+  output?: unknown;
+  result?: unknown;
+  seconds?: number;
+  chars?: number;
 };
-type Call = { name: string; detail: string; failed: boolean; denied?: boolean; pending: boolean; id?: string };
+type Call = { name: string; detail: string; failed: boolean; denied?: boolean; pending: boolean; id?: string; output?:string };
 type Item =
   | { kind: "thought"; text: string }
   | { kind: "tools"; calls: Call[] };
@@ -68,6 +73,11 @@ function timeline(events: Event[]): Item[] {
       call.pending = false;
       call.denied = e.permission_denied === true;
       call.failed = String(e.is_error) === "true";
+      const output=e.content??e.output??e.result??[
+        call.denied?"Denied":call.failed?"Failed":"Succeeded",
+        e.seconds!=null?`${e.seconds}s`:"",e.chars!=null?`${e.chars} characters`:""
+      ].filter(Boolean).join(" · ");
+      call.output=typeof output==="string"?output:JSON.stringify(output);
     }
   }
   return items;
@@ -82,21 +92,47 @@ const brain = glyph("M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .6 6.6A4 4
 const wrench = glyph("M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z");
 const chevron = glyph("M9 6l6 6-6 6");
 
-function Tools({ calls }: { calls: Call[] }) {
-  const [open, setOpen] = useState(false);
+function Tools({ calls,group }: { calls: Call[];group:string }) {
+  const [open, setOpen] = useState(calls.some(c=>c.failed||c.denied));
+  const [,redraw]=useState(0);
+  const key=(c:Call)=>`lintel.tool.${group}.${c.id}`;
+  const unread=calls.filter(c=>!c.pending&&c.id&&!localStorage.getItem(key(c)+".read"));
+  const saved=calls.filter(c=>localStorage.getItem(key(c)+".star"));
+  const root=useRef<HTMLDivElement>(null);
+  const first=useRef<string|undefined>(undefined);
+  function mark(){
+    first.current=unread[0]?.id;
+    for(const c of unread)localStorage.setItem(key(c)+".read","1");
+    redraw(n=>n+1);
+  }
+  useEffect(()=>{
+    const node=root.current!;
+    node.addEventListener("mark-read",mark);
+    return ()=>node.removeEventListener("mark-read",mark);
+  });
+  function expand(){
+    if(!open)mark();
+    setOpen(!open);
+  }
   return (
-    <div className="run-item run-tools" data-open={open}>
-      <button type="button" className="run-row" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div ref={root} className="run-item run-tools" data-open={open} data-unread={unread.length} data-saved={saved.length} data-blocked={calls.some(c=>c.failed||c.denied)}>
+      <button type="button" className="run-row" aria-expanded={open} onClick={expand}>
         {wrench}
-        <span>{summary(calls)}</span>
+        <span>{summary(calls)}{saved.length?` · ${saved.length} saved`:""}</span>
         <i className="run-chevron">{chevron}</i>
       </button>
       {open && (
         <ul className="run-calls">
           {calls.map((c, i) => (
-            <li key={i} data-failed={c.failed}>
+            <li key={i} data-first={first.current===c.id} data-failed={c.failed||!!c.denied} data-bookmark={!!localStorage.getItem(key(c)+".star")}>
               <b>{c.denied ? "Blocked · " : ""}{c.name}</b>
               <code title={c.detail}>{c.detail}</code>
+              {!c.pending&&c.id&&<button aria-label={`Bookmark ${c.name}`} aria-pressed={!!localStorage.getItem(key(c)+".star")} onClick={()=>{
+                const id=key(c)+".star";
+                if(localStorage.getItem(id))localStorage.removeItem(id);else localStorage.setItem(id,"1");
+                redraw(n=>n+1);
+              }}>{localStorage.getItem(key(c)+".star")?"★":"☆"}</button>}
+              {c.output&&<details><summary>Result</summary><pre>{c.output}</pre></details>}
             </li>
           ))}
         </ul>
@@ -121,6 +157,7 @@ export function RunLog({ sid, run, running }: { sid: string; run: string; runnin
           offset = data.offset ?? offset;
           if (!active) return;
           setEvents(all);
+          if(data.more){timer=window.setTimeout(load,0);return;}
           if (!running) cache.set(key, all);
         }
       } catch {}
@@ -145,7 +182,7 @@ export function RunLog({ sid, run, running }: { sid: string; run: string; runnin
             <span>{item.text}</span>
           </div>
         ) : (
-          <Tools key={i} calls={item.calls} />
+          <Tools key={i} group={key} calls={item.calls} />
         ),
       )}
       {thinking && (

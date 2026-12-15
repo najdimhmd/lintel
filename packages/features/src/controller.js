@@ -5,6 +5,15 @@ import {activity} from './Activity'
 import {Harness} from '@overbuilt/sdk'
 import {flushSync} from 'react-dom'
 import {recent,chat} from './Conversation'
+import {setupViews, displayChanges} from "./closedViews"
+import {diffTree} from "./diffTree"
+import {draftLibrary} from "./draftLibrary"
+import {attachmentTools} from "./attachments"
+import {promptEditor} from "./promptEditor"
+import {queueTools} from "./queueTools"
+import {checkSpend,showSpend} from "./spend"
+import {branchPicker} from "./branchPicker"
+import {contextBudget} from "./contextBudget"
 import {alertsEnabled,toggleAlerts} from "./notifications"
 export function startWorkspace() {
   "use strict";
@@ -63,39 +72,25 @@ export function startWorkspace() {
       transaction.onerror = () => reject(transaction.error);
     });
   }
-  async function saveDraft() { await draftStore({text: $("prompt").value, attachments: draft, requestId}); }
+  async function saveDraft() { await library.save(sid||"new",{text: $("prompt").value, attachments: draft.slice(), requestId}); }
   async function restoreDraft() {
     const session = sid, input = $("prompt"), before = input.value, request = requestId;
     const saved = await draftStore().catch(() => null);
     // A late IndexedDB read must not replace typing or a newer session.
     if (sid !== session || request !== requestId || input.value !== before) return;
+    library.remember(session||"new",saved);
     input.value = saved?.text || "";
     syncPrompt();
     draft = saved?.attachments || [];
     requestId = saved?.requestId || uid();
     drawAttachments();
   }
-  function drawAttachments() {
-    $("attachment-list").replaceChildren();
-    draft.forEach((file, index) => {
-      const box = el("div", null, "attachment");
-      if (file.type.startsWith("image/")) { const image = el("img"); image.src = "data:" + file.type + ";base64," + file.data; image.alt = file.name; box.append(image); }
-      const remove = el("button", "×"); remove.type = "button"; remove.setAttribute("aria-label", "Remove " + file.name);
-      remove.onclick = handle(async () => { draft.splice(index, 1); requestId = uid(); drawAttachments(); await saveDraft(); });
-      box.append(el("span", file.name), remove); $("attachment-list").append(box);
-    });
-  }
+  const attachments=attachmentTools({el,handle,notice,get:()=>({sid,draft}),
+    commit:async()=>{requestId=uid();drawAttachments();await saveDraft();}});
+  function drawAttachments(){attachments.draw();budget.update();}
   async function addFiles(files) {
     attached++;
-    try {
-      for (const file of files) {
-        if (draft.length >= 4) throw new Error("Attach at most four files per message.");
-        const image = /image\/(png|jpeg|webp|gif)$/.test(file.type);
-        if ((!image && !/\.(txt|md|json|csv|log|py|js|ts|toml|ya?ml)$/i.test(file.name)) || file.size > (image ? 4000000 : 100000)) throw new Error("Use PNG, JPEG, GIF or WebP under 4 MB, or a UTF-8 text file under 100 KB.");
-        const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(",")[1]); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
-        draft.push({name: file.name, type: image ? file.type : "text/plain", data}); requestId = uid();
-      }
-    } finally { attached--; drawAttachments(); await saveDraft(); }
+    try {await attachments.add(files);} finally {attached--;}
   }
   // Row actions from the sidebar menu; the list is refreshed right after each one.
   const act = (id, action, value) => handle(async () => {
@@ -115,14 +110,26 @@ export function startWorkspace() {
   })();
   function sidebar() {
     if (modal.open) redrawReviews();
-    const signature = JSON.stringify([sid, sessions, projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones])]);
+    const signature = JSON.stringify([sid, sessions, searchFailed, projects.map(item => [item.id, item.name, item.workspace,item.status, !!item.asking, item.passed, item.milestones,item.branch,item.task_ids])]);
     if (signature === sidebarVersion) return;
+    document.body.dataset.activeSession = logs ? "" : sid || "";
+    window.dispatchEvent(new CustomEvent("lintel-sessions",{detail:sessions}));
+    if ($("switch-dialog").open) switchResults();
     sidebarVersion = signature;
     recent.publish({sessions,projects:projects.slice(0,prefs.recent),sid,projectId,choose:id=>handle(()=>choose(id))(),act});
   }
+  let searchFailed = false;
   async function refreshProjects() {
     projectsUpdated = Date.now();
-    const value = await api("/api/projects");
+    let value;
+    try {
+      value = await api("/api/projects");
+      searchFailed = false;
+    } catch (error) {
+      searchFailed = true;
+      if ($("switch-dialog").open) switchResults();
+      throw error;
+    }
     projects = (value.projects || []).slice().sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || (b.updated || 0) - (a.updated || 0));
     sidebar();
     if (!logs && !sid && !watchingId && projects[0]?.status === "running") {
@@ -144,7 +151,8 @@ export function startWorkspace() {
       await draftStore({}, "new");
     } else await restoreDraft();
     if (panel.current() !== "workspace") setView("workspace");
-    $("changes-output").textContent = "Select Changes to inspect this conversation.";
+    $("diff-tree").replaceChildren();
+    displayChanges("Select Changes to inspect this conversation.");
     await refresh(); sidebar();
   }
   const modal = el("dialog", null, "runtime-sheet");
@@ -199,14 +207,44 @@ export function startWorkspace() {
       ...(local.length ? [jump("local-review", "Project approval", local)] : [])];
   }
   function approval(q, endpoint, target) {
-    if (!q || modal.dataset.key === q.id) return;
+    if (!q || (modal.dataset.key === q.id && modal.dataset.scope===q.text && modal.dataset.stamp===(q.stamp||""))) return;
     rememberReview("cursor", sid);
     sheet(q.id, q.kind === "approve" ? "Approve this action?" : "Review checkpoint");
+    modal.dataset.scope=q.text;
+    modal.dataset.stamp=q.stamp||"";
     const area = el("pre", q.text);
     const error = el("p");
     modal.append(el("p", (target === "docker" ? "Docker" : target === "local" ? "Local" : "Build") +
       " · " + $("title").textContent), area, error);
     if (!q.whole) error.textContent = "Part of the request is hidden. You can only decline here.";
+    const reason=el("textarea");
+    if(endpoint.startsWith("/api/workspace/")){
+      const run=state.messages.find(m=>m.id===state.current);
+      modal.insertBefore(el("p",`Task: ${run?.text.slice(0,100)||state.title} · Worktree: ${state.workspace}`),area);
+      const previous=state.approvals?.findLast(item=>item.decision==="Approved");
+      if(previous){
+        const details=el("details");
+        details.append(el("summary",previous.scope===q.text?"Same as previous approval":"Changed since previous approval"),el("code",previous.scope));
+        modal.append(details);
+      }
+      const wait=el("p");
+      const tick=()=>{
+        if(!wait.isConnected||!modal.open)return;
+        const now=Date.now()/1000;
+        wait.textContent=`Waiting ${Math.max(0,Math.floor(now-(q.t||now)))}s · Execution ${Math.max(0,Math.floor((q.t||now)-(run?.started||q.t||now)-(run?.approval_wait||0)))}s · One invocation only`;
+        setTimeout(tick,1000);
+      };
+      modal.append(wait);tick();
+      if(run){
+        const link=el("a","View transcript before request");
+        link.href=`/workspace?session=${sid}&turn=${run.id}&transcript=1`;
+        link.onclick=e=>{e.preventDefault();inspectTranscript(run.id);};
+        modal.append(link);
+      }
+      reason.placeholder="Reason for declining (optional)";reason.maxLength=300;
+      reason.setAttribute("aria-label","Reason for declining");
+      modal.append(reason);
+    }
     const actions = el("div", null, "runtime-actions");
     for (const yes of [false,true]) {
       const b = el("button", yes ? "Allow once" : "Decline", yes ? "primary" : "");
@@ -215,8 +253,8 @@ export function startWorkspace() {
         const from = sid;
         for (const control of modal.querySelectorAll("button")) control.disabled = true;
         try {
-          await api(endpoint,{id:q.id, yes});
-          if (modal.dataset.key !== q.id || sid !== from) return;
+          await api(endpoint,{id:q.id, yes,...(q.stamp?{stamp:q.stamp,reason:yes?"":reason.value}:{})});
+          if (modal.dataset.key !== q.id || sid !== from || modal.dataset.scope!==q.text) return;
           modal.close();
           await refresh();
           if (reviewPrefs("auto") === "yes" && from === sid) {
@@ -277,10 +315,35 @@ export function startWorkspace() {
     modal.oncancel = event => event.preventDefault();
   }
   let redrawReviews = () => {};
+  function inspectTranscript(id){
+    const dialog=el("dialog",null,"runtime-sheet");
+    const close=el("button","Back to approval");close.onclick=()=>dialog.close();
+    dialog.append(el("h2","Conversation before approval"),close);
+    for(const message of state.messages){
+      dialog.append(el("strong",message.role),el("pre",message.text));
+      if(message.id===id)break;
+    }
+    dialog.onclose=()=>dialog.remove();
+    document.body.append(dialog);dialog.showModal();dialog.scrollTop=dialog.scrollHeight;
+  }
   function renderSession(next) {
     if (state?.id !== next.id || !next.preview) pinMode(false);
     $("preview-pin").disabled = !next.preview;
     state = next;
+    budget.update();
+    window.dispatchEvent(new Event("lintel-queue"));
+    const decisions=$("approval-history");
+    const records=next.approvals||[];
+    if(decisions.dataset.version!==JSON.stringify([next.id,records])){
+      decisions.dataset.version=JSON.stringify([next.id,records]);
+      decisions.hidden=!records.length;
+      decisions.replaceChildren(el("summary",`Approval history (${records.length})`));
+      for(const row of records.slice().reverse()){
+        const detail=el("details");
+        detail.append(el("summary",[row.decision,row.wait!=null?`${row.wait}s waiting`:"",row.reason].filter(Boolean).join(" · ")),el("code",row.scope));
+        decisions.append(detail);
+      }
+    }
     $("title").textContent = next.title; $("workspace-path").textContent = next.workspace;
     document.querySelector('[data-nav="logs"]').href = "/logs?session=" + sid;
     document.querySelector('[data-nav="workspace"]').href = "/workspace?session=" + sid;
@@ -308,9 +371,10 @@ export function startWorkspace() {
     if (signature !== version) {
       version = signature;
       const nearBottom = $("messages").scrollHeight - $("messages").scrollTop - $("messages").clientHeight < 100;
+      const field=$("prompt"), anchor=document.activeElement===field?[field.selectionStart,field.selectionEnd,field.selectionDirection,field.scrollTop]:null;
       flushSync(()=>chat.publish({control:next.control, token, refresh:async () => {
         if (sid === next.id) { notice(""); await refresh(); }
-      },workspace:next.workspace,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
+      },workspace:next.workspace,deliveryId:next.delivery_id,messages:next.messages,markdown:prefs.markdown,sid,copy:text=>handle(()=>copy(text))(),
         preview: async (run,action) => {
           if (sid !== next.id) return;
           if (action !== "show") await api(route("/app-preview"), {run,action});
@@ -333,6 +397,10 @@ export function startWorkspace() {
         }
       }));
       if (nearBottom || next.messages.length < 3) $("messages").scrollTop = $("messages").scrollHeight;
+      if(anchor&&document.activeElement===field&&!editor.composing()){
+        if(field.selectionStart!==anchor[0]||field.selectionEnd!==anchor[1])field.setSelectionRange(...anchor.slice(0,3));
+        field.scrollTop=anchor[3];
+      }
       const old = $("log-run").value;
       $("log-run").replaceChildren(...next.messages.filter(m => m.role === "user").map(m => { const option = el("option", new Date(m.time * 1000).toLocaleTimeString() + " · " + m.text.slice(0, 65)); option.value = m.id; return option; }));
       $("log-run").value = next.messages.some(m => m.role === "user" && m.id === old) ? old : next.current || next.messages.findLast(m => m.role === "user")?.id || "";
@@ -341,7 +409,13 @@ export function startWorkspace() {
     const known = userRuns.filter(m => m.result?.cost_usd != null);
     const total = known.reduce((sum, m) => sum + m.result.cost_usd, 0);
     const missing = userRuns.some(m => !["queued", "running", "cancelled"].includes(m.status) && (!m.result || m.result.cost_complete === false || m.result.cost_usd == null));
-    $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "";
+    $("spend").hidden=false;
+    $("spend").textContent = known.length ? "$" + total.toFixed(4) + " recorded estimate" + (missing ? " · incomplete" : "") : "Spend";
+    $("spend").onclick=handle(async()=>{
+      const current=sid;
+      const data=await api(route("/spend"));
+      if(current===sid)showSpend(el,state,options,data);
+    });
     $("spend").title = "API-equivalent estimate. Subscription cost is not an invoice. Running work may not be included yet.";
     if (document.activeElement !== $("preview-url")) $("preview-url").value = next.preview || "";
     if (!logs && (next.preview || "") !== ($("preview-frame").getAttribute("src") || "")) {
@@ -692,19 +766,26 @@ export function startWorkspace() {
     channel.port1.onmessage = ({data}) => finish(typeof data === "string" && /^[\w.:()> -]{1,400}$/.test(data) ? data : "");
     frame.contentWindow.postMessage({type:"lintel:point",x,y}, url.origin, [channel.port2]);
   };
+  let diffRequest=0;
   async function changes() {
     if (!sid) return;
     const id = sid;
+    const request=++diffRequest;
+    $("diff-tree").replaceChildren();
     $("changes-output").textContent = "Reading changes…";
     const result = await api(route("/changes"));
-    if (sid === id) $("changes-output").textContent = result.text;
+    if (sid === id && request===diffRequest)
+      diffTree(result, path=>api(route("/changes?file="+encodeURIComponent(path))),copy);
   }
   function setView(name) {
     flushSync(() => panel.publish(name));
     if (name === "changes") changes().catch(error => notice(error.message));
     if (name === "workspace") drawWorker();
   }
+  const budget=contextBudget({el,handle,api,get:()=>({state,options,draft}),input:$("prompt"),meter:$("context-meter"),
+    commit:async()=>{requestId=uid();drawAttachments();await saveDraft();}});
   function runSummary() {
+    budget.update();
     const project = options.mode === "project";
     const parts = [project ? "Project" : "Task", options.model, options.budget ? "$" + options.budget + " limit" : "No budget limit"];
     if (project && options.plan) parts.push(options.plan);
@@ -810,21 +891,65 @@ export function startWorkspace() {
     button.querySelector(".station-art").replaceWith(HW.art(button.dataset.place));
   });
   let picker;
+  const closedViews = setupViews(()=>sid,()=>sessions,setView,notice);
+  const library=draftLibrary({db,el,handle,api,notice,
+    context:()=>({sid:sid||"new",sessions,text:$("prompt").value,attachments:draft.slice(),model:options.model,effort:options.effort||"high"}),
+    apply:async(text,files)=>{
+      $("prompt").value=text;draft=files;requestId=uid();
+      syncPrompt();drawAttachments();await saveDraft();
+    }
+  });
+  const editor=promptEditor({input:$("prompt"),form:$("composer"),tools:$("prompt-tools"),el,workspace:()=>state?.workspace,prefs});
+  const showQueue=queueTools({el,handle,api,current:()=>state,refresh});
+  const bases=branchPicker({el,api,$});
   function commands() {
     return [
       ...reviewCommands(),
+      ...editor.commands(),
       ["ship","Deliver from a brief",() => {
         if (!sid || state?.id !== sid) return openPicker("ship");
         $("ship-form").reset();
         $("ship-form").dataset.session = sid;
         $("ship-form").dataset.request = uid();
-        $("ship-context").textContent = `${state.workspace} · ${options.model}`;
+        delete $("ship-form").dataset.retry;
+        const previous=state.messages.findLast(m=>m.shipping);
+        $("setup-retry").hidden=!previous?.setup_failed;
+        $("setup-retry").onclick=()=>{
+          $("ship-form").dataset.retry=state.delivery_id;
+          $("ship-brief").value=previous.text;
+          $("ship-check").value=previous.shipping.check;
+          $("ship-cost").value=previous.options.budget;
+          $("setup-fields").open=true;
+          $("setup-retry").hidden=true;
+          $("ship-title").textContent="Retry setup · saved plan";
+          for(const [key,value] of Object.entries(previous.shipping.setup||{})){
+            if(key==="submodules")$("setup-modules").checked=value;
+            else if($("setup-"+key))$("setup-"+key).value=value;
+          }
+        };
+        $("ship-title").textContent="Deliver from a brief";
+        $("ship-context").title = state.workspace;
+        $("ship-context").textContent = `${state.workspace.split("/").pop()} · ${options.model}`;
         $("ship-error").textContent = "";
         $("ship-brief").value = $("prompt").value;
         $("ship-cost").value = options.budget || "";
         $("ship-dialog").showModal();
+        bases.load();
       }],
       ["new","New conversation",() => $("new-session").click()],
+      ["reference","Link a conversation",() => $("link-thread").click()],
+      ["closed","Recently closed views",closedViews.show],
+      ["drafts","Draft library · stash or restore",library.show],
+      ["queue","Manage queued work",showQueue],
+      ["context","Context budget and pinned instructions",budget.show],
+      ["alerts","Notification center and quiet hours",()=> $("alert-center").showModal()],
+      ["privacy", (reviewPrefs("preview-privacy")==="yes"?"Show":"Hide")+" thread snippets for screen sharing",()=>{
+        const hide = reviewPrefs("preview-privacy")!=="yes";
+        rememberReview("preview-privacy",hide?"yes":"no");
+        if(hide && reviewPrefs("preview-privacy")!=="yes")return;
+        window.dispatchEvent(new Event("lintel-privacy"));
+        notice(hide?"Thread snippets hidden.":"Thread snippets visible.");
+      }],
       ["plan","Plan and launch a build",() => $("add-project").click()],
       ["parallel","Start parallel builds",() => {
         if (!sid || state?.id !== sid) return openPicker("parallel");
@@ -851,8 +976,13 @@ export function startWorkspace() {
     const form = $("ship-form"), button = $("ship-start"), id = form.dataset.session;
     if (button.disabled || id !== sid) return;
     button.disabled = true;
+    let blocked=false;
+    const fields=$("delivery-base");
+    fields.disabled=true;
     try {
       await api(route("/ship"), {
+        ...bases.selection(),
+        retry_setup:form.dataset.retry,
         request_id:form.dataset.request, prompt:$("ship-brief").value,
         check:$("ship-check").value, economy:$("ship-economy").value.trim(),
         confirmed:$("ship-confirm").checked,
@@ -861,18 +991,48 @@ export function startWorkspace() {
       });
       $("ship-dialog").close();
       if (id === sid) await refresh();
-    } catch (error) { $("ship-error").textContent = error.message; }
-    finally { button.disabled = false; }
+    } catch (error) {
+      blocked=bases.blocked(error.message);
+      if(!blocked)$("ship-error").textContent = error.message;
+    } finally { fields.disabled=false;button.disabled=blocked; }
   };
   function switchResults() {
     const query = $("switch-query").value.trim().toLowerCase();
     const list = $("switch-results");
-    const rows = [];
-    for (const [id,title,action] of commands()) {
-      if (!title.toLowerCase().includes(query)) continue;
+    const focus = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const rows = [], exact = [], items = [];
+    const aliases = {ship:"ship deliver delivery",new:"chat",reference:"link thread",builds:"builds",
+      plan:"planner",settings:"preferences",model:"provider",preview:"browser",changes:"diff git"};
+    const key = "lintel.commands."+ (state?.workspace || "global");
+    let history = [];
+    try {
+      const parsed=JSON.parse(localStorage.getItem(key)||"[]");
+      if(Array.isArray(parsed))history=parsed;
+    } catch { /* Optional history */ }
+    const rank=id=>history.includes(id)?history.indexOf(id):10;
+    const branch=projects.find(p=>p.workspace===state?.workspace)?.branch;
+    const bind=(row,id,detail)=>{
+      row.dataset.key=id;
+      row.onfocus=()=>{$("switch-target").textContent=detail||"";};
+    };
+    function highlight(text) {
+      const label=el("span");
+      const at=text.toLowerCase().indexOf(query);
+      if(!query||at<0)label.textContent=text;
+      else label.append(text.slice(0,at),el("mark",text.slice(at,at+query.length)),text.slice(at+query.length));
+      return label;
+    }
+    for (const [id,title,action] of commands().sort((a,b)=>rank(a[0])-rank(b[0]))) {
+      if (!(title+" "+(aliases[id]||"")).toLowerCase().includes(query)) continue;
       const row = el("button");
-      row.append(el("span",title),el("small","Command"));
+      const reason = id==="reference"&&!sessions.some(s=>s.id!==sid)?"Start another conversation":
+        ["changes","preview"].includes(id)&&!sid?"Choose a conversation":"";
+      row.disabled=!!reason;
+      bind(row,"command:"+id,["ship","changes","preview","parallel","plan"].includes(id)?
+        [state?.workspace,branch&&`Branch: ${branch}`].filter(Boolean).join(" · "):"");
+      row.append(highlight(title),el("small",reason||(history.includes(id)?"Recent":"Command")));
       row.onclick = handle(async () => {
+        try {localStorage.setItem(key,JSON.stringify([id,...history.filter(v=>v!==id)].slice(0,6)));} catch {}
         $("switch-dialog").close();
         if (logs && !["settings","builds"].includes(id)) {
           location.assign("/workspace?command=" + id + (sid ? "&session=" + encodeURIComponent(sid) : ""));
@@ -885,18 +1045,40 @@ export function startWorkspace() {
       const conversation = item.title != null;
       const title = conversation ? item.title : HW.projectName(item);
       const type = conversation ? "Conversation" : "Project";
-      if (![title, item.name, type, item.workspace].join(" ").toLowerCase().includes(query)) continue;
+      const task = query && item.task_ids?.find((id,i)=>id.toLowerCase()===query||
+        `${String(i+1).padStart(2,"0")}-${id.toLowerCase()}`===query);
+      const direct = query && (task||item.id.toLowerCase()===query);
+      const path = item.workspace||"";
+      if (!direct&&![title, item.name, type, path,item.id,item.branch,...(item.task_ids||[])].join(" ").toLowerCase().includes(query)) continue;
       const row = el("button");
-      row.append(el("span", title), el("small", type + " · " + item.status));
-      row.title = item.workspace;
+      const label=highlight(title);
+      if(query&&path.toLowerCase().includes(query))label.append(el("br"),highlight(path));
+      bind(row,type+":"+item.id,[path,item.branch&&`Branch: ${item.branch}`].filter(Boolean).join(" · "));
+      row.append(label,el("small",(task||type)+" · "+item.status));
+      row.title = path;
       row.onclick = handle(async () => {
         $("switch-dialog").close();
         if (conversation) await choose(item.id);
         else location.href = (logs ? "/logs?project=" : "/p/") + encodeURIComponent(item.id);
       });
-      rows.push(row);
+      (direct?exact:items).push(row);
     }
-    list.replaceChildren(...(rows.length ? rows : [el("p", "No matching commands, chats or projects.", "hint")]));
+    const count=rows.length+items.length+exact.length;
+    const grouped=[];
+    for(const [label,entries] of [["Exact matches",exact],["Actions",rows],["Conversations and projects",items]]) {
+      if(entries.length)grouped.push(el("h3",label),...entries);
+    }
+    if(searchFailed){
+      const retry=el("button","Project search unavailable · Retry");
+      bind(retry,"retry","");
+      retry.onclick=()=>refreshProjects().catch(()=>{});
+      grouped.push(retry);
+    }
+    const message=`${count} result${count===1?"":"s"}`;
+    if($("switch-count").textContent!==message)$("switch-count").textContent=message;
+    $("switch-target").textContent="";
+    list.replaceChildren(...(grouped.length?grouped:[el("p","No matching commands, chats or projects.","hint")]));
+    if(focus)(grouped.find(row=>row.dataset.key===focus&&!row.disabled)||$("switch-query")).focus();
   }
   $("jump").querySelector("kbd").textContent = /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   $("jump").onclick = () => {
@@ -906,7 +1088,7 @@ export function startWorkspace() {
   $("switch-query").oninput = switchResults;
   $("switch-dialog").onkeydown = event => {
     if (event.key === "Escape") { event.preventDefault(); $("switch-dialog").close(); return; }
-    const rows = [$("switch-query"), ...$("switch-results").querySelectorAll("button")];
+    const rows = [$("switch-query"), ...$("switch-results").querySelectorAll("button:not(:disabled)")];
     const i = rows.indexOf(document.activeElement);
     if (event.key === "Enter" && i === 0) { event.preventDefault(); rows[1]?.click(); }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -1127,9 +1309,59 @@ export function startWorkspace() {
     const brief = el("details");
     brief.append(el("summary", "Instructions for the builder and reviewer"), el("p", d.plan.goal));
     guideBody.append(answers, brief, el("h3", "Milestones"));
-    for (const m of d.plan.milestones) {
+    const revise=async(op,stage,value)=>{
+      planDraft=await guideApi("revise",{op,stage,value});
+      guideReview();
+      const item=Array.from(guideBody.querySelectorAll("[data-stage]")).find(node=>node.dataset.stage===stage);
+      if(item)item.open=true;
+      (item||guideBody.querySelector(".revision-tools"))?.scrollIntoView({block:"nearest"});
+    };
+    const tools=el("div",null,"guide-tools revision-tools");
+    const width=waves=>Math.max(...waves.map(w=>w.length));
+    const changes=Object.entries(d.changes).map(([key,value])=>`${key}: ${value}`);
+    guideBody.append(el("p",`Potential parallel tasks: ${width(d.previous_waves)} → ${width(d.waves)}. Builds run in dependency order.`),
+      el("p",`Revision ${d.rev} · ${changes.join(", ")||"No milestone changes"}`),tools);
+    if(d.excluded.length)guideBody.append(el("p","Excluded with dependents: "+d.excluded.join(", "),"guide-warning"));
+    if(!d.session){
+      const note=el("input");note.placeholder="Reviewer note";note.setAttribute("aria-label",note.placeholder);
+      tools.append(guideButton("Regenerate plan",()=>revise("regenerate")),note,
+        guideButton("Save note",()=>revise("note",null,note.value)),
+        d.approved?el("strong",`Revision ${d.approved} approved`):guideButton("Approve for export",()=>revise("approve")));
+    }
+    if(d.approved){
+      tools.append(guideButton(`Export approved revision ${d.approved}`,()=>{
+        const link=el("a");
+        link.download=`plan-${d.digest}.json`;
+        link.href=URL.createObjectURL(new Blob([d.export],{type:"application/json"}));
+        link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      }),el("code","SHA-256: "+d.digest));
+    }
+    for(const note of d.notes||[])guideBody.append(el("p",`Revision ${note.revision} · ${note.text}`));
+    const uncovered=d.stages.filter(m=>!m.done?.trim()).flatMap(m=>m.criteria);
+    guideBody.append(el("p",uncovered.length?"Missing verification: "+uncovered.join("; "):"All milestones have a verification command."));
+    for (const m of d.stages) {
       const detail = el("details", null, "guide-stage");
-      detail.append(el("summary", m.title), el("p", m.task));
+      detail.dataset.stage=m.id;
+      detail.append(el("summary", m.title+(m.locked?" · Locked":"")+(m.optional?" · Optional":"")), el("p", m.task),el("code",m.done||"Missing check"));
+      if(!d.session){
+        const actions=el("div",null,"guide-tools");
+        actions.append(guideButton(m.locked?"Unlock":"Lock approved milestone",()=>revise("lock",m.id)));
+        if(!m.locked){
+          const criteria=el("textarea");criteria.value=m.criteria.join("\n");criteria.setAttribute("aria-label","Acceptance criteria");
+          const follow=el("input");follow.placeholder="Follow-up task";follow.setAttribute("aria-label",follow.placeholder);
+          actions.append(guideButton(m.optional?"Make required":"Mark optional",()=>revise("optional",m.id)),criteria,
+            guideButton("Save criteria",()=>revise("criteria",m.id,criteria.value)),follow,
+            guideButton("Split task",()=>revise("split",m.id,follow.value)));
+          if(m!==d.stages.at(-1))actions.append(guideButton("Merge with next",()=>revise("merge",m.id)));
+          const deps=el("fieldset");deps.append(el("legend","Run after"));
+          for(const other of d.stages.filter(row=>row.id!==m.id)){
+            const label=el("label"),box=el("input");box.type="checkbox";box.value=other.id;box.checked=m.after.includes(other.id);
+            label.append(box," "+other.id);deps.append(label);
+          }
+          actions.append(deps,guideButton("Save dependencies",()=>revise("after",m.id,Array.from(deps.querySelectorAll(":checked"),box=>box.value))));
+        }
+        detail.append(actions);
+      }
       guideBody.append(detail);
       for (const c of m.criteria) guideBody.append(el("p", c, "guide-criterion"));
     }
@@ -1287,13 +1519,15 @@ export function startWorkspace() {
     runSummary(); requestId = uid(); await saveDraft(); $("options-dialog").close();
   });
   function syncPrompt() {
+    budget.update();
+    editor.draw();
     const input = $("prompt");
     $("send").disabled = busy || !input.value.trim();
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 220) + "px";
   }
   $("composer").onsubmit = handle(async event => {
-    event.preventDefault(); if (busy || attached) return;
+    event.preventDefault(); if (busy || attached || editor.composing()) return;
     if (!sid) return openPicker();
     if (!$("prompt").value.trim()) return;
     if (!options.model || !enabled.current().includes(options.provider)) {
@@ -1304,7 +1538,12 @@ export function startWorkspace() {
     busy = true; $("send").disabled = true;
     try {
       const currentSid = sid, currentRequest = requestId;
-      const payload = {request_id: requestId, prompt: $("prompt").value, attachments: draft, options};
+      await attachments.validate();
+      if(currentSid!==sid||currentRequest!==requestId)return;
+      if(!await checkSpend(state,options,()=>api(route("/spend"))))return;
+      if(currentSid!==sid||currentRequest!==requestId)return;
+      const captions=draft.filter(f=>f.caption).map(f=>`${f.name}: ${f.caption}`);
+      const payload = {request_id: requestId, prompt: $("prompt").value+(captions.length?"\n\nImage captions:\n"+captions.join("\n"):""), attachments: draft.map(({name,type,data})=>({name,type,data})), options:{...options,...budget.settings()}};
       livePrompt("Sending…");
       await saveDraft();
       if (currentSid !== sid) return;
@@ -1341,7 +1580,7 @@ export function startWorkspace() {
     historyIndex = index;
   });
   $("prompt").onkeydown = event => {
-    if ((!prefs.enter && !event.metaKey && !event.ctrlKey) || event.key !== "Enter" || event.isComposing || event.keyCode === 229 ||
+    if ((!prefs.enter && !event.metaKey && !event.ctrlKey) || event.key !== "Enter" || editor.composing() || event.isComposing || event.keyCode === 229 ||
         event.shiftKey || event.altKey || event.defaultPrevented) return;
     event.preventDefault();
     if (!event.repeat && $("prompt").value.trim()) $("composer").requestSubmit();
@@ -1413,6 +1652,16 @@ export function startWorkspace() {
     if (!sid && sessions.length && !projectId) sid = sessions[0].id;
     if (!$("prompt").value && !draft.length) await restoreDraft();
     sidebar(); await refresh();
+    closedViews.init();
+    const turn=params.get("turn");
+    if(turn&&params.get("transcript")==="1"&&state?.messages.some(m=>m.id===turn))inspectTranscript(turn);
+    if(turn)requestAnimationFrame(()=>{
+      const article=document.getElementById("turn-"+turn);
+      if(!article)return;
+      article.tabIndex=-1;
+      article.focus({preventScroll:true});
+      article.scrollIntoView({block:"center"});
+    });
     const requested = params.get("command");
     if (!logs && requested) {
       const url = new URL(location.href);

@@ -127,7 +127,7 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         if st is None or not st.is_dir:
             return error(f"Error: cwd is not an existing directory: {rel}")
     run = command
-    if ctx.permissions.authorize_bash(command) == Decision.ALLOW:
+    if ctx.permissions.authorize_bash(command, cwd) == Decision.ALLOW:
         # the file tools are held to the workspace; a command the rules allow is held to it too
         found = _found(ctx, command, cwd)
         if found is None:  # what is missing is not known either, so no approval can run the line
@@ -135,11 +135,14 @@ def bash(args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
                          "the command was not run")
         planted, missing = found
         if planted:  # first: the questions below are put to git itself
-            ctx.permissions.authorize("bash (a program inside the workspace)", command)
+            ctx.permissions.authorize("bash (a program inside the workspace)",
+                                      f"Working directory: {cwd}\n{command}")
         elif _reads_sensitive(ctx, command, cwd, no_git="git" in missing):
-            ctx.permissions.authorize("bash (sensitive path)", command)
+            ctx.permissions.authorize("bash (sensitive path)",
+                                      f"Working directory: {cwd}\n{command}")
         elif _leaves_workspace(ctx, command, cwd):
-            ctx.permissions.authorize("bash (path outside the workspace)", command)
+            ctx.permissions.authorize("bash (path outside the workspace)",
+                                      f"Working directory: {cwd}\n{command}")
         if missing:  # a shell may hand a missing command to a handler; nothing is handed anything
             names = ", ".join(missing)
             return error(f"Error: {names} is not installed here; the command was not run")

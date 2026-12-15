@@ -628,7 +628,7 @@ def _git_dirs(ws: Path) -> tuple[Path, Path]:
     return gd, (ws / common).resolve()  # --git-common-dir is relative to the working directory
 
 
-def _git_fingerprint(ws: Path) -> str:
+def _git_fingerprint(ws: Path, *, previous_root: Path | None = None) -> str:
     """Repo-level git config the agent could use to run code when the harness calls git."""
     h = hashlib.sha256()
     gd, common = _git_dirs(ws)
@@ -637,7 +637,9 @@ def _git_fingerprint(ws: Path) -> str:
     files = [p for p in files if p.name != "refs"]  # what git gc writes for dumb http, never read
     for p in dict.fromkeys(files):
         if p.is_file():
-            h.update(str(p).encode() + b"\0" + p.read_bytes())
+            original = (previous_root / p.relative_to(ws)
+                        if previous_root and p.is_relative_to(ws) else p)
+            h.update(str(original).encode() + b"\0" + p.read_bytes())
     # every setting in force and the file it came from: an included file is config too
     hooks = common / "hooks"  # a hook runs as the owner on their next git command
     for p in sorted(hooks.iterdir()) if hooks.is_dir() else []:

@@ -11,6 +11,7 @@ _parser = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethro
 def format_message(text: str) -> list | None:
     """Keep text intact for copying. Bound the extra work on each session poll."""
     events = []
+    lines = text.split("\n")
 
     def emit(tokens):
         for token in tokens:
@@ -18,7 +19,13 @@ def format_message(text: str) -> list | None:
             if kind == "inline":
                 emit(token.children)
             elif kind in ("fence", "code_block"):
-                events.append(("block", token.content))
+                closed = False
+                if kind == "fence" and token.info.strip() == "mermaid" and token.map:
+                    first, end = token.map
+                    last = lines[end - 1].strip()
+                    closed = end > first + 1 and last.startswith(token.markup) and not last.strip(
+                        token.markup[0])
+                events.append(("mermaid" if closed else "block", token.content))
             elif kind in ("code_inline", "text", "image"):
                 events.append(("code" if kind == "code_inline" else "text", token.content))
             elif kind in ("softbreak", "hardbreak"):

@@ -5,6 +5,223 @@ from test_watch_page import drive
 
 
 @in_a_browser
+def test_prompt_formatting_and_composition(monkeypatch, tmp_path, site):  # noqa: F811
+    result = drive(monkeypatch, tmp_path / "editor", site, "/workspace", r"""
+      const win=f.contentWindow,p=q("#prompt");
+      const paste=text=>{
+        const data=new win.DataTransfer(); data.setData("text/plain",text);
+        p.dispatchEvent(new win.ClipboardEvent("paste",{clipboardData:data,cancelable:true}));
+      };
+      p.focus();p.value="  ";paste("if ok:\n  run()");
+      out.code=p.value;
+      button("#prompt-tools",/Undo/).click();
+      out.undo=p.value;
+      p.select();paste("src/main.ts");
+      button("#prompt-tools",/main.ts/).click();
+      out.removed=p.value;
+      paste("run\u200bnow");
+      button("#prompt-tools",/Reveal/).click();
+      out.visible=p.value;
+      p.value="{{one}} then ${two}";p.setSelectionRange(0,0);
+      const key=key=>p.dispatchEvent(new KeyboardEvent("keydown",{key,cancelable:true,bubbles:true}));
+      key("Tab");key("Tab");
+      out.token=p.value.slice(p.selectionStart,p.selectionEnd);
+      out.sent=false;
+      q("#composer").addEventListener("submit",e=>{e.preventDefault();e.stopImmediatePropagation();out.sent=true;},true);
+      p.dispatchEvent(new win.CompositionEvent("compositionstart"));
+      key("Enter");
+      p.dispatchEvent(new win.CompositionEvent("compositionend"));
+    """)
+    assert result == dict(code="  if ok:\n    run()", undo="  if ok:\n  run()", removed="",
+                          visible="run[U+200B]now", token="${two}", sent=False)
+
+
+@in_a_browser
+def test_attachment_order_and_duplicate_content(monkeypatch, tmp_path, site):  # noqa: F811
+    result = drive(monkeypatch, tmp_path / "files", site, "/workspace", """
+      const win=f.contentWindow, files=new win.DataTransfer();
+      for(const [name,text] of [["a","first"],["b","second"],["c","first"]])
+        files.items.add(new win.File([text],name+".txt",{type:"text/plain"}));
+      q("#files").files=files.files;
+      q("#files").dispatchEvent(new Event("change"));
+      await until(()=>flat(q("#notice")).includes("Already attached"));
+      const rows=()=>all("#attachment-list .attachment");
+      out.count=rows().length;
+      rows()[0].dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",altKey:true,bubbles:true}));
+      out.order=rows().map(row=>flat(row.querySelector("span")));
+    """)
+    assert result == {"count": 2, "order": ["b.txt", "a.txt"]}
+
+
+@in_a_browser
+def test_stash_append_and_recover(monkeypatch, tmp_path, site):  # noqa: F811
+    result = drive(monkeypatch, tmp_path / "stash", site, "/workspace", """
+      const panel='dialog[data-key=drafts]';
+      const input=(field,text)=>{field.value=text;field.dispatchEvent(new Event("input",{bubbles:true}));};
+      const open=async()=>{
+        q("#jump").click();
+        button("#switch-results",/Draft library/).click();
+        await until(()=>q(panel).open);
+      };
+      input(q("#prompt"),"First");
+      await open();
+      input(q(panel+" input"),"Design");
+      button(panel,/Stash draft/).click();
+      await until(()=>flat(q(panel)).includes("Design"));
+      out.empty=q("#prompt").value;
+      button(panel,/Discard/).click();
+      await until(()=>button(panel,/Recover/));
+      button(panel,/Recover/).click();
+      await until(()=>button(panel,/Restore/));
+      button(panel,/Close/).click();
+      input(q("#prompt"),"Keep this");
+      await open();
+      button(panel,/Append/).click();
+      await until(()=>!q(panel).open);
+      out.text=q("#prompt").value;
+    """)
+    assert result == {"empty": "", "text": "Keep this\n\nFirst"}
+
+
+@in_a_browser
+def test_background_failure_inbox(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio
+
+    studio = Studio(demo)
+    home = studio.create({"workspace": str(tmp_path), "title": "Home"})
+    failed = studio.create({"workspace": str(tmp_path), "title": "Broken"})
+    failed.update(status="failed", messages=[dict(id="e"*32, role="assistant",
+                                                  status="failed", text="Failure")])
+    studio.save(failed)
+    result = drive(monkeypatch, tmp_path / "alerts", site, "/workspace?session="+home["id"], """
+      const win = f.contentWindow;
+      const list = await (await win.fetch("/api/workspace")).json();
+      const worker = list.sessions.find(s=>s.title==="Broken");
+      const send = status=>win.dispatchEvent(new win.CustomEvent("lintel-sessions",
+        {detail:[{...worker,status,updated:Date.now()/1000}]}));
+      send("running");
+      send("failed");
+      out.announced = await until(()=>flat(q("#background-failure")).includes("Broken"));
+      q("#jump").click();
+      button("#switch-results", /Notification center/).click();
+      out.url = q(".alert-inbox a").getAttribute("href");
+      button(".alert-inbox", /Acknowledge/).click();
+      out.empty = await until(()=>flat(q(".alert-inbox")).includes("No missed"));
+    """)
+    assert result == dict(announced=True, empty=True,
+                          url="/workspace?session="+failed["id"]+"&turn="+"e"*32)
+
+
+@in_a_browser
+def test_private_keyboard_thread_preview(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio, write_json
+
+    studio = Studio(demo)
+    row = studio.create({"workspace": str(tmp_path), "title": "Worker"})
+    row["status"] = "detached"
+    studio.save(row)
+    write_json(studio.folder(row["id"]) / "question.json",
+               dict(id="1"*32, text="Sensitive detail", kind="approve", whole=True))
+    home = studio.create({"workspace": str(tmp_path), "title": "Home"})
+    result = drive(monkeypatch, tmp_path / "hover", site, "/workspace?session="+home["id"], """
+      q("#jump").click();
+      button("#switch-results", /Hide thread snippets/).click();
+      const target = button("#sessions", /^Worker/);
+      target.focus();
+      out.masked = await until(() => flat(q("#thread-preview")).includes("snippet hidden"));
+      out.visible = flat(q("#thread-preview")).includes("Sensitive detail");
+      target.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+      out.gone = await until(() => !q("#thread-preview"));
+    """)
+    assert result == dict(masked=True, visible=False, gone=True)
+
+
+@in_a_browser
+def test_closed_views_cap_private_and_deleted(monkeypatch, tmp_path, site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio
+
+    studio = Studio(demo)
+    row = studio.create({"workspace": str(tmp_path), "title": "Live"})
+    result = drive(monkeypatch, tmp_path / "closed", site, "/workspace?session="+row["id"], """
+      const key = "lintel.closed-views.v1", win = f.contentWindow;
+      const stored = () => JSON.parse(win.localStorage.getItem(key));
+      win.localStorage.setItem(key, JSON.stringify(Array.from({length:35}, (_,i) =>
+        ({key:"removed"+i,sid:i.toString(16).padStart(32,"0"),view:"preview"}))));
+      q("[data-view=preview]").click();
+      await until(() => !q("#preview-panel").hidden);
+      q("#toggle-panel").click();
+      await until(() => stored()[0].key !== "removed0");
+      out.cap = stored().length;
+      win.localStorage.setItem(key,JSON.stringify([stored()[1],stored()[0]]));
+      d().dispatchEvent(new KeyboardEvent("keydown",{key:"Y",ctrlKey:true,shiftKey:true}));
+      out.reopened = await until(() => q("#toggle-panel").getAttribute("aria-expanded")==="true");
+      q("#private-preview").click();
+      q("#toggle-panel").click();
+      await until(() => q("#toggle-panel").getAttribute("aria-expanded")==="false");
+      q("#jump").click();
+      button("#switch-results", /Recently closed/).click();
+      out.empty = await until(() => flat(q("#closed-list")) === "No recently closed views.");
+    """)
+    assert result == dict(cap=30, reopened=True, empty=True)
+
+
+@in_a_browser
+def test_command_discovery(monkeypatch, tmp_path, site):  # noqa: F811
+    result = drive(monkeypatch, tmp_path / "palette", site, "/workspace", """
+      q("#jump").click();
+      const search = text => {
+        q("#switch-query").value = text;
+        q("#switch-query").dispatchEvent(new Event("input"));
+      };
+      out.reason = flat(button("#switch-results", /Link a conversation/)).includes("Start another");
+      search("01-skeleton");
+      const first = q("#switch-results button");
+      first.focus();
+      out.branch = flat(q("#switch-target"));
+      out.status = flat(q("#switch-count"));
+      out.match = flat(q("#switch-results h3"));
+      search("code/paper");
+      out.path = flat(q("#switch-results mark"));
+      search("ship");
+      out.alias = flat(q("#switch-results button"));
+    """)
+    assert result["reason"] and "project/paper-planes" in result["branch"]
+    assert result["match"] == "Exact matches" and result["status"] == "1 result"
+    assert result["path"] == "code/paper" and "Deliver from a brief" in result["alias"]
+
+
+@in_a_browser
+def test_turn_reference_preserves_caret_and_selects_one_turn(monkeypatch, tmp_path,
+                                                           site, demo):  # noqa: F811
+    from lintel_harness.watch.studio import Studio
+
+    studio = Studio(demo)
+    source = studio.create({"workspace": str(tmp_path), "title": "Source"})
+    source["messages"] = [dict(id=str(i)*32, role="user", text=text, status="completed")
+                          for i, text in enumerate(["First", "Second"], 1)]
+    studio.save(source)
+    dest = studio.create({"workspace": str(tmp_path), "title": "Draft"})
+    result = drive(monkeypatch, tmp_path / "ref", site, "/workspace?session=" + dest["id"], """
+      const p = q("#prompt");
+      p.value = "Before After";
+      p.setSelectionRange(7,7);
+      q("#jump").click();
+      button("#switch-results", /Link a conversation/).click();
+      await until(() => flat(q("dialog.thread-reference pre")) === "Second");
+      const turn = all("dialog.thread-reference select")[1];
+      turn.selectedIndex = 0;
+      turn.dispatchEvent(new Event("change", {bubbles:true}));
+      out.preview = await until(() => flat(q("dialog.thread-reference pre")) === "First");
+      button("dialog.thread-reference", /Open beside/).click();
+      await until(() => q("aside.thread-reference"));
+      button("aside.thread-reference", /Insert excerpt/).click();
+      out.text = p.value;
+    """)
+    assert result == {"preview": True, "text": "Before [[thread:" + source["id"] +
+                      "#" + "1"*32 + "]]\n> First\nAfter"}
+
+
+@in_a_browser
 def test_project_pins_and_worktree_labels(monkeypatch, tmp_path, site, demo):  # noqa: F811
     import subprocess
 
